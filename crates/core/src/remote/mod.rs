@@ -7,6 +7,8 @@
 //!   on desktop; iOS will bring its own (NSURLSession).
 //! - [`SyncRemote`]: what sync needs of a remote. [`GitHub`] is the real one,
 //!   [`FakeRemote`] an in-memory one for tests and UI work.
+//! - [`Gh`]: optional setup through an installed GitHub CLI: its login and
+//!   private repositories, without replacing the REST synchronization path.
 //! - [`engine`]: one [`sync`](engine::sync) of a folder against a remote.
 //! - [`cloud`]: Quiet's own hosted sync (docs/design/cloud-sync.md): the
 //!   object format, the API's types, [`cloud::QuietCloud`] and an in-memory
@@ -21,6 +23,8 @@ mod fake;
 pub mod proxy;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod ureq_http;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+mod gh;
 mod github;
 mod tar;
 
@@ -29,6 +33,8 @@ pub use curl::CurlHttp;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub use ureq_http::UreqHttp;
 pub use fake::FakeRemote;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub use gh::{Gh, GhCommand, GhRepo, GhStatus, SystemGh};
 pub use github::GitHub;
 
 /// A commit's or blob's id: 40 hex digits.
