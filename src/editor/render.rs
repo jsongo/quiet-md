@@ -336,6 +336,8 @@ impl R<'_> {
 
         let st = theme::style();
         let mut spec = TextSpec::body();
+        // Inline `#tag`s wear the chip in document text, not in table cells.
+        spec.tags = !env.cell;
         if env.cell {
             spec.size = theme::doc_len(st.num("table.size"));
             spec.line_height = theme::doc_len(st.num("table.line-height"));
@@ -816,6 +818,7 @@ impl R<'_> {
             letter_spacing: 0.,
             dim_marks: false,
             link_underline: false,
+            tags: false,
             doc_font: true,
             font: None,
             italic: false,
@@ -2254,6 +2257,8 @@ fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
         // The feishu base only supplies defaults: whatever the theme sets wins, as on craft.
         let st = theme::style();
         let mut spec = TextSpec::body();
+        // Inline `#tag`s wear the chip in document text, not in table cells.
+        spec.tags = !env.cell;
         if env.cell {
             spec.size = theme::doc_len(st.num("table.size"));
             spec.line_height = theme::doc_len(st.num("table.line-height"));
@@ -2630,6 +2635,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             letter_spacing: 0.,
             dim_marks: false,
             link_underline: false,
+            tags: false,
             doc_font: true,
             font: None,
             italic: false,
