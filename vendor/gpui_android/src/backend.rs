@@ -107,6 +107,18 @@ impl Host {
             }
         }
     }
+    /// quiet.md: `GpuiActivity.pickFiles`, `types` the extensions to offer, comma-separated (empty: any file).
+    pub fn pick(&self, folder: bool, multiple: bool, types: &str) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            if let Ok(value) = env.new_string(types) {
+                let args = [JValue::Bool(folder as u8), JValue::Bool(multiple as u8), JValue::Object(&value)];
+                if let Err(e) = env.call_method(self.activity.as_obj(), "pickFiles", "(ZZLjava/lang/String;)V", &args) {
+                    log::error!("pickFiles: {e}");
+                    let _ = env.exception_clear();
+                }
+            }
+        }
+    }
     pub fn text(&self, method: &str, text: &str) {
         if let Ok(mut env) = self.vm.attach_current_thread() {
             if let Ok(value) = env.new_string(text) {
@@ -568,7 +580,9 @@ impl Platform for AndroidPlatform {
         let (tx, rx) = oneshot::channel();
         if let Some(old) = self.picking.borrow_mut().replace(tx) { let _ = old.send(Ok(None)); }
         let folder = options.directories && !options.files;
-        self.host.call("pickFiles", "(ZZ)V", &[JValue::Bool(folder as u8), JValue::Bool(options.multiple as u8)]);
+        // quiet.md: the extensions asked for (pictures for 插入图片) narrow the picker to their types
+        let types = options.extensions.map(|e| e.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
+        self.host.pick(folder, options.multiple, &types);
         rx
     }
     fn prompt_for_new_path(
@@ -904,7 +918,7 @@ impl State {
         })
         .unwrap_or_default()
     }
-    pub(crate) fn insets_changed(&self, values: [i32; 8]) {
+    pub(crate) fn insets_changed(&self, values: [i32; 12]) {
         let s = self.scale.get();
         let edge = |a: &[i32]| Edges {
             left: px(a[0] as f32 / s),
@@ -914,7 +928,8 @@ impl State {
         };
         let value = WindowInsets {
             safe_area: edge(&values[..4]),
-            ime: edge(&values[4..]),
+            ime: edge(&values[4..8]),
+            gestures: edge(&values[8..]),
             ..Default::default()
         };
         *self.insets.borrow_mut() = value.clone();
@@ -1194,7 +1209,7 @@ impl PlatformWindow for AndroidWindow {
 }
 pub(crate) fn input_configuration() -> serde_json::Value {
     with_platform(|p| {
-        p.state().map(|s|{let c=s.config.borrow();serde_json::json!({"autocorrect":c.autocorrect,"suggestions":c.suggestions,"capitalize":format!("{:?}",c.autocapitalize),"action":format!("{:?}",c.input_action),"numeric":c.numeric})}).unwrap_or_default()
+        p.state().map(|s|{let c=s.config.borrow();serde_json::json!({"autocorrect":c.autocorrect,"suggestions":c.suggestions,"capitalize":format!("{:?}",c.autocapitalize),"action":format!("{:?}",c.input_action),"numeric":c.numeric,"email":c.email})}).unwrap_or_default()
     })
 }
 impl AndroidPlatform {

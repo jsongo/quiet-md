@@ -69,6 +69,9 @@ struct Page {
     waiting_fetch: bool,
     /// This browser and the account's encrypted folders (the worker's `Unlock`; None: not known yet).
     unlock: Option<Unlock>,
+    /// 用恢复码找回 sent to the worker and not answered yet; what the last one said, if it failed.
+    recovering: bool,
+    recover_error: Option<String>,
     /// The session ended with files here that hadn't reached the cloud: the page asks what to do with them.
     stale: Option<Vec<String>>,
     /// Settings › Sync's account pieces, asked of the service by the page itself (`refresh_account`):
@@ -143,6 +146,8 @@ pub(crate) async fn read_kept(url: &str) -> Result<Vec<u8>, String> { opfs_read(
 /// moved before it was shown): asked again a few times before it counts as missing. One the
 /// worker has sent meanwhile stays as sent.
 fn fetch_lazy(path: PathBuf, url: String) {
+    // a guide's picture: put in when assets-late.bin comes (`guide_pictures`)
+    if url.starts_with(LATE) { return }
     wasm_bindgen_futures::spawn_local(async move {
         let mut r = opfs_read(&url).await;
         for wait in [150, 400, 1000, 2500] {
@@ -344,6 +349,7 @@ fn handle(msg: &JsValue) {
         }),
         // Let in to the account's encrypted folders, or waiting for 允许 (off, or not known: None).
         "e2ee" => PAGE.with(|p| { let mut p = p.borrow_mut(); let u = json::<Unlock>(&get(msg, "unlock")); if p.unlock != u { p.unlock = u; p.status_changed = true; } }),
+        "recovered" => PAGE.with(|p| { let mut p = p.borrow_mut(); p.recovering = false; p.recover_error = get(msg, "error").as_string().map(|e| super::ui::e2ee::stopped_text(&e)); p.status_changed = true; }),
         "fetched" => PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(id) = get(msg, "id").as_string() { p.fetching.remove(&id); } p.status_changed = true; }),
         "res" => {
             let id = get(msg, "id").as_f64().unwrap_or(-1.0) as u64;
@@ -379,13 +385,37 @@ pub fn seed_guides(chinese: bool) -> anyhow::Result<()> {
     for n in [false, true].map(fdl_core::guides::folder_name) { let r = Path::new(LOCAL_ROOT).join(n); if r.fs_exists() && !guides_mark(n).fs_exists() { let _ = vfs::remove_dir_all(&r); } }
     if guides_mark(name).fs_exists() { return Ok(()) }
     crate::guides::initialize(&root, chinese)?;
+    // Their pictures come after the first frame (assets-late.bin): meanwhile each is a lazy file of
+    // the size it will have, so a guide lays out as it will be and shows them loading.
+    let mut waiting = false;
+    for (rel, size) in crate::assets::guide_pictures() {
+        let p = root.join(rel);
+        if !p.fs_exists() { if let Some(d) = p.parent() { let _ = vfs::create_dir_all(d); } vfs::add_lazy_sized(&p, format!("{LATE}{rel}"), *size); waiting = true }
+    }
     // The worker keeps them in order: the mark, after every file, says the copy is whole.
     send_edits();
-    vfs::write(guides_mark(name), b"")?;
-    send_edits();
+    if waiting { wasm_bindgen_futures::spawn_local(guide_pictures(root, name)) } else { vfs::write(guides_mark(name), b"")?; send_edits(); }
     let opened = PAGE.with(|p| p.borrow().shown_opened());
     list_folders(&opened);
     Ok(())
+}
+
+/// The url of a guide's picture not here yet: it comes in assets-late.bin (`guide_pictures`), not
+/// from the worker, which is sent it once it is here.
+const LATE: &str = "late:";
+
+/// The guides' pictures, put in as they come in assets-late.bin, then the mark that says the copy is
+/// whole. Gone meanwhile (signed in): nothing.
+async fn guide_pictures(root: PathBuf, name: &'static str) {
+    if !crate::web::late_ready().await { return }
+    if !root.fs_exists() { return }
+    for p in vfs::lazy_under(&root) {
+        let Some(rel) = vfs::lazy_url(&p).and_then(|u| u.strip_prefix(LATE).map(str::to_string)) else { continue };
+        if let Some(b) = fdl_core::guides::picture(&rel) { let _ = vfs::write(&p, b); }
+    }
+    PAGE.with(|p| p.borrow_mut().arrived = true);
+    send_edits();
+    if root.fs_exists() && vfs::write(guides_mark(name), b"").is_ok() { send_edits() }
 }
 
 thread_local! { static EDITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -578,6 +608,8 @@ fn send_edits() {
             // A picture copied or moved before it was shown: the worker takes it from where it
             // has it, and from then on it is read from here. Already here: nothing to send.
             else if let Some(url) = vfs::lazy_url(&path) {
+                // a guide's picture still to come: sent once it is here
+                if url.starts_with(LATE) { continue }
                 let here = path.to_string_lossy().into_owned();
                 if url == here { continue }
                 set(&o, "from", &url.as_str().into());
@@ -631,7 +663,7 @@ fn rebuild(cx: &mut App) {
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), user.as_ref());
         let signed_in = p.user.is_some();
         CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in && p.server.is_none() { p.sign_ins.clone() } else { vec![] },
-            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { e2ee_status(p.unlock.as_ref(), &p.libraries) } else { E2ee::default() }, server: p.server.clone(), setup: p.setup.clone(), ..Default::default() }
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { E2ee { recovering: p.recovering, recover_error: p.recover_error.clone(), ..e2ee_status(p.unlock.as_ref(), &p.libraries) } } else { E2ee::default() }, server: p.server.clone(), setup: p.setup.clone(), ..Default::default() }
     });
     let files = status.pending.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
     cx.update_global::<Cloud, _>(|c, _| c.conflicted = files);
@@ -1246,7 +1278,12 @@ pub fn await_token(_cx: &mut App) {}
 /// What the worker says of this browser and the account's keys (`quiet_web_sync::core::Unlock`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum Unlock { Off, NeedsApp, Ready, Asking { pairing: String, digits: Option<String> } }
+enum Unlock {
+    Off, NeedsApp, Ready, Asking { pairing: String, digits: Option<String> },
+    /// The request stopped (the other device said no, it ran out, the service didn't answer): said
+    /// at once with 再试一次; the worker asks again by itself a little later.
+    Error { #[serde(default)] message: String },
+}
 
 /// 设置 › 同步's end-to-end encryption, from the worker's word (cloud-e2ee.md §9.3): let in, waiting for
 /// 允许 on a device with the keys (its request, for a phone to scan; the digits once it answered),
@@ -1260,14 +1297,24 @@ fn e2ee_status(u: Option<&Unlock>, libraries: &[Library]) -> E2ee {
         Some(Unlock::Ready) => E2ee { on: true, encrypted, ..Default::default() },
         Some(Unlock::NeedsApp) => E2ee { on: true, waiting: true, needs_app: true, encrypted, ..Default::default() },
         Some(Unlock::Asking { pairing, digits }) => E2ee { on: true, waiting: true, encrypted, request: Some(pairing.clone()), pairing: Some(Pairing::Asking { digits: digits.clone() }), ..Default::default() },
+        Some(Unlock::Error { message }) => E2ee { on: true, waiting: true, encrypted, pairing: Some(Pairing::Stopped(super::ui::e2ee::stopped_text(message))), ..Default::default() },
     }
 }
 
-/// The browser asks by itself, and asks again when a request ends: nothing for the page to do but
-/// look again now (再试一次).
+/// The browser asks by itself, and asks again when a request ends: the page looks again now
+/// (再试一次), or lets it in by the recovery code.
 pub fn e2ee(act: super::E2eeAct, _cx: &mut App) {
-    if matches!(act, super::E2eeAct::Retry) { post("keys", |_| {}); }
+    let password = matches!(act, super::E2eeAct::RecoverPassword(_));
+    match act {
+        super::E2eeAct::Retry => post("keys", |_| {}),
+        // 用恢复码找回 (the fallback, cloud-e2ee.md §9.3): the worker answers `recovered`.
+        super::E2eeAct::Recover(text) | super::E2eeAct::RecoverPassword(text) => {
+            PAGE.with(|p| { let mut p = p.borrow_mut(); p.recovering = true; p.recover_error = None; p.status_changed = true; });
+            post("recover", |o| { set(o, "text", &text.as_str().into()); set(o, "password", &password.into()); });
+        }
+        _ => {}
+    }
 }
-pub fn new_recovery_words(_chinese: bool, _cx: &mut App) -> Task<Result<String, String>> { Task::ready(Err(String::new())) }
+pub fn new_recovery_code(_cx: &mut App) -> Task<Result<String, String>> { Task::ready(Err(String::new())) }
 pub fn failed(_m: String, _cx: &mut App) {}
 pub fn set_recovery_password(_password: Option<String>, _cx: &mut App) -> Task<Result<(), String>> { Task::ready(Err(String::new())) }

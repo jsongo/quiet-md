@@ -204,6 +204,13 @@ pub struct Preferences {
     /// document theme. Headings, tables and code keep the theme's ratio (themes::doc_len).
     #[serde(default)]
     pub doc_size: String,
+    /// 外观 › 行高 (#591): "compact", "loose" or a multiple of the body size ("1.7"); empty
+    /// follows the document theme (themes::line_factor). Every note alike.
+    #[serde(default)]
+    pub line_height: String,
+    /// 外观 › 段间距 (#591): "compact", "loose" or a gap in pt ("12"); empty follows the theme.
+    #[serde(default)]
+    pub para_gap: String,
     /// 外观 › 标题 (#558): the page title above the note, "small" (a first heading's size) or
     /// "hidden" (drawn only while the caret is in it or it is empty); empty is the theme's size.
     #[serde(default)]
@@ -256,6 +263,10 @@ pub struct Preferences {
     /// 插入菜单样式 (`insert_tiles`): "" the list, "tiles" every block at once in columns.
     #[serde(default)]
     pub insert_menu: String,
+    /// Other apps' link schemes (`whatsapp`, `obsidian` …) opened without asking: 始终允许 in the ask
+    /// (`external_link`). This computer's, never the library's, which a shared folder could carry.
+    #[serde(default)]
+    pub link_schemes: Vec<String>,
     /// Vim 编辑模式 (src/editor/vim.rs, from #286): the editor takes Vim's keys. Off by default.
     pub vim: bool,
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
@@ -277,6 +288,28 @@ pub struct Preferences {
     /// 编辑 › 插入图片的默认宽度: "" a new picture keeps its own size (no wider than the page),
     /// "25", "half" (50), "75" or "fit" (100): that share of the page's width.
     pub image_width: String,
+    /// 编辑 › 插入图片的对齐方式 (#606): "" a new picture is centred, "left" it sits at the left.
+    pub image_align: String,
+    /// Colours of one's own (`#rrggbb`, #606) picked for text, highlights and block fills,
+    /// the latest first: the colour panels' 最近使用 row.
+    pub custom_colors: Vec<String>,
+    /// 画板: the color pickers' top picks pinned by dragging (upstream's per-browser
+    /// `appState.colorTopPicks`), by slot (`elementStroke`, `elementBackground`, `stickyNoteBackground`).
+    pub board_top_picks: std::collections::BTreeMap<String, Vec<String>>,
+    /// 画板 › 偏好设置 and the other switches upstream keeps per browser (`src/board/prefs.rs`).
+    pub board: crate::board::prefs::BoardPrefs,
+}
+
+/// The most colours of one's own the panels remember.
+pub const CUSTOM_COLORS: usize = 8;
+
+/// A colour of one's own picked: first in 最近使用, once.
+pub fn remember_color(hex: &str) {
+    let mut p = prefs();
+    p.custom_colors.retain(|c| c != hex);
+    p.custom_colors.insert(0, hex.into());
+    p.custom_colors.truncate(CUSTOM_COLORS);
+    let _ = save(&p);
 }
 
 /// A week between asks to move the library to real folders.
@@ -315,7 +348,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new(), custom_colors: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -393,6 +426,13 @@ static THEMES_DIR: std::sync::Mutex<std::path::PathBuf> = std::sync::Mutex::new(
 fn apply(p: Preferences) {
     FEISHU.store(p.feishu, Ordering::Relaxed);
     LANG.store(p.lang() as u8, Ordering::Relaxed);
+    // On the web a language's strings are a file of their own, here before the window opens and
+    // before Settings switches (`pick_lang`); should one come up otherwise, it draws again once it's here.
+    #[cfg(target_family = "wasm")]
+    if !crate::l10n::ready(p.lang()) {
+        let l = p.lang();
+        wasm_bindgen_futures::spawn_local(async move { if crate::l10n::load(l).await && lang() == l { apply(prefs()); crate::web_parts::refresh(); } });
+    }
     // The Home Screen's long-press items, in this language (`home_shortcuts`; nothing off a phone).
     crate::home_shortcuts::install();
     crate::model::set_untitled(translate(crate::model::UNTITLED, p.lang()));
@@ -412,6 +452,7 @@ fn apply(p: Preferences) {
     themes::select(&p.theme_id());
     themes::set_doc_font(&p.doc_family);
     themes::set_doc_size(&p.doc_size);
+    themes::set_spacing(&p.line_height, &p.para_gap);
     themes::set_code_font(&p.code_family);
     theme::set_ui_family(&p.ui_family);
     *PREFS.write().unwrap() = Some(p);
@@ -1002,6 +1043,9 @@ thread_local! {
     static DOC_CUSTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Bumped at each step of 正文字号's stepper, so only the last of a burst is written.
     static DOC_SIZE_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// 行高's / 段间距's 自定义 was picked this session: its stepper shows though the value may be a preset's.
+    static LINE_CUSTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static GAP_CUSTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A segmented control, each segment `(id, i)`.
@@ -1051,10 +1095,14 @@ fn sample_page(t: &themes::Theme, s: f32) -> Div {
     let text = st.color("page.color").unwrap_or_else(|| st.token("text"));
     // 正文字号 too, by the same ratio as the note (themes::doc_len).
     let dl = |n: f32| themes::doc_len_in(st, n);
-    let (body, line) = (dl(st.num("page.size")), dl(st.num("page.line")));
+    let body = dl(st.num("page.size"));
+    // 行高 / 段间距 as the note has them (themes::body_line_for)
+    let line = themes::body_line_for(body, dl(st.num("page.line")));
     // 文档字体 follows into the sample: what the page shows is what the note looks like.
     let (font, mono): (SharedString, SharedString) = (themes::doc_font_in(st, "page.font").into(), themes::doc_font_in(st, "pre.font").into());
-    let gap = sc(st.num("p.gap")).clamp(px(4.), px(9.));
+    // the sample's own gap is the theme's held to 4–9pt; 段间距 scales it as it scales the note's
+    let g0 = st.num("p.gap");
+    let gap = if g0 > 0. { sc(g0).clamp(px(4.), px(9.)) * (themes::block_gap_for(g0, body) / g0) } else { sc(themes::block_gap_for(g0, body)) };
     let p = |c: Div| c.text_size(sc(body)).line_height(sc(line));
     let heading = |l: u8, s: &'static str| {
         let h = format!("h{l}");
@@ -1282,7 +1330,7 @@ impl Workspace {
                 cx.notify();
             }))
             .child({ let h = crate::design::scroll::handle("theme-menu-list"); crate::design::scroll::make_room(div().id("theme-menu-list").w(px(220.)).max_h(px(302.)).overflow_y_scroll().track_scroll(&h).py(px(menu::PAD)).flex().flex_col(), "theme-menu-list", menu::PAD).children(rows).child(crate::design::scroll::bar("theme-menu-list", &h, crate::design::geo().menu_r)) });
-        Some(deferred({ let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None); anchored().anchor(corner).position(pos) }.snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2).into_any_element())
+        Some(deferred({ let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None); anchored().anchor(corner).position(pos) }.snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(2).into_any_element())
     }
 
     /// A choice as a dropdown button, like 界面语言's: the picked label, a menu of the rest.
@@ -1330,7 +1378,7 @@ impl Workspace {
                 cx.notify();
             }))
             .children(rows);
-        { let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None); Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element()) }
+        { let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None); Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element()) }
     }
 
     fn pick_pref(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -1495,7 +1543,7 @@ impl Workspace {
                 .child(div().relative().pb(px(menu::PAD)).child(list)
                     // its bottom end clear of the popover's corner, which is the menu's padding below it
                     .when(n > 0, |d| d.child(crate::design::scroll::bar_corners("font-list", &bar_handle, 0., (crate::design::geo().menu_r - menu::PAD).max(0.))))));
-        Some(deferred({ let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None); anchored().anchor(corner).position(pos) }.snap_to_window_with_margin(px(8.)).child(popup)).with_priority(2).into_any_element())
+        Some(deferred({ let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None); anchored().anchor(corner).position(pos) }.snap_to_window_with_margin(crate::design::menu::margin()).child(popup)).with_priority(2).into_any_element())
     }
 
     /// A row picked (its key): saved, and kept in 最近使用.
@@ -1618,7 +1666,7 @@ impl Workspace {
             let g = SharedString::from(format!("lang-opt-{}", l.code()));
             MenuItem::new(g).label(l.name()).selected(l == focused).checked(l == current)
                 .on_hover(cx.listener(move |w, hovered: &bool, _, cx| if *hovered && w.lang_menu != Some(l) { w.lang_menu = Some(l); cx.notify(); }))
-                .on_click(cx.listener(move |w, _, _, cx| { w.lang_menu = None; w.set_pref(|p| p.set_lang(l), cx) }))
+                .on_click(cx.listener(move |w, _, _, cx| w.pick_lang(l, cx)))
         });
         if phone(window) {
             let rows = rows.into_iter().map(|r| r.into_any_element()).collect();
@@ -1633,7 +1681,7 @@ impl Workspace {
                 cx.notify();
             }))
             .children(rows);
-        { let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None); Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element()) }
+        { let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None); Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element()) }
     }
 
     /// Keys while the language dropdown is open; true when used.
@@ -1643,7 +1691,7 @@ impl Workspace {
             "escape" => self.lang_menu = None,
             "up" => self.lang_menu = Some(Lang::ALL[at.saturating_sub(1)]),
             "down" => self.lang_menu = Some(Lang::ALL[(at + 1).min(Lang::ALL.len() - 1)]),
-            "enter" | "space" => { self.lang_menu = None; self.set_pref(|p| p.set_lang(Lang::ALL[at]), cx); return true }
+            "enter" | "space" => { self.pick_lang(Lang::ALL[at], cx); return true }
             _ => return false,
         }
         cx.notify();
@@ -1683,6 +1731,15 @@ impl Workspace {
         }).detach();
     }
 
+    /// 设置 › 语言: on the web the language's strings come first (`l10n::load`), so the window
+    /// switches once, straight to it, rather than to English meanwhile; the menu closes at once.
+    fn pick_lang(&mut self, l: Lang, cx: &mut Context<Self>) {
+        self.lang_menu = None;
+        if crate::l10n::ready(l) { return self.set_pref(|p| p.set_lang(l), cx) }
+        cx.notify();
+        cx.spawn(async move |w, cx| { if crate::l10n::load(l).await { let _ = w.update(cx, |w, cx| w.set_pref(|p| p.set_lang(l), cx)); } }).detach();
+    }
+
     pub(crate) fn set_pref(&mut self, f: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
         let old = prefs();
         let mut p = old.clone();
@@ -1701,7 +1758,7 @@ impl Workspace {
         if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
         let spelling_changed = (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang);
         if spelling_changed { crate::spelling::bump(); }
-        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
+        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.line_height != old.line_height || p.para_gap != old.para_gap || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
             refresh_all(self, cx);
         }
         cx.notify();
@@ -1792,6 +1849,13 @@ impl Workspace {
     /// With the sidebar hidden: 展开侧栏 where the document page's waits by the traffic lights,
     /// alone, as there.
     pub(crate) fn header_navigation(&self, cx: &mut Context<Self>) -> AnyElement {
+        // A phone's 回收站 opened from 设置's list: 返回 to it, as 设置's own pages have.
+        if crate::design::touch() && self.view == View::Trash && self.trash_from_settings {
+            return div().flex().items_center().ml(px(sb::TOUCH_BUTTON_X - theme::traffic_lights_w()))
+                .child(Button::ghost("trash-back").icon("arrow-left").no_drag().tip(tr("返回", "Back"), None)
+                    .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx))))
+                .into_any_element();
+        }
         let open = self.sidebar_open;
         // Touch: the button's glyph on the drawer's icon column, as on the document's bar.
         div().flex().items_center().ml(px(if crate::design::touch() { sb::TOUCH_BUTTON_X - theme::traffic_lights_w() } else { 4. })).gap(px(crate::app::HEADER_ACTIONS_GAP))
@@ -1855,7 +1919,9 @@ impl Workspace {
         };
         let mut main = vec![item(Some(Page::General), cx), item(Some(Page::Appearance), cx), item(Some(Page::Editing), cx)];
         // iOS: the account (space, sign out) has its page here too, besides the sidebar's account row.
-        if crate::cloud::sync_first() { main.push(item(Some(Page::Sync), cx)); }
+        // A phone's browser: 同步 is where it signs in (src/sidebar.rs), and 网络与隐私 is the web's too.
+        if crate::cloud::sync_first() || crate::cloud::web_client() { main.push(item(Some(Page::Sync), cx)); }
+        if crate::cloud::web_client() { main.push(item(Some(Page::Privacy), cx)); }
         let more = vec![item(None, cx), item(Some(Page::Changelog), cx), item(Some(Page::About), cx)];
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
@@ -1907,12 +1973,13 @@ impl Workspace {
                 .child(div().w_full().flex().flex_col().items_center().px(px(if phone { 16. } else { 32. })).pb(px(64.))
                     .child(div().w_full().max_w(px(COLUMN_W)).flex().flex_col().gap(px(28.))
                         .child(div().flex().items_center().gap(px(16.))
-                            // one of 同步's own pages: 返回 to its home, then its title
+                            // one of 同步's own pages: 返回 to its home, then its title (a phone's header ← does that
+                            // already, `close_settings`: one arrow, not two)
                             .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.))
-                                .when_some(sync_sub, |d, _| d.child(div().ml(px(-6.)).child(crate::design::Button::ghost("sync-back").icon("arrow-left").tip(tr("返回", "Back"), Some("Esc"))
+                                .when_some(sync_sub.filter(|_| !phone), |d, _| d.child(div().ml(px(-6.)).child(crate::design::Button::ghost("sync-back").icon("arrow-left").tip(tr("返回", "Back"), Some("Esc"))
                                     .relative().child(self.folder_page.track("sync-back"))
                                     .on_click(cx.listener(|w, _, window, cx| w.cloud_act(crate::cloud::ui::Act::Go(None), window, cx))))))
-                                .child(div().flex_1().min_w_0().px(px(if sync_sub.is_some() { 0. } else { 4. })).text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title)))
+                                .child(div().flex_1().min_w_0().px(px(if sync_sub.is_some() && !phone { 0. } else { 4. })).text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title)))
                             .when(page == Page::Shortcuts, |d| d.child(self.shortcut_actions(cx))))
                         .child(body))))
             .into_any_element()
@@ -1956,6 +2023,15 @@ impl Workspace {
                 // macOS keeps running after the last window closes anyway
                 crate::tray::SUPPORTED.then(|| row(tr("关闭窗口后在系统托盘中继续运行", "Keep running in the system tray when windows close"), desc(tr("同步、检查更新照常进行；从托盘菜单或按 Ctrl+Q 退出。", "Sync and update checks go on; quit from the tray menu or with Ctrl+Q.")),
                     switch("pref-tray", p.close_to_tray).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.close_to_tray = !p.close_to_tray, cx)))).into_any_element()),
+                (!cfg!(target_family = "wasm") && crate::autostart::supported()).then(|| row(tr("登录时启动 Quiet", "Open Quiet at login"),
+                    desc(if cfg!(target_os = "macos") { tr("登录后在后台运行，不打开窗口。", "It runs in the background after you log in, with no window open.") }
+                        else { tr("登录后在系统托盘中运行，不打开窗口。", "It runs in the system tray after you log in, with no window open.") }),
+                    switch("pref-autostart", crate::autostart::enabled()).on_click(cx.listener(|w, _, _, cx| {
+                        if let Err(e) = crate::autostart::set(!crate::autostart::enabled()) {
+                            w.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("无法更改登录时启动：{}", "Couldn't change opening at login: {}", e), cx);
+                        }
+                        cx.notify();
+                    }))).into_any_element()),
             ].into_iter().flatten().collect()))
             .child(group("group-links", Some(tr("链接与搜索", "Links and search")), links.into_iter().chain([
                 // 网页搜索 opens the selection in the browser; which site is the
@@ -2033,6 +2109,9 @@ impl Workspace {
                     self.select("image-width", vec![tr("原始大小", "Original size"), tr("页宽的 25%", "25% of the page"), tr("页宽的 50%", "50% of the page"), tr("页宽的 75%", "75% of the page"), tr("页宽的 100%", "100% of the page")], sel,
                         |w, i, cx| w.set_pref(|p| p.image_width = ["", "25", "half", "75", "fit"][i].into(), cx), cx)
                 }).into_any_element(),
+                row(tr("插入图片的对齐方式", "Alignment of new pictures"), desc(tr("拖入、粘贴或选取的图片插入时的位置。之后仍可在图片工具条上改。", "Where a dropped, pasted or picked picture sits. You can still change it from the picture's toolbar.")),
+                    segmented("pref-image-align", &[tr("居中", "Center"), tr("靠左", "Left")], usize::from(p.image_align == "left"),
+                        |w, i, cx| w.set_pref(|p| p.image_align = if i == 1 { "left".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
             .child(group("group-comments", Some(tr("评论", "Comments")), vec![
                 row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "When needed: documents don’t open the pane on their own; the Comments button in the top bar opens it. Rest the pointer on commented text for a quick look.")),
@@ -2174,6 +2253,55 @@ impl Workspace {
                                 .child(button("doc-size-minus", "−").on_click(cx.listener(step(-1.))))
                                 .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{pt} pt")))
                                 .child(button("doc-size-plus", "+").on_click(cx.listener(step(1.))))))
+                    }).into_any_element(),
+                    // 行高 / 段间距 (#591): presets and 自定义 like 正文字号, every note alike; the sample
+                    // page above follows as it changes. 标准 is the document theme's own.
+                    row(tr("行高", "Line height"), desc(tr("正文行与行之间的距离，所有文档统一生效。", "Space between lines of body text, in every note.")), {
+                        let st = themes::active();
+                        let pref = prefs().line_height.clone();
+                        let theme_f = st.num("page.line") / st.num("page.size").max(1.);
+                        let f = themes::line_factor(&pref).unwrap_or((theme_f * 10.).round() / 10.);
+                        let preset = themes::LINE_PRESETS.iter().position(|n| *n == pref.trim());
+                        let custom = LINE_CUSTOM.with(|c| c.get()) || preset.is_none();
+                        let sel = if custom { 3 } else { preset.unwrap_or(1) };
+                        let step = move |d: f32| move |w: &mut Workspace, _: &ClickEvent, _: &mut Window, cx: &mut Context<Workspace>| {
+                            let next = ((f + d) * 10.).round() / 10.;
+                            let next = next.clamp(themes::LINE_MIN, themes::LINE_MAX);
+                            if next != f { w.set_pref(|p| p.line_height = format!("{next}"), cx) }
+                        };
+                        div().flex_none().max_w_full().flex().flex_col().when(cfg!(mobile), |d| d.items_start()).when(!cfg!(mobile), |d| d.items_end()).gap(px(10.))
+                            .child(segmented("line-height", &[tr("紧凑", "Compact"), tr("标准", "Default"), tr("宽松", "Relaxed"), tr("自定义", "Custom")], sel,
+                                move |w, i, cx| {
+                                    LINE_CUSTOM.with(|c| c.set(i == 3));
+                                    w.set_pref(|p| p.line_height = if i == 3 { format!("{f}") } else { themes::LINE_PRESETS[i].into() }, cx)
+                                }, cx).when(cfg!(mobile), |s| s.max_w_full().flex_wrap().h_auto()))
+                            .when(custom, |d| d.child(div().flex_none().flex().items_center().gap(px(12.))
+                                .child(button("line-height-minus", "−").on_click(cx.listener(step(-0.1))))
+                                .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{f:.1}")))
+                                .child(button("line-height-plus", "+").on_click(cx.listener(step(0.1))))))
+                    }).into_any_element(),
+                    row(tr("段间距", "Paragraph spacing"), desc(tr("段落、列表项之间的距离，所有文档统一生效。", "Space between paragraphs and list items, in every note.")), {
+                        let st = themes::active();
+                        let pref = prefs().para_gap.clone();
+                        let body = themes::doc_len(st.num("page.size"));
+                        let g = themes::gap_for(&pref, st.num("p.gap"), body);
+                        let preset = themes::GAP_PRESETS.iter().position(|n| *n == pref.trim());
+                        let custom = GAP_CUSTOM.with(|c| c.get()) || preset.is_none();
+                        let sel = if custom { 3 } else { preset.unwrap_or(1) };
+                        let step = move |d: f32| move |w: &mut Workspace, _: &ClickEvent, _: &mut Window, cx: &mut Context<Workspace>| {
+                            let next = (g + d).clamp(themes::GAP_MIN, themes::GAP_MAX);
+                            if next != g { w.set_pref(|p| p.para_gap = format!("{next}"), cx) }
+                        };
+                        div().flex_none().max_w_full().flex().flex_col().when(cfg!(mobile), |d| d.items_start()).when(!cfg!(mobile), |d| d.items_end()).gap(px(10.))
+                            .child(segmented("para-gap", &[tr("紧凑", "Compact"), tr("标准", "Default"), tr("宽松", "Relaxed"), tr("自定义", "Custom")], sel,
+                                move |w, i, cx| {
+                                    GAP_CUSTOM.with(|c| c.set(i == 3));
+                                    w.set_pref(|p| p.para_gap = if i == 3 { format!("{g}") } else { themes::GAP_PRESETS[i].into() }, cx)
+                                }, cx).when(cfg!(mobile), |s| s.max_w_full().flex_wrap().h_auto()))
+                            .when(custom, |d| d.child(div().flex_none().flex().items_center().gap(px(12.))
+                                .child(button("para-gap-minus", "−").on_click(cx.listener(step(-2.))))
+                                .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{g} pt")))
+                                .child(button("para-gap-plus", "+").on_click(cx.listener(step(2.))))))
                     }).into_any_element(),
                     // 默认页宽 (#585, #604): what a document takes until its 「…」 › 页宽 picks one.
                     row(tr("默认页宽", "Default page width"), desc(tr("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "How wide a note's text runs. A note given its own width in its ··· menu keeps it.")), {
@@ -3012,6 +3140,9 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "字段配置" => "Fields",
         "导入 CSV 为新数据库" => "Import CSV as new database",
         "导出为 CSV" => "Export as CSV",
+        "复制单元格" => "Copy cells",
+        "填充序列" => "Fill series",
+        "填充选项" => "Fill options",
         "小于" => "Less than",
         "小于或等于" => "Less than or equal",
         "小数位数" => "Decimal places",

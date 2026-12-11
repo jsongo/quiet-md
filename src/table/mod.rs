@@ -110,8 +110,11 @@ impl BaseState {
     }
 
     /// The 文件夹表 of folder `dir` (named `name`, its views as `views` kept them), read now if no view has it open.
-    pub fn open_folder(dir: &Path, name: &str, views: Option<String>, cx: &mut App) -> Entity<BaseState> {
-        if let Some(s) = cx.default_global::<Hub>().0.get(dir).and_then(|w| w.upgrade()) { return s; }
+    /// `key`: what views share it by, the folder unless said (an Obsidian `.base` on the folder is a
+    /// table of its own, its views not the folder table's).
+    pub fn open_folder(dir: &Path, name: &str, views: Option<String>, key: Option<&Path>, cx: &mut App) -> Entity<BaseState> {
+        let key = key.unwrap_or(dir).to_path_buf();
+        if let Some(s) = cx.default_global::<Hub>().0.get(&key).and_then(|w| w.upgrade()) { return s; }
         let dir = dir.to_path_buf();
         let store = cx.try_global::<crate::shared_store::SharedStore>().cloned();
         let s = cx.new(|cx| {
@@ -123,7 +126,7 @@ impl BaseState {
         });
         let hub = cx.default_global::<Hub>();
         hub.0.retain(|_, w| w.upgrade().is_some());
-        hub.0.insert(dir, s.downgrade());
+        hub.0.insert(key, s.downgrade());
         s
     }
 
@@ -233,19 +236,17 @@ impl BaseState {
         src.map.rows.get(&rec).map(|r| self.path.join(&r.file))
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn read(&mut self) {
+        // the web build with no way to the file (the site, the web app): the sample
+        if !sqlite::available() { self.doc.replace(sample::demo(field::now())); return; }
         match sqlite::load_marked(&self.path) {
             // what the file lacks (sort keys of a format 1 file, rows added elsewhere) is written now
             Ok((base, dirty)) => { self.doc.replace(base); self.doc.dirty = dirty; self.error = None; self.stamp = sqlite::stamp(&self.path); self.write(); }
             Err(e) => self.error = Some(format!("{}：{e}", crate::settings::label("无法读取数据库")).into()),
         }
     }
-    #[cfg(target_family = "wasm")]
-    fn read(&mut self) { self.doc.replace(sample::demo(field::now())); }
 
     /// Write what changed, now.
-    #[cfg(not(target_family = "wasm"))]
     pub fn write(&mut self) {
         self.save = None;
         if self.read_only || self.doc.dirty.is_clean() || self.path.as_os_str().is_empty() { self.doc.dirty = Dirty::default(); return; }
@@ -259,15 +260,25 @@ impl BaseState {
             self.stamp = Self::folder_stamp(&self.path);
             return;
         }
+        if !sqlite::available() { self.doc.dirty = Dirty::default(); return; }
         // never write a new file where one was: it moved or was deleted under us
-        if !self.path.exists() { log::error!("数据库文件不在原处，未写入 {}", self.path.display()); return; }
-        match sqlite::save(&self.path, &self.doc.base, &self.doc.dirty) {
+        if !fdl_core::vfs::PathExt::fs_exists(self.path.as_path()) { log::error!("数据库文件不在原处，未写入 {}", self.path.display()); return; }
+        #[cfg(not(target_family = "wasm"))]
+        let done = sqlite::save(&self.path, &self.doc.base, &self.doc.dirty);
+        // An agent's panel writes over the stamp it read: rows written elsewhere meanwhile are written
+        // over row by row, as the desktop does; a change to the tables' shape would undo theirs, so
+        // the file is read again instead.
+        #[cfg(target_family = "wasm")]
+        let done = match sqlite::save_over(&self.path, &self.doc.base, &self.doc.dirty, self.stamp) {
+            Err(e) if e.is::<sqlite::Changed>() && self.doc.dirty.schema.is_empty() && self.doc.dirty.dropped.is_empty() => sqlite::save(&self.path, &self.doc.base, &self.doc.dirty),
+            Err(e) if e.is::<sqlite::Changed>() => { log::error!("数据库在别处改过了，重新读取 {}", self.path.display()); self.doc.dirty = Dirty::default(); self.read(); return; }
+            r => r,
+        };
+        match done {
             Ok(()) => { self.doc.dirty = Dirty::default(); self.stamp = sqlite::stamp(&self.path); }
             Err(e) => log::error!("数据库保存失败 {}: {e}", self.path.display()),
         }
     }
-    #[cfg(target_family = "wasm")]
-    pub fn write(&mut self) { self.save = None; self.doc.dirty = Dirty::default(); }
 
     /// Change the base; views redraw and the file is written shortly after.
     pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Doc) -> R) -> R {
@@ -286,7 +297,12 @@ impl BaseState {
         if !self.doc.dirty.is_clean() && self.save.is_none() {
             self.save = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
-                let _ = this.update(cx, |s, _| s.write());
+                let _ = this.update(cx, |s, cx| {
+                    let wrote = s.folder.is_some() && !s.read_only && !s.doc.dirty.is_clean();
+                    s.write();
+                    // another table on the folder (its folder table, an Obsidian `.base` on it) takes it in now, not at the watch's next look
+                    if wrote { let (me, dir) = (cx.entity_id(), s.path.clone()); cx.defer(move |cx| others_follow(me, &dir, cx)); }
+                });
             }));
         }
         cx.notify();
@@ -295,15 +311,12 @@ impl BaseState {
 
     /// Another program (or another copy of the app) wrote the file: read it
     /// again, unless we hold changes of our own.
-    #[cfg(not(target_family = "wasm"))]
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // a folder follows the library's watch (`follow_folders`), not this look every couple of seconds
-        if self.path.as_os_str().is_empty() || !self.doc.dirty.is_clean() || self.folder.is_some() { return; }
+        if !sqlite::available() || self.path.as_os_str().is_empty() || !self.doc.dirty.is_clean() || self.folder.is_some() { return; }
         let now = sqlite::stamp(&self.path);
         if now.is_some() && now != self.stamp { self.read(); cx.notify(); }
     }
-    #[cfg(target_family = "wasm")]
-    pub fn refresh(&mut self, _cx: &mut Context<Self>) {}
 
     /// The file moved (its page was renamed): later writes follow it.
     pub fn moved(&mut self, to: &Path, cx: &mut App) {
@@ -347,6 +360,15 @@ pub fn follow_folders(cx: &mut App, paths: &mut Option<Vec<PathBuf>>) {
     }
 }
 
+/// The tables open on folder `dir` but `me` read the pages again: `me` wrote to them.
+fn others_follow(me: EntityId, dir: &Path, cx: &mut App) {
+    // compared as the system resolves them: one table's folder may come through a link the other's doesn't (/var, /private/var)
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = real(dir);
+    let open: Vec<Entity<BaseState>> = cx.default_global::<Hub>().0.values().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me).collect();
+    for s in open { if s.read(cx).folder.is_some() && real(&s.read(cx).path) == dir { s.update(cx, |s, cx| s.follow_folder(cx)); } }
+}
+
 /// The file at `path` was replaced (a version restored): an open view reads it again.
 pub fn reload(path: &Path, cx: &mut App) {
     if let Some(s) = cx.default_global::<Hub>().0.get(path).and_then(|w| w.upgrade()) { s.update(cx, |s, cx| s.refresh(cx)); }
@@ -375,6 +397,8 @@ pub enum TableEvent {
     NoteSaved(Box<NoteSaved>),
     /// A short note for the page around it to show (a link that does not open).
     Toast(&'static str),
+    /// 问 Codex (an agent's panel): the selection, for the page to quote into the conversation with where it is.
+    Ask(crate::agent_panel::TablePick),
 }
 
 /// A note as its save left it, for the rows that list it.
@@ -414,6 +438,23 @@ pub(crate) enum Drag {
     RowMove { ids: Vec<RecId>, to: usize, y0: f32, y: f32, off: f32, moved: bool },
     /// A scroll thumb dragged: `across` the bottom one; the pointer and the scroll where it was pressed, scroll per point.
     Thumb { across: bool, p0: f32, s0: f32, per: f32 },
+    /// 填充柄 (#599): the selection's corner dragged; `rect` the selection as `sel_rect` gave it, `to` the row
+    /// place (in `result.records`) the pointer is over: past the rect's bottom or above its top, those rows fill.
+    Fill { rect: (usize, usize, usize, usize), to: usize },
+}
+
+/// The last 填充柄 drop, while its range is still the selection: what its options button redoes.
+pub(crate) struct Filled {
+    pub src: Vec<RecId>,
+    pub dst: Vec<RecId>,
+    pub fields: Vec<FieldId>,
+    pub up: bool,
+    pub mode: fdl_core::table::fill::Fill,
+    /// It changed something (one undo step to take back before filling the other way).
+    pub did: bool,
+    /// The selection it left and the table's revision after it: anything done since, and the button goes.
+    pub sel: Sel,
+    pub rev: u64,
 }
 
 /// What floats over the view. One at a time, with at most one `Dropdown` on top of it.
@@ -430,6 +471,8 @@ pub(crate) enum Popup {
     Panel(panels::Panel),
     /// The 「…」 menu: export, copy as Markdown.
     More,
+    /// After a 填充柄 drop: 复制单元格 or 填充序列.
+    Fill,
 }
 
 /// A plain list of choices on top of a popup (a form's select boxes).
@@ -497,6 +540,7 @@ pub struct TableView {
     /// along a side whose way the rows or columns overflow, as last laid out.
     pub(crate) lanes: Cell<(f32, f32)>,
     pub(crate) drag: Option<Drag>,
+    pub(crate) filled: Option<Filled>,
     pub(crate) popup: Option<(Point<Pixels>, Popup)>,
     pub(crate) dropdown: Option<Dropdown>,
     pub(crate) rename: Option<Rename>,
@@ -588,7 +632,7 @@ impl TableView {
             state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
             result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
-            body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,
+            body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, filled: None, popup: None, dropdown: None, rename: None,
             expanded: None, record: Default::default(), notes: Default::default(), find: None, find_input,
             grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, popup_from: None, bar_thumbs: Default::default(), pages_ask: None, _refresh: refresh, _subs: subs,
         }

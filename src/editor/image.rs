@@ -16,7 +16,7 @@ use crate::editor_ui::{ROW_RADIUS, TipExt, ToastKind, icon};
 use crate::design::toolbar::{TOOLBAR_GAP, TOOLBAR_H, toolbar_layout, w as tw};
 use crate::design::{Button, ButtonGroupSeparator, ButtonSize, Toggle, Toolbar};
 use gpui::{prelude::FluentBuilder, *};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,9 @@ const FORMATS: [&str; 6] = ["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 
 /// What a picture block can be made of: `FORMATS`, and SVG, kept as a PNG drawn from it (#648).
 fn takes(ext: &str) -> bool { FORMATS.contains(&ext) || is_svg_ext(ext) }
+
+/// The extensions 插入图片's picker offers: `FORMATS` and SVG.
+pub(super) const PICKABLE: [&str; 7] = ["jpeg", "jpg", "png", "gif", "webp", "bmp", "svg"];
 
 fn is_svg_ext(ext: &str) -> bool { matches!(ext, "svg" | "svg+xml") }
 
@@ -232,6 +235,8 @@ pub struct ImageUi {
     pub(super) boxes: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     /// Width of the column each image was last laid out in.
     containers: RefCell<HashMap<BlockId, f32>>,
+    /// The viewer closed without giving the note its keys back (`quiet_blur`).
+    quiet: Cell<bool>,
     pub(super) hover: Option<BlockId>,
     /// The image whose description is being typed.
     pub(super) caption_focus: Option<BlockId>,
@@ -555,6 +560,8 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
         Some(p) => p,
         None => {
             let bytes = fdl_core::vfs::read(path)?;
+            // a board's SVG picture (from excalidraw.com): drawn at its own size, or shrunk to `cap`
+            if is_svg(&bytes) { return svg_pixels(&bytes, cap).ok_or(ImageCacheError::Other(Arc::new(anyhow::anyhow!("svg")))); }
             let format = image::guess_format(&bytes)?;
             let jpeg = if format == image::ImageFormat::Jpeg && cap > 0 {
                 std::panic::catch_unwind(|| decode_jpeg(&bytes, cap)).ok().flatten()
@@ -577,6 +584,33 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
         small
     } else { im };
     Ok((im, w, h))
+}
+
+/// SVG source (a board picture's `image/svg+xml`): it opens with `<svg` or
+/// an XML prolog / comment / doctype before one.
+pub(crate) fn is_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let t = head.trim_start_matches('\u{feff}').trim_start();
+    t.starts_with("<svg") || ((t.starts_with("<?xml") || t.starts_with("<!--") || t.starts_with("<!DOCTYPE")) && head.contains("<svg"))
+}
+
+/// An SVG drawn into pixels: at its own size, the long edge at most `cap`
+/// (0: as is, but never past 4096); with its own size, as `shrunk` returns.
+/// Text in it uses the system fonts (loaded once).
+pub(crate) fn svg_pixels(bytes: &[u8], cap: u32) -> Option<(image::DynamicImage, u32, u32)> {
+    use resvg::{tiny_skia, usvg};
+    static FONTS: std::sync::OnceLock<Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    let mut o = usvg::Options { fontdb: FONTS.get_or_init(|| { let mut db = usvg::fontdb::Database::new(); db.load_system_fonts(); Arc::new(db) }).clone(), ..Default::default() };
+    o.resources_dir = None;
+    let tree = usvg::Tree::from_data(bytes, &o).ok()?;
+    let size = tree.size();
+    let (w, h) = (size.width().ceil().max(1.) as u32, size.height().ceil().max(1.) as u32);
+    let limit = if cap > 0 { cap } else { 4096 };
+    let k = (limit as f32 / w.max(h) as f32).min(1.);
+    let mut pm = tiny_skia::Pixmap::new(((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1))?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(pm.width() as f32 / size.width(), pm.height() as f32 / size.height()), &mut pm.as_mut());
+    let px: Vec<u8> = pm.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect();
+    Some((image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(pm.width(), pm.height(), px)?), w, h))
 }
 
 /// A PNG shrunk row by row as it decodes (box filter, alpha-weighted), so only
@@ -829,6 +863,7 @@ impl ImageUi {
             dims: RefCell::default(),
             boxes: Rc::default(),
             containers: RefCell::default(),
+            quiet: Cell::new(false),
             hover: None,
             caption_focus: None,
             resize: None,
@@ -951,9 +986,10 @@ fn valid_crop(c: Option<[f32; 4]>) -> Option<[f32; 4]> {
     c.filter(|c| c.iter().all(|v| (0. ..=1.).contains(v)) && c[0] < c[2] && c[1] < c[3] && *c != FULL)
 }
 
-/// `width`/`height` are the shown size of the visible part; without them the
-/// image shows at its pixel size. Capped to the column (min 32 wide).
-fn geometry(width: Option<f32>, height: Option<f32>, crop: Option<[f32; 4]>, natural: Option<(f32, f32)>, container: f32) -> Geo {
+/// `width`/`height` are the shown size of the visible part; without them the image shows at its
+/// pixel size. How wide it shows is `fdl_core::picture`'s rule (a row's column, a share of the
+/// column, the width set or its own), capped to the column (min 32 wide).
+fn geometry(width: Option<f32>, height: Option<f32>, crop: Option<[f32; 4]>, share: Option<f32>, in_row: bool, natural: Option<(f32, f32)>, container: f32) -> Geo {
     let c = valid_crop(crop).unwrap_or(FULL);
     let (frw, frh) = (c[2] - c[0], c[3] - c[1]);
     let (w, h) = match (width, height, natural) {
@@ -962,9 +998,17 @@ fn geometry(width: Option<f32>, height: Option<f32>, crop: Option<[f32; 4]>, nat
         (_, _, Some((nw, nh))) if nw > 0. && nh > 0. => (nw * frw, nh * frh),
         _ => FALLBACK,
     };
-    let dw = clampf(w, MIN, container.max(MIN));
+    let dw = fdl_core::picture::shown_width(Some(w), share, None, container, in_row).unwrap_or(w);
     let dh = h * dw / w;
     Geo { w: dw, h: dh, fw: dw / frw, fh: dh / frh, crop: c }
+}
+
+/// The viewer's first zoom of a `w`×`h` picture in a `vw`×`vh` window (viewer `_` ~3809): a tall
+/// strip at a column's width from its top, anything else whole, small ones enlarged up to a cap.
+fn fit_scale(w: f32, h: f32, vw: f32, vh: f32) -> f32 {
+    if h / w > 2.4 && h >= vh && w > 400. { return (520f32).min(0.95 * vw) / w }
+    let cap: f32 = if w < 400. || h < 400. { 2.55 } else if w < 800. || h < 800. { 2. } else { 1. };
+    cap.min(0.95 * vw / w).min(0.9 * vh / h)
 }
 
 /// The whole image while cropping: same zoom, capped to the column.
@@ -1054,7 +1098,7 @@ fn error_el(w: f32, h: f32, missing: Option<&Path>, blocked: bool, border: Hsla,
 
 impl R<'_> {
     pub(super) fn image(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
-        let BlockKind::Image { src, width, height, caption, crop, .. } = &b.kind else { return div().into_any_element() };
+        let BlockKind::Image { src, width, height, caption, crop, share, .. } = &b.kind else { return div().into_any_element() };
         let ed = self.ed;
         let ui = &ed.img;
         let id = b.id;
@@ -1065,9 +1109,11 @@ impl R<'_> {
         let source = ui.resolve(src);
         let natural = match &source {
             Src::Local(p) => ui.dims(p),
+            // the web client's picture not here yet, at the size it will have (`vfs::lazy_size`)
+            Src::Pending => image_path(src).and_then(|p| fdl_core::vfs::lazy_size(&p)),
             _ => None,
         };
-        let g = geometry(*width, *height, *crop, natural, container);
+        let g = geometry(*width, *height, *crop, *share, env.row, natural, container);
         let cropping = !self.ghost && ui.crop.as_ref().is_some_and(|c| c.id == id);
         let (bw, bh) = if cropping { crop_display(&g, container) } else { (g.w, g.h) };
         let active = !self.ghost && ed.image_active(id, self.focused);
@@ -1129,8 +1175,9 @@ impl R<'_> {
             let d = div().absolute().inset_0().rounded(px(radius));
             if active { d.border_2().border_color(Theme::primary()) } else { d.border_1().border_color(ring) }
         });
-        // Resize handles: white dots with a soft drop, the accent rim once selected.
-        let handles = (ok && !self.ghost && !cropping && !ed.read_only && (active || hovered)).then(|| {
+        // Resize handles: white dots with a soft drop, the accent rim once selected. None in a row
+        // of pictures: each fills its column, the columns' gaps size them.
+        let handles = (ok && !self.ghost && !cropping && !ed.read_only && !env.row && (active || hovered)).then(|| {
             [(true, true), (false, true), (true, false), (false, false)].map(|(left, top)| {
                 let cursor = if left == top { CursorStyle::ResizeUpLeftDownRight } else { CursorStyle::ResizeUpRightDownLeft };
                 div()
@@ -1385,10 +1432,10 @@ impl Editor {
 
     /// Geometry and column width of an image as last laid out.
     fn image_geo(&self, id: BlockId) -> Option<(Geo, f32)> {
-        let BlockKind::Image { src, width, height, crop, .. } = self.core.kind_of(id)? else { return None };
+        let BlockKind::Image { src, width, height, crop, share, .. } = self.core.kind_of(id)? else { return None };
         let container = self.img.containers.borrow().get(&id).copied().unwrap_or(self.content_width());
         let natural = self.img.local(src).and_then(|p| self.img.dims(&p));
-        Some((geometry(*width, *height, *crop, natural, container), container))
+        Some((geometry(*width, *height, *crop, *share, self.core.in_picture_row(id), natural, container), container))
     }
 
     /// Row keys that change with the image UI: the empty description shown
@@ -1482,9 +1529,11 @@ impl Editor {
         if let Some(r) = &mut self.img.resize {
             r.changed = true;
         }
-        if let Some(BlockKind::Image { width, height, .. }) = self.core.block_mut(id).map(|b| &mut b.kind) {
+        // Dragged to a width: that width, no longer a share of the page.
+        if let Some(BlockKind::Image { width, height, share, .. }) = self.core.block_mut(id).map(|b| &mut b.kind) {
             *width = Some(w);
             *height = Some(h);
+            *share = None;
         }
         cx.notify();
     }
@@ -1493,12 +1542,16 @@ impl Editor {
     pub(super) fn set_image_fraction(&mut self, id: BlockId, frac: f32, window: &mut Window, cx: &mut Context<Self>) {
         let Some((g, container)) = self.image_geo(id) else { return };
         let w = clampf((container * frac).round(), MIN, container.max(MIN));
-        if (g.w - w).abs() < 0.5 || g.w <= 0. { return }
+        let kept = matches!(self.core.kind_of(id), Some(BlockKind::Image { share: Some(s), .. }) if (s - frac).abs() < 1e-4);
+        if kept || g.w <= 0. { return }
         let h = w * g.h / g.w;
         self.core.checkpoint(EditKind::Other);
-        if let Some(BlockKind::Image { width, height, .. }) = self.core.block_mut(id).map(|b| &mut b.kind) {
+        // Kept as the share (it follows the window, and shows so on a phone), with the size it
+        // has here for what reads only pixels.
+        if let Some(BlockKind::Image { width, height, share, .. }) = self.core.block_mut(id).map(|b| &mut b.kind) {
             *width = Some(w);
             *height = Some(h);
+            *share = Some(frac);
         }
         self.changed_preserving_viewport(window, cx);
     }
@@ -1779,19 +1832,44 @@ impl Editor {
             bar = bar.child(sep());
             widths.push(tw::SEPARATOR);
         }
-        bar = bar
-            .child(
-                btn("itb-caption", "caption")
-                    .tip_above(if has_caption { crate::settings::text("编辑描述") } else { crate::settings::text("添加描述") }, None)
-                    .on_mouse_down(MouseButton::Left, act(|e, id, window, cx| e.edit_caption(id, window, cx))),
-            )
-            .child(sep());
-        widths.extend([tw::BUTTON, tw::SEPARATOR]);
-        for (key, ic, tip, a) in [
+        bar = bar.child(
+            btn("itb-caption", "caption")
+                .tip_above(if has_caption { crate::settings::text("编辑描述") } else { crate::settings::text("添加描述") }, None)
+                .on_mouse_down(MouseButton::Left, act(|e, id, window, cx| e.edit_caption(id, window, cx))),
+        );
+        widths.push(tw::BUTTON);
+        // In a row of pictures each fills its column: neither its side nor its share of it has a say.
+        let row = self.core.in_picture_row(id);
+        if !row {
+            bar = bar.child(sep());
+            widths.push(tw::SEPARATOR);
+        }
+        let sides = [
             ("itb-left", "align-left", crate::settings::text("左对齐"), Align::Left),
             ("itb-center", "align-center", crate::settings::text("居中对齐"), Align::Center),
             ("itb-right", "align-right", crate::settings::text("右对齐"), Align::Right),
-        ] {
+        ];
+        // A phone held upright has no room for all three beside the sizes: one button showing the side
+        // it is on, each press the next (左 → 中 → 右); the sizes leave out 25%, and 在文件中显示 goes.
+        let tight = !row && !cropping && f32::from(viewport.size.width) < 480.;
+        if tight {
+            let at = sides.iter().position(|s| s.3 == align).unwrap_or(1);
+            let (_, ic, tip, _) = sides[at];
+            let next = sides[(at + 1) % 3].3;
+            bar = bar.child(
+                Toggle::new("itb-side").editor_icon(ic).tip_above(tip, None).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |e, _, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        e.core.set_align(&[id], next);
+                        e.changed_preserving_viewport(window, cx);
+                    }),
+                ),
+            );
+            widths.push(tw::TOGGLE);
+        }
+        for (key, ic, tip, a) in sides.into_iter().filter(|_| !row && !tight) {
             let on = align == a;
             bar = bar.child(
                 Toggle::new(key)
@@ -1810,7 +1888,7 @@ impl Editor {
             );
             widths.push(tw::TOGGLE);
         }
-        if !cropping && ok {
+        if !cropping && ok && !row {
             // #639: 25 / 50 / 75 / 100% of the room the picture has (the page, or its column), one undo step each.
             let now = self.image_geo(id).map(|(g, c)| g.w / c.max(1.));
             let g = crate::design::geo();
@@ -1818,7 +1896,8 @@ impl Editor {
             style.font_family = crate::theme::ui_family().into();
             bar = bar.child(sep());
             widths.push(tw::SEPARATOR);
-            for (key, pct) in [("itb-w25", 25u8), ("itb-w50", 50), ("itb-w75", 75), ("itb-w100", 100)] {
+            // (upright on a phone, 25% — under a hundred points there — makes room for the rest of the bar)
+            for (key, pct) in [("itb-w25", 25u8), ("itb-w50", 50), ("itb-w75", 75), ("itb-w100", 100)].into_iter().filter(|p| !tight || p.1 != 25) {
                 let text = format!("{pct}%");
                 let lw = f32::from(window.text_system().shape_line(text.clone().into(), px(g.text), &[style.to_run(text.len())], None).width);
                 let on = now.is_some_and(|f| (f * 100. - pct as f32).abs() < 0.5);
@@ -1866,7 +1945,11 @@ impl Editor {
                 lw = line_w(&label);
             }
             let target = if there { Some(path.clone()) } else { nearest_dir(&path) };
-            let shows = lw <= room;
+            // (a phone has no path to show: its pictures are the app's own, and the label is the
+            // widest thing on the bar)
+            let shows = lw <= room && !crate::design::touch();
+            // (upright on a phone the bar has no room for it either)
+            let target = target.filter(|_| crate::local_folders::can_reveal() && !tight);
             if shows || target.is_some() {
                 bar = bar.child(sep());
                 widths.push(tw::SEPARATOR);
@@ -1890,7 +1973,7 @@ impl Editor {
                 );
                 widths.push(lw + 2. * g.button_px);
             }
-            if let Some(target) = target.filter(|_| crate::local_folders::can_reveal()) {
+            if let Some(target) = target {
                 bar = bar.child(
                     Button::ghost("itb-reveal").sized(ButtonSize::Sm).icon("folder")
                         .tip_above(crate::local_folders::show_in_files(), None)
@@ -1906,8 +1989,12 @@ impl Editor {
         }
         let (_, w) = toolbar_layout(&widths);
         let x = clampf(f32::from(rect.center().x) - w / 2., f32::from(viewport.left()) + 8., f32::from(viewport.right()) - w - 8.);
+        // Above the picture, else below it; a picture taller than the view keeps it in sight at the
+        // view's top (and clear of the keyboard's bar), as the system's own menus stay on screen.
         let above = f32::from(rect.top()) - 8. - TOOLBAR_H;
+        let bottom = self.key_bar_top(window).map_or(f32::from(viewport.bottom()), f32::from) - 8. - TOOLBAR_H;
         let y = if above >= f32::from(viewport.top()) { above } else { f32::from(rect.bottom()) + 8. };
+        let y = if y > bottom { (f32::from(viewport.top()) + 8.).min(bottom) } else { y };
         Some(at(self.rel(point(px(x), px(y))), Anchor::TopLeft, bar))
     }
 
@@ -1990,19 +2077,28 @@ impl Editor {
             fit: 0.,
             pull: (0., 0.),
             pull_side: false,
-            // Touch: a picture tapped while reading leaves the keyboard down afterwards.
-            refocus: !crate::design::touch() || self.focus.is_focused(window),
+            // Touch: back to the note as it was, the keyboard up only if it was (focusing the note
+            // brings the keyboard up: a picture tapped while reading, or with the keyboard put
+            // away, left it popping up on the way back).
+            refocus: !crate::design::touch() || self.focus.is_focused(window) && window.insets().ime.bottom > px(0.),
             diagram,
         });
+        // (a picture has nothing to type into: the keyboard goes while it shows, back after if it was up)
+        if crate::design::touch() { window.dismiss_virtual_keyboard(); }
         window.focus(&self.img.lb_focus, cx);
         cx.notify();
     }
+
+    /// The note's keys were let go on purpose (the viewer closed over a note that had no keyboard
+    /// up): the window's own keys take them, not the note, which would bring the keyboard up as it
+    /// took them back (the window gives keys let go to what held them before). Once.
+    pub fn quiet_blur(&self) -> bool { self.img.quiet.replace(false) }
 
     fn close_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(lb) = &mut self.img.lightbox else { return };
         if lb.closing.is_none() {
             lb.closing = Some(Instant::now());
-            if lb.refocus { window.focus(&self.focus, cx); } else { window.blur(cx); }
+            if lb.refocus { window.focus(&self.focus, cx); } else { self.img.quiet.set(true); window.blur(cx); }
             cx.notify();
         }
     }
@@ -2036,21 +2132,10 @@ impl Editor {
             // Drawn at twice its size: sharp up to 200%.
             lb.scale = 2f32.min(0.95 * vw / w).min(0.9 * vh / h);
             (lb.tx, lb.ty) = (0., 0.);
-        } else if h / w > 2.4 && h >= vh && w > 400. {
-            lb.scale = (520f32).min(0.95 * vw) / w;
-            lb.tx = 0.;
-            lb.ty = (h * lb.scale - vh) / 2.;
         } else {
-            let cap: f32 = if w < 400. || h < 400. {
-                2.55
-            } else if w < 800. || h < 800. {
-                2.
-            } else {
-                1.
-            };
-            lb.scale = cap.min(0.95 * vw / w).min(0.9 * vh / h);
+            lb.scale = fit_scale(w, h, vw, vh);
             lb.tx = 0.;
-            lb.ty = 0.;
+            lb.ty = if h / w > 2.4 && h >= vh && w > 400. { (h * lb.scale - vh) / 2. } else { 0. };
         }
         lb.need_fit = false;
     }
@@ -2074,6 +2159,20 @@ impl Editor {
         lb.orig = false;
         self.lb_clamp();
         cx.notify();
+    }
+
+    /// `lb_zoom` keeping the picture's point under `at` (window coordinates; the viewer fills the
+    /// window) where it is.
+    fn lb_zoom_at(&mut self, factor: f32, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(lb) = &self.img.lightbox else { return };
+        let (old, (tx, ty)) = (lb.scale, (lb.tx, lb.ty));
+        let vp = window.viewport_size();
+        let (px_, py_) = (f32::from(at.x) - f32::from(vp.width) / 2., f32::from(at.y) - f32::from(vp.height) / 2.);
+        self.lb_zoom(factor, cx);
+        let Some(lb) = &mut self.img.lightbox else { return };
+        let k = lb.scale / old;
+        (lb.tx, lb.ty) = (px_ - (px_ - tx) * k, py_ - (py_ - ty) * k);
+        self.lb_clamp();
     }
 
     /// Touch: a finger panning in the viewer. Zoomed in, it moves the picture; a picture
@@ -2357,10 +2456,21 @@ impl Editor {
                 _ => base.flex().items_center().justify_center().child(spinning("lb-loading", 40., theme::rgbaf(255, 255, 255, 0.6), 1.4)),
             }
         };
+        // The pictures either side, decoded at the size they will open at while this one shows
+        // (out of sight): a swipe to them shows them at once, not a spinner first.
+        let near = if lb.diagram.is_some() { vec![] } else {
+            [lb.ix.checked_sub(1), Some(lb.ix + 1)].into_iter().flatten().filter_map(|i| lb.ids.get(i)).filter_map(|&n| {
+                let (path, crop, w, h) = self.lb_source(n)?;
+                let s = fit_scale(w, h, vw, vh);
+                let long = (w * s / (crop[2] - crop[0])).max(h * s / (crop[3] - crop[1]));
+                Some(picture_eager(&path, long).absolute().left(px(-64.)).top(px(-64.)).size(px(8.)).id(("lb-near", n.0)).into_any_element())
+            }).collect()
+        };
         let pic = div()
             .id("lb-pic")
             .absolute()
             .inset_0()
+            .children(near)
             .child(pic.id("lb-pic-box").when(can_drag, |d| d.cursor(if lb.press.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })));
 
         let white = gpui::white();
@@ -2534,6 +2644,11 @@ impl Editor {
                     ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), false),
                     ScrollDelta::Lines(l) => (l.x, l.y, true),
                 };
+                // A mouse wheel (it turns in lines) zooms, about the pointer, as Feishu's and the
+                // system's photo viewers do; a trackpad's two fingers still move a zoomed picture.
+                if lines && !ev.modifiers.shift && dy != 0. {
+                    return e.lb_zoom_at(1.15f32.powf(dy.clamp(-4., 4.)), ev.position, window, cx);
+                }
                 let (dx, dy) = if lines { (dx * 150., dy * 150.) } else { (dx, dy) };
                 if ev.modifiers.control || ev.modifiers.platform {
                     let f = 1. + dy.abs() / if ev.modifiers.control { 100. } else { 400. };
@@ -2614,12 +2729,26 @@ impl Editor {
     }
 
     /// A new picture (dropped, pasted or picked) takes 设置 › 编辑 › 插入图片的默认宽度: its own
-    /// size (no wider than the page), or 25 / 50 / 75 / 100% of the page's width.
+    /// size (no wider than the page), or 25 / 50 / 75 / 100% of the page's width; and 插入图片的对齐方式.
     pub(super) fn size_new_image(&self, b: &mut Block) {
-        let BlockKind::Image { width, .. } = &mut b.kind else { return };
+        if !matches!(b.kind, BlockKind::Image { .. }) { return }
+        // 插入图片的对齐方式 (#606): centred unless set to the left.
+        if crate::settings::prefs().image_align == "left" { b.align = Align::Left }
+        let BlockKind::Image { width, share, .. } = &mut b.kind else { return };
         let page = self.content_width();
-        let share = match crate::settings::prefs().image_width.as_str() { "25" => 0.25, "half" | "50" => 0.5, "75" => 0.75, "fit" | "100" => 1., _ => return };
-        *width = Some((page * share).round());
+        let part = match crate::settings::prefs().image_width.as_str() { "25" => 0.25, "half" | "50" => 0.5, "75" => 0.75, "fit" | "100" => 1., _ => return };
+        // a share of the page (as 25 / 50 / 75 / 100% on its bar), so it shows so on every device
+        *width = Some((page * part).round());
+        *share = Some(part);
+    }
+
+    /// Pictures inserted together (#603) — picked, dropped or pasted at once — as a small gallery:
+    /// rows of three side by side, each opening in the viewer, whose ← → go through them all.
+    /// Not inside a column (no grid goes there) nor in a Markdown file (it keeps no columns).
+    pub(super) fn gallery(&self, blocks: Vec<Block>, at: Option<BlockId>) -> Vec<Block> {
+        let pictures = blocks.iter().filter(|b| matches!(b.kind, BlockKind::Image { .. })).count();
+        if pictures < 2 || pictures != blocks.len() || self.markdown || at.is_some_and(|t| self.core.in_columns(t)) { return blocks }
+        fdl_core::editor::core::picture_rows(blocks, 3)
     }
 
     /// The picture whose left or right edge `p` is at, the side (true: left) and the upright line:
@@ -2677,6 +2806,7 @@ impl Editor {
             (Some((t, _)), Some(before)) if self.core.takes_images_beside(t) => Some((t, before)),
             _ => None,
         };
+        if beside.is_none() { blocks = self.gallery(blocks, target.map(|(t, _)| t)) }
         match target {
             _ if let Some((t, before)) = beside && self.core.insert_images_beside(blocks.clone(), t, before) => {}
             Some((t, place)) => self.core.insert_blocks_at(blocks, t, place),
@@ -2947,7 +3077,7 @@ fn image_block_named(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>)
     // An SVG's PNG is drawn at twice its size or more: shown at the SVG's own width.
     let width = if is_svg_ext(&ext.to_ascii_lowercase()) { svg_size(bytes).map(|(w, _)| w.round()) } else { None };
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().to_string(), width, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().to_string(), width, height: None, caption: None, crop: None, share: None },
         RichText::default(),
     );
     b.align = Align::Center;
@@ -3109,7 +3239,7 @@ mod tests {
     fn svg_pictures_come_in_as_sharp_pngs() {
         use base64::Engine;
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60"><rect width="120" height="60" fill="#3b82f6"/><circle cx="30" cy="30" r="20" fill="#fff"/></svg>"##;
-        let dir = std::env::temp_dir().join(format!("quiet-svg-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-svg");
         let assets = dir.join(".assets");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("logo.svg");
@@ -3129,7 +3259,7 @@ mod tests {
         let percent = svg.replace('<', "%3C").replace('>', "%3E").replace('#', "%23").replace('"', "'");
         let b64 = base64::engine::general_purpose::STANDARD.encode(svg);
         for src in [format!("data:image/svg+xml,{percent}"), format!("data:image/svg+xml;utf8,{svg}").replace('#', "%23"), format!("data:image/svg+xml;base64,{b64}")] {
-            let mut blocks = vec![Block::new(BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None }, RichText::default())];
+            let mut blocks = vec![Block::new(BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None, share: None }, RichText::default())];
             localize_images_in(&assets, &mut blocks);
             assert_eq!(blocks.len(), 1);
             check(&blocks[0]);
@@ -3164,7 +3294,7 @@ mod tests {
         let sep = if cfg!(windows) { "\\" } else { "/" };
         assert_eq!(super::shown_path(&root.join(".assets").join("a.png"), root), format!(".assets{sep}a.png"));
         assert_eq!(super::shown_path(Path::new("/elsewhere/a.png"), root), crate::copy_path::shown(Path::new("/elsewhere/a.png")));
-        let dir = std::env::temp_dir().join(format!("img-nearest-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("img-nearest");
         std::fs::create_dir_all(dir.join("media")).unwrap();
         assert_eq!(super::nearest_dir(&dir.join("media").join("gone").join("x.png")), Some(dir.join("media")));
         std::fs::remove_dir_all(&dir).ok();
@@ -3178,7 +3308,7 @@ mod tests {
         let jpeg = base64::engine::general_purpose::STANDARD.decode("/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAEAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD4D+Bf/MU/7Yf+1KKKKn6SX/J6c1/7gf8AqNRP7x8AP+TR5b/3G/8AUiqf/9k=").unwrap();
         assert_eq!(super::orientation_of(&jpeg), image::metadata::Orientation::Rotate90);
         assert_eq!(super::orientation_of(b"\x89PNG\r\n\x1a\n"), image::metadata::Orientation::NoTransforms);
-        let dir = std::env::temp_dir().join(format!("exif-turn-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("exif-turn");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("portrait.jpg");
         std::fs::write(&path, &jpeg).unwrap();
@@ -3196,7 +3326,7 @@ mod tests {
     }
 
     fn img(src: &str) -> Block {
-        Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, RichText::default())
+        Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None, share: None }, RichText::default())
     }
 
     /// #220: pasted web images to fetch, nested ones too, each once; local and inline ones stay out.
@@ -3223,7 +3353,7 @@ mod tests {
     fn downloads_go_out_with_a_browser_user_agent() {
         use fdl_core::vfs::PathExt as _;
         use std::io::{Read, Write};
-        let dir = std::env::temp_dir().join(format!("qmd-img-dl-{}", fdl_core::vfs::process_id()));
+        let dir = fdl_core::vfs::TestDir::new("qmd-img-dl");
         std::fs::create_dir_all(&dir).unwrap();
         let body = std::fs::read(photo(&dir, 8, 8)).unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3256,7 +3386,7 @@ mod tests {
     /// the hollow copy keeps id and size.
     #[test]
     fn pictures_decode_at_their_shown_size() {
-        let dir = fdl_core::vfs::temp_dir().join(format!("qmd-pic-{}", fdl_core::vfs::process_id()));
+        let dir = fdl_core::vfs::TestDir::new("qmd-pic");
         fdl_core::vfs::create_dir_all(&dir).unwrap();
         let p = photo(&dir, 4032, 3024);
         for (c, long) in [(2048, 2016), (512, 504), (384, 384)] {
@@ -3280,7 +3410,7 @@ mod tests {
     /// left to `image`.
     #[test]
     fn pngs_shrink_while_streaming() {
-        let dir = fdl_core::vfs::temp_dir().join(format!("qmd-png-{}", fdl_core::vfs::process_id()));
+        let dir = fdl_core::vfs::TestDir::new("qmd-png");
         fdl_core::vfs::create_dir_all(&dir).unwrap();
         let px = |x: u32, y: u32| image::Rgba([(x * 255 / 2999) as u8, (y * 255 / 1199) as u8, ((x + y) % 256) as u8, (255 - y * 255 / 1199) as u8]);
         let rgba = image::RgbaImage::from_fn(3000, 1200, px);
@@ -3309,7 +3439,7 @@ mod tests {
 
     #[test]
     fn local_image_path_takes_only_existing_image_files() {
-        let dir = std::env::temp_dir().join(format!("fdl-imgpath-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("fdl-imgpath");
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("shot.png");
         std::fs::write(&png, b"not decoded, only named").unwrap();
@@ -3360,7 +3490,7 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(local_file("file:///tmp/a%20b.png"), Some(std::path::PathBuf::from("/tmp/a b.png")));
         // Obsidian's `?lastModify=…`: off when only the name without it is a file.
-        let dir = std::env::temp_dir().join(format!("quiet-query-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-query");
         std::fs::create_dir_all(&dir).unwrap();
         let pic = dir.join("fig 1.png");
         std::fs::write(&pic, b"png").unwrap();

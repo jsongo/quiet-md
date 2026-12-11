@@ -8,7 +8,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 
 // ../shared/protocol.json
 var protocol_default = {
-  protocol: 2,
+  protocol: 3,
   object_version: 1,
   format: 6,
   chunk_threshold: 33554432,
@@ -2768,7 +2768,9 @@ async function authenticate(env, req, ctx) {
   if (t - s.last_seen > SEEN_EVERY) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind], hash).run());
   }
-  return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "", web: !!web };
+  const device = web ? webDevice(req) : s.device_id;
+  if (web && !s.device_id && device !== "web") ctx.waitUntil(env.DB.prepare("UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id = ''").bind(device, hash).run());
+  return { user: s.user_id, session: hash, device, device_name: s.device_name ?? "", web: !!web };
 }
 __name(authenticate, "authenticate");
 
@@ -3366,10 +3368,11 @@ __name(withCors, "withCors");
 var esc = /* @__PURE__ */ __name((s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`), "esc");
 var zh = /* @__PURE__ */ __name((req) => /^zh/i.test((req.headers.get("Accept-Language") ?? "").trim()), "zh");
 var tr = /* @__PURE__ */ __name((req, z, e) => zh(req) ? z : e, "tr");
-function page(req, title, inner, status2 = 200) {
+function page(req, title, inner, status2 = 200, script = "") {
+  const nonce = script ? crypto.randomUUID().replace(/-/g, "") : "";
   const html2 = `<!doctype html><html lang="${zh(req) ? "zh-CN" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<style>body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}.link{display:block;user-select:all;word-break:break-all;padding:10px 12px;margin:12px 0}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}.btn{display:inline-block;font:inherit;font-weight:600;color:#fff;background:#1f2329;border:0;border-radius:8px;padding:10px 18px;text-decoration:none;cursor:pointer}input{font:13px ui-monospace,Menlo,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d0d3d6;border-radius:6px;margin:6px 0 10px}ol{padding-left:20px}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}.btn{background:#e6e6e6;color:#1b1b1f}input{background:#2a2b30;color:#e6e6e6;border-color:#3a3b40}}</style></head><body>${inner}</body></html>`;
-  return new Response(html2, { status: status2, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
+<style>body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}.link{display:block;user-select:all;word-break:break-all;padding:10px 12px;margin:12px 0}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}.btn{display:inline-block;font:inherit;font-weight:600;color:#fff;background:#1f2329;border:0;border-radius:8px;padding:10px 18px;text-decoration:none;cursor:pointer}input{font:13px ui-monospace,Menlo,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d0d3d6;border-radius:6px;margin:6px 0 10px}ol{padding-left:20px}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}.btn{background:#e6e6e6;color:#1b1b1f}input{background:#2a2b30;color:#e6e6e6;border-color:#3a3b40}}</style></head><body>${inner}${script ? `<script nonce="${nonce}">${script}<\/script>` : ""}</body></html>`;
+  return new Response(html2, { status: status2, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline';${script ? ` script-src 'nonce-${nonce}';` : ""} frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
 }
 __name(page, "page");
 var CLAIM_MINUTES = 60;
@@ -3434,7 +3437,11 @@ async function linkFor(env, base, req) {
 }
 __name(linkFor, "linkFor");
 function pairPage(req) {
-  return page(req, "Connect to Quiet", `<h1>Open this link in Quiet</h1><p>This is a link to connect a device to a Quiet sync server. Copy this page's address (all of it, with the part after #) and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect.</p><p class="muted">On iPhone or iPad, scan the code shown in Quiet on your computer with the Camera instead, and choose Open in Quiet.</p>`);
+  const script = `var h=location.hash;if(/^#q[kp]_[a-z2-7]+$/.test(h)){var a=document.getElementById("open");a.href="quietmd://open?view=sync&connect="+encodeURIComponent(location.origin+"/pair"+h);a.parentNode.hidden=false;document.getElementById("copy").hidden=true}`;
+  return page(req, tr(req, "\u8FDE\u63A5\u5230 Quiet", "Connect to Quiet"), `<h1>${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00\u8FD9\u4E2A\u94FE\u63A5", "Open this link in Quiet")}</h1>
+<p hidden><a class="btn" id="open" href="#">${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00", "Open in Quiet")}</a></p>
+<p class="muted">${tr(req, 'Quiet \u4F1A\u95EE\u300C\u8FDE\u63A5\u5230\u8FD9\u53F0\u670D\u52A1\u5668\uFF1F\u300D\uFF0C\u70B9\u300C\u8FDE\u63A5\u300D\u3002\u8FD8\u6CA1\u88C5 Quiet\uFF1F\u5230 <a href="https://quiet.md">quiet.md</a> \u4E0B\u8F7D\u3002', 'Quiet asks whether to connect to this server: choose Connect. No Quiet yet? Get it at <a href="https://quiet.md">quiet.md</a>.')}</p>
+<p id="copy">${tr(req, "\u8FD9\u662F\u628A\u8BBE\u5907\u8FDE\u63A5\u5230 Quiet \u540C\u6B65\u670D\u52A1\u5668\u7684\u94FE\u63A5\u3002\u590D\u5236\u8FD9\u4E00\u9875\u7684\u5B8C\u6574\u5730\u5740\uFF08\u8FDE\u540C # \u540E\u9762\u7684\u90E8\u5206\uFF09\uFF0C\u7C98\u8D34\u5230 Quiet \u7684\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u81EA\u5DF1\u7684\u670D\u52A1\u5668 \u203A \u8FDE\u63A5\u5DF2\u6709\u7684\u670D\u52A1\u5668\u300D\u3002", "This is a link to connect a device to a Quiet sync server. Copy this page's address (all of it, with the part after #) and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect to a server you have.")}</p>`, 200, script);
 }
 __name(pairPage, "pairPage");
 
@@ -3625,6 +3632,7 @@ async function gc(a, user, s) {
       }
       if (hist <= 0) return { state: s };
       a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
+      a.set("pending", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND (epoch IS NULL OR epoch != ?)", s.started, s.epoch).one().n);
       return { state: { ...s, phase: "sweep" } };
     }
     case "sweep": {
@@ -3647,7 +3655,10 @@ async function gc(a, user, s) {
             a.sql.exec(`DELETE FROM objects WHERE sha IN (${inList(part.length)})`, ...part);
           }
           const freed = rows.reduce((n2, r) => n2 + (r.created < s.started ? r.size : 0), 0);
-          if (freed) a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
+          if (freed) {
+            a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
+            a.set("pending", Math.max(0, (a.get("pending") ?? 0) - freed));
+          }
           return rows.length;
         });
         if (n < 0) throw new Error("couldn't delete from R2");
@@ -4178,7 +4189,7 @@ var Account = class extends DurableObject3 {
   /** `history`: bytes only older versions reach, as of the last garbage collection; the rest is `current`. */
   usage() {
     const used = this.used(), history2 = Math.min(used, this.get("history") ?? 0);
-    return { current: used - history2, history: history2, quota: this.quota() };
+    return { current: used - history2, history: history2, quota: this.quota(), pending: Math.min(history2, this.get("pending") ?? 0) };
   }
   /**
    * Objects a client was just told are stored, or reused: their grace starts
@@ -4202,14 +4213,15 @@ var Account = class extends DurableObject3 {
     this.touch([...have]);
     return shas.filter((s) => !have.has(s));
   }
-  /** Room for a blob about to go to R2; false when the space is full. Stored already: true. */
-  reserve(sha, size) {
+  /** Room for a blob about to go to R2; false when the space is full. Stored already: true. `extra`: room past the quota
+   * while a folder is being encrypted (`migratingRoom` in index.ts). */
+  reserve(sha, size, extra = 0) {
     const row = this.sql.exec("SELECT state FROM objects WHERE sha = ?", sha).toArray()[0];
     if (row) {
       this.touch([sha]);
       return true;
     }
-    if (this.used() + size > this.quota()) return false;
+    if (this.used() + size > this.quota() + extra) return false;
     this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", sha, size, Date.now());
     return true;
   }
@@ -4220,12 +4232,12 @@ var Account = class extends DurableObject3 {
     this.sql.exec("DELETE FROM objects WHERE sha = ? AND state = 0", sha);
   }
   /** A tree, commit or chunk list, already checked against its id. False when the space is full. */
-  putSmall(sha, kind, bytes) {
+  putSmall(sha, kind, bytes, extra = 0) {
     if (this.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", sha).toArray().length) {
       this.touch([sha]);
       return true;
     }
-    if (this.used() + bytes.byteLength > this.quota()) return false;
+    if (this.used() + bytes.byteLength > this.quota() + extra) return false;
     this.sql.exec("INSERT OR REPLACE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", sha, kind, bytes.byteLength, bytes, Date.now());
     return true;
   }
@@ -4234,7 +4246,7 @@ var Account = class extends DurableObject3 {
    * small ones are stored here, blobs are reserved. Returns the blobs the
    * caller must now put in R2 and confirm with `storedMany`.
    */
-  accept(objs) {
+  accept(objs, extra = 0) {
     const have = /* @__PURE__ */ new Map();
     for (let i = 0; i < objs.length; i += 90) {
       const part = objs.slice(i, i + 90).map((o) => o.sha);
@@ -4242,7 +4254,7 @@ var Account = class extends DurableObject3 {
     }
     const fresh = objs.filter((o) => !have.has(o.sha));
     const adding = fresh.reduce((n, o) => n + o.size, 0);
-    if (adding && this.used() + adding > this.quota()) return { ok: false, put: [] };
+    if (adding && this.used() + adding > this.quota() + extra) return { ok: false, put: [] };
     const t = Date.now();
     for (const o of fresh) {
       if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
@@ -4373,6 +4385,27 @@ var Account = class extends DurableObject3 {
       if (e instanceof BadObject) return { ok: false, code: "bad_object", message: e.message };
       throw e;
     }
+  }
+  /**
+   * `verify` of each of `commits` in turn, each the next's parent, the first's `expect` (an encrypted
+   * library's copied history, cloud-e2ee.md §8), in one call: one call a commit took about 90 ms
+   * between the two Durable Objects, so a library of 700 commits went past the app's 60 s.
+   * Their times (the service's), or the first one that doesn't pass.
+   */
+  async verifySealedChain(commits, expect, user) {
+    if (user) this.remember(user);
+    const times = [];
+    let prev = expect;
+    for (const c of commits) {
+      const cb = this.small(c, "commit");
+      if (!cb) return { ok: false, code: "missing_objects", message: "the commit isn't stored", missing: [c] };
+      if (!isSealed(cb)) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
+      const v = await this.verifySealed(c, prev, user);
+      if (!v.ok) return v;
+      times.push(v.time);
+      prev = c;
+    }
+    return { ok: true, times };
   }
   /**
    * `verify` for an encrypted library's commit, which can't be read: complete when everything it
@@ -4848,6 +4881,21 @@ async function revokeSessions(env, user, id, current = null) {
   return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
 }
 __name(revokeSessions, "revokeSessions");
+async function revokeDevice(env, user, device, current = null) {
+  if (!/^[A-Za-z0-9-]{8,80}$/.test(device)) fail("bad_request", "device: its id on the device list");
+  const which = " AND device_id != '' AND (device_id = ? OR device_id LIKE ? || '-%' OR ? LIKE device_id || '-%')";
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(user, device, device, device).all()).results;
+  if (current !== null && rows.some((r) => r.token_hash === current)) fail("bad_request", "that is this device");
+  if (!rows.length) return { revoked: 0, current: false };
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, user, device, device, device),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, `device ${rows.length}`, t)
+  ]);
+  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  return { revoked: rows.length, current: false };
+}
+__name(revokeDevice, "revokeDevice");
 async function closeFeeds(env, user, ids) {
   if (!ids.length) return;
   const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(user).all()).results;
@@ -5304,15 +5352,10 @@ var Library = class extends DurableObject4 {
     const head = this.head();
     if (head.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head };
     const account2 = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
-    let prev = null;
-    const checked = [];
-    for (const c of commits) {
-      const v = await account2.verify(c, prev, user);
-      if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
-      if (!v.sealed) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
-      checked.push({ commit: c, time: v.time, parent: prev });
-      prev = c;
-    }
+    const v = await account2.verifySealedChain(commits, null, user);
+    if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+    const checked = commits.map((commit, i) => ({ commit, time: v.times[i], parent: i ? commits[i - 1] : null }));
+    const prev = commits.length ? commits[commits.length - 1] : null;
     const now2 = this.head();
     if (now2.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now2 };
     const old = this.sql.exec("SELECT seq FROM log").toArray().map((r) => r.seq);
@@ -5593,7 +5636,7 @@ var index_default = {
       if (e instanceof ApiError) r = errorResponse(e);
       else {
         console.error(e);
-        r = errorResponse(new ApiError("internal", "something went wrong on our side"));
+        r = errorResponse(new ApiError("internal", own ? `the server failed: ${e instanceof Error ? e.message : String(e)}` : "something went wrong on our side"));
       }
     }
     return own ? withCors(env, req, hardened(r)) : hardened(r);
@@ -5646,6 +5689,7 @@ async function route(req, env, ctx) {
   const ws = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
   const protocol = Number(req.headers.get(P.headers.protocol) ?? (ws ? url.searchParams.get("protocol") : null));
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
+  const seals = protocol >= 3 || appAtLeast(req.headers.get(P.headers.app), [0, 2, 7]);
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
   if (is("POST", "v1", "auth", "apple")) return json(await signInApple(env, req));
   if (is("POST", "v1", "auth", "email", "start")) return json(await emailStart(env, req));
@@ -5658,6 +5702,7 @@ async function route(req, env, ctx) {
     return json({});
   }
   if (is("GET", "v1", "sessions")) return json({ sessions: await sessionsOf(env, who.user, who.session) });
+  if (is("DELETE", "v1", "sessions") && url.searchParams.has("device")) return json(await revokeDevice(env, who.user, url.searchParams.get("device"), who.session));
   if (is("DELETE", "v1", "sessions")) return json(await revokeSessions(env, who.user, null, who.session));
   if (is("DELETE", "v1", "sessions", "*")) return json(await revokeSessions(env, who.user, parts[2], who.session));
   if (is("GET", "v1", "me")) return json(await me(env, who.user));
@@ -5682,7 +5727,7 @@ async function route(req, env, ctx) {
     const b = await body(req);
     const sealed = b.enc === "x1";
     if (b.enc !== void 0 && b.enc !== "none" && !sealed) fail("bad_request", "enc");
-    if (sealed && (!e2ee(env) || protocol < 2)) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
     const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
     if (!name && !sealed || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
     if (sealed && b.meta !== void 0 && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
@@ -5697,7 +5742,7 @@ async function route(req, env, ctx) {
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await space(env, who.user));
-  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol);
+  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol, seals);
   if (parts[0] === "v1" && parts[1] === "keys") {
     if (!e2ee(env)) fail("not_found", "end-to-end encryption isn't available here");
     if (is("GET", "v1", "keys", "log")) return json(await keyLog(env, who.user, Number(url.searchParams.get("after") ?? 0) || 0));
@@ -5740,12 +5785,12 @@ function checkShas(shas) {
   return shas;
 }
 __name(checkShas, "checkShas");
-async function inLibrary(req, env, ctx, who, id, rest, url, protocol) {
+async function inLibrary(req, env, ctx, who, id, rest, url, protocol, seals) {
   const account2 = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, who.user).first();
   if (!row) fail("not_found", "no such library");
   const sealed = row.enc === "x1";
-  if (sealed && protocol < 2 && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
+  if (sealed && !seals && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
   const lib = env.LIBRARY.get(env.LIBRARY.idFromName(id));
   const m = req.method, r = rest.join("/");
   if (m === "GET" && r === "") return json(library(row));
@@ -5758,7 +5803,7 @@ async function inLibrary(req, env, ctx, who, id, rest, url, protocol) {
   if (m === "GET" && r === "keys") return json(await libraryKeys(env, id));
   if (m === "PUT" && r === "keys") return json(await putLibraryKeys(env, id, checkLibraryKeys((await body(req))?.keys)));
   if (m === "POST" && r === "encrypt") {
-    if (!e2ee(env) || protocol < 2) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (!e2ee(env) || !seals) fail("upgrade_required", "end-to-end encryption isn't available here");
     if (sealed) fail("bad_request", "this library is encrypted already");
     const b = await body(req);
     const commits = Array.isArray(b.commits) ? b.commits : b.commit ? [b.commit] : [];
@@ -5854,6 +5899,13 @@ async function index(env, lib, m) {
 }
 __name(index, "index");
 var e2ee = /* @__PURE__ */ __name((env) => e2eeMode(env) !== "off", "e2ee");
+async function migratingRoom(env, user) {
+  const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.bytes), 0) AS bytes, COALESCE(SUM(l.files), 0) AS files FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, now() - 7 * DAY_MS).first();
+  return r ? Math.ceil(r.bytes * 1.1) + r.files * 32 * 1024 : 0;
+}
+__name(migratingRoom, "migratingRoom");
+var DAY_MS = 864e5;
 async function putObject(req, env, who, account2, sha) {
   const kind = req.headers.get(P.headers.object);
   if (!isSha(sha) || !isKind(kind)) fail("bad_request", `an object id and ${P.headers.object}`);
@@ -5864,7 +5916,7 @@ async function putObject(req, env, who, account2, sha) {
   if (!await acceptable(kind, sha, bytes, e2ee(env))) fail("bad_object", "the object doesn't match its id");
   if (!await account2.take("upload", bytes.length, P.upload_bytes_per_hour, 36e5)) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
   if (kind === "blob" && bytes.length > INLINE_BLOB) {
-    if (!await account2.reserve(sha, bytes.length)) fail("quota_exceeded", "the account's space is full");
+    if (!await account2.reserve(sha, bytes.length) && !await account2.reserve(sha, bytes.length, await migratingRoom(env, who.user))) fail("quota_exceeded", "the account's space is full");
     try {
       await env.OBJECTS.put(blobKey(who.user, sha), bytes);
     } catch (e) {
@@ -5874,7 +5926,7 @@ async function putObject(req, env, who, account2, sha) {
     await account2.stored(sha);
   } else if (bytes.length > 4 * 1024 * 1024) {
     fail("too_large", "a tree, commit or chunk list is at most 4 MB");
-  } else if (!await account2.putSmall(sha, kind, bytes.buffer)) {
+  } else if (!await account2.putSmall(sha, kind, bytes.buffer) && !await account2.putSmall(sha, kind, bytes.buffer, await migratingRoom(env, who.user))) {
     fail("quota_exceeded", "the account's space is full");
   }
   return json({});
@@ -5948,7 +6000,9 @@ async function store(env, who, account2, objs, size) {
   }
   if (!objs.length) return;
   if (!await account2.take("upload", size, P.upload_bytes_per_hour, 36e5)) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
-  const r = await account2.accept(objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer } })));
+  const list = objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer } }));
+  let r = await account2.accept(list);
+  if (!r.ok) r = await account2.accept(list, await migratingRoom(env, who.user));
   if (!r.ok) fail("quota_exceeded", "the account's space is full");
   const blobs = new Map(objs.map(([s, , b]) => [s, b]));
   await Promise.all(r.put.map((s) => env.OBJECTS.put(blobKey(who.user, s), blobs.get(s))));
@@ -5969,12 +6023,20 @@ async function purgeVersions(env, id) {
   }
 }
 __name(purgeVersions, "purgeVersions");
+function appAtLeast(app, min) {
+  const v = (app ?? "").split("/")[0].split(/[.+-]/).slice(0, 3).map(Number);
+  if (v.length < 3 || v.some((n) => !Number.isInteger(n))) return false;
+  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
+  return true;
+}
+__name(appAtLeast, "appAtLeast");
 export {
   Account,
   Blobs,
   Internal,
   Library,
   Limiter,
+  appAtLeast,
   index_default as default
 };
 //# sourceMappingURL=index.js.map

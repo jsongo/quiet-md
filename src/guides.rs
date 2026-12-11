@@ -77,7 +77,7 @@ fn put_away_now(root: &Path) -> std::io::Result<()> {
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
-    { move_into(root, &dirs::data_local_dir().unwrap_or_else(fs::temp_dir).join("quiet-md").join("removed")) }
+    { move_into(root, &fdl_core::app_dirs::data_local().unwrap_or_else(fs::temp_dir).join("quiet-md").join("removed")) }
     #[cfg(target_family = "wasm")]
     { let _ = root; Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no Trash to put it in")) }
 }
@@ -113,6 +113,7 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("show the file in the Finder,", "show the file in File Explorer,"),
     ("what you see in the Finder is what the sidebar shows.", "what you see in File Explorer is what the sidebar shows."),
     ("you put into the folder in the Finder show up", "you put into the folder in File Explorer show up"),
+    ("a file in its app and a folder in the Finder;", "a file in its app and a folder in File Explorer;"),
     ("a project banner from your Mac.", "a project banner from your computer."),
     ("<h2>Move to another Mac</h2><ol><li>Quit Quiet on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet on the old computer with"),
     ("Copy the complete documents folder into Documents on the new Mac.", "Copy the complete documents folder into Documents on the new computer."),
@@ -141,6 +142,7 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("在访达中，也可以用“打开方式 › Quiet”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet”打开。"),
     ("在访达中显示该文件，", "在文件资源管理器中显示该文件，"),
     ("你在访达里看到的，就是侧栏里显示的。", "你在文件资源管理器里看到的，就是侧栏里显示的。"),
+    ("文件夹在访达里打开；", "文件夹在文件资源管理器里打开；"),
     ("在访达中放进这个文件夹", "在文件资源管理器中放进这个文件夹"),
     ("可以使用 Mac 里的照片、插画或项目横幅。", "可以使用电脑里的照片、插画或项目横幅。"),
     ("<h2>迁移到另一台 Mac</h2><ol><li>在旧 Mac 上按", "<h2>迁移到另一台电脑</h2><ol><li>在旧电脑上按"),
@@ -272,7 +274,7 @@ mod tests {
     #[test]
     fn only_the_guides_as_seeded_are_pristine() {
         for chinese in [false, true] {
-            let root = fdl_core::vfs::temp_dir().join(format!("qmd-pristine-{}", uuid::Uuid::new_v4()));
+            let root = fdl_core::vfs::TestDir::new("qmd-pristine");
             super::initialize(&root, chinese).unwrap();
             assert!(super::pristine(&root), "seeded");
             // The app's caches don't count.
@@ -297,7 +299,7 @@ mod tests {
             assert!(!super::pristine(&root), "trash");
             fdl_core::vfs::remove_dir_all(&root).unwrap();
         }
-        let empty = fdl_core::vfs::temp_dir().join(format!("qmd-pristine-{}", uuid::Uuid::new_v4()));
+        let empty = fdl_core::vfs::TestDir::new("qmd-pristine");
         fdl_core::vfs::create_dir_all(&empty).unwrap();
         assert!(!super::pristine(&empty), "an empty folder isn't the guides");
         fdl_core::vfs::remove_dir_all(&empty).unwrap();
@@ -305,7 +307,7 @@ mod tests {
 
     #[test]
     fn existing_library_is_never_reseeded() {
-        let root = fdl_core::vfs::temp_dir().join(format!("qmd-guides-{}", uuid::Uuid::new_v4()));
+        let root = fdl_core::vfs::TestDir::new("qmd-guides");
         super::initialize(&root, false).unwrap();
         let all = docs(&root);
         let first = all[0].clone();
@@ -347,14 +349,14 @@ mod tests {
     }
 
     fn seeded_library_opens(chinese: bool) {
-        let root = fdl_core::vfs::temp_dir().join(format!("qmd-guides-open-{}", uuid::Uuid::new_v4()));
+        let root = fdl_core::vfs::TestDir::new("qmd-guides-open");
         super::seed(&root, chinese).unwrap();
         let quiet = root.join(crate::store::INTERNAL);
         let me = crate::store::device().id;
         assert_eq!(fdl_core::vfs::read_dir(quiet.join("meta")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>(), std::slice::from_ref(&me));
         let shared = || (tree(&quiet.join("meta")), fdl_core::vfs::read(quiet.join("format.json")).unwrap());
         let before = shared();
-        let mut store = crate::store::Store::open_at(root.clone()).unwrap();
+        let mut store = crate::store::Store::open_at(root.to_path_buf()).unwrap();
         let list = store.list();
         assert!(store.warnings.is_empty(), "{:?}", store.warnings);
         // This computer's caches (`.quiet/local/`) aside.
@@ -466,8 +468,8 @@ mod tests {
     /// Copies launched together on a new library: one seeds it, none fails.
     #[test]
     fn simultaneous_first_launches() {
-        let root = fdl_core::vfs::temp_dir().join(format!("fdl-guides-{}", uuid::Uuid::new_v4()));
-        let runs: Vec<_> = (0..4).map(|_| { let root = root.clone(); std::thread::spawn(move || super::initialize(&root, false)) }).collect();
+        let root = fdl_core::vfs::TestDir::new("fdl-guides");
+        let runs: Vec<_> = (0..4).map(|_| { let root = root.to_path_buf(); std::thread::spawn(move || super::initialize(&root, false)) }).collect();
         for r in runs { r.join().unwrap().unwrap(); }
         let count = super::FILES.iter().filter(|(n, _)| super::is_doc(n)).count();
         assert!(count > 0);

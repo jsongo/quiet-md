@@ -65,7 +65,8 @@ export default {
       r = own ? await selfRoute(req, env, ctx) : await route(req, env, ctx);
     } catch (e) {
       if (e instanceof ApiError) r = errorResponse(e);
-      else { console.error(e); r = errorResponse(new ApiError("internal", "something went wrong on our side")); }
+      // A self-hosted server is its owner's alone (no Observability by default): it says what broke.
+      else { console.error(e); r = errorResponse(new ApiError("internal", own ? `the server failed: ${e instanceof Error ? e.message : String(e)}` : "something went wrong on our side")); }
     }
     return own ? self.withCors(env, req, hardened(r)) : hardened(r);
   },
@@ -131,6 +132,10 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const ws = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
   const protocol = Number(req.headers.get(P.headers.protocol) ?? (ws ? url.searchParams.get("protocol") : null));
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
+  // An encrypted library only with an app that seals: protocol 3, or 0.2.7 (protocol 2, and the end-to-end
+  // encryption 0.2.8 ships). Older ones get upgrade_required ("update Quiet"), never the sealed objects to
+  // misread or a plaintext commit to try (cloud-e2ee.md §11).
+  const seals = protocol >= 3 || appAtLeast(req.headers.get(P.headers.app), [0, 2, 7]);
 
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
   if (is("POST", "v1", "auth", "apple")) return json(await signInApple(env, req));
@@ -143,6 +148,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
 
   if (is("POST", "v1", "auth", "logout")) { await ops.revokeSessions(env, who.user, ops.sessionId(who.session)); return json({}); }
   if (is("GET", "v1", "sessions")) return json({ sessions: await ops.sessionsOf(env, who.user, who.session) });
+  if (is("DELETE", "v1", "sessions") && url.searchParams.has("device")) return json(await ops.revokeDevice(env, who.user, url.searchParams.get("device")!, who.session));
   if (is("DELETE", "v1", "sessions")) return json(await ops.revokeSessions(env, who.user, null, who.session));
   if (is("DELETE", "v1", "sessions", "*")) return json(await ops.revokeSessions(env, who.user, parts[2], who.session));
   if (is("GET", "v1", "me")) return json(await ops.me(env, who.user));
@@ -168,7 +174,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     // An encrypted library (cloud-e2ee.md §7): no name, its sealed `meta` and its key boxes instead.
     const sealed = b.enc === "x1";
     if (b.enc !== undefined && b.enc !== "none" && !sealed) fail("bad_request", "enc");
-    if (sealed && (!e2ee(env) || protocol < 2)) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
     const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
     if ((!name && !sealed) || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
     // Its key and meta are bound to its id: a device makes the library, then puts them (PUT keys, PATCH meta).
@@ -184,7 +190,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await ops.undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await ops.purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await ops.space(env, who.user));
-  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol);
+  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol, seals);
 
   // End-to-end encryption's keys (keys.ts): only with the service's flag on.
   if (parts[0] === "v1" && parts[1] === "keys") {
@@ -227,13 +233,13 @@ function checkShas(shas: unknown): string[] {
 
 type AccountStub = DurableObjectStub<import("./account").Account>;
 
-async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who, id: string, rest: string[], url: URL, protocol: number): Promise<Response> {
+async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who, id: string, rest: string[], url: URL, protocol: number, seals: boolean): Promise<Response> {
   const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, who.user).first<any>();
   if (!row) fail("not_found", "no such library");
   // An encrypted library is only for apps that encrypt (cloud-e2ee.md §7): an older one is asked to update.
   const sealed = row.enc === "x1";
-  if (sealed && protocol < 2 && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
+  if (sealed && !seals && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
   const lib = env.LIBRARY.get(env.LIBRARY.idFromName(id));
   const m = req.method, r = rest.join("/");
   if (m === "GET" && r === "") return json(ops.library(row));
@@ -246,7 +252,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
   if (m === "GET" && r === "keys") return json(await keys.libraryKeys(env, id));
   if (m === "PUT" && r === "keys") return json(await keys.putLibraryKeys(env, id, keys.checkLibraryKeys((await body<{ keys: unknown }>(req))?.keys)));
   if (m === "POST" && r === "encrypt") {
-    if (!e2ee(env) || protocol < 2) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (!e2ee(env) || !seals) fail("upgrade_required", "end-to-end encryption isn't available here");
     if (sealed) fail("bad_request", "this library is encrypted already");
     const b = await body<EncryptLibrary>(req);
     const commits = Array.isArray(b.commits) ? b.commits : b.commit ? [b.commit] : [];
@@ -346,6 +352,20 @@ async function index(env: Env, lib: string, m: Extract<Moved, { ok: true }>) {
 /** Whether encrypted libraries are on (cloud-e2ee.md §11). */
 const e2ee = (env: Env) => ops.e2eeMode(env) !== "off";
 
+/**
+ * Room past the quota while a folder is being encrypted (cloud-e2ee.md §8): the encrypted copy goes up beside the
+ * plaintext, which is let go of once the head is swapped, so for a while the folder is there twice. Without this a
+ * folder over half the quota could never finish (the copy hit 空间已满, and what went up of it sat as history). The
+ * copy's size, about: the plaintext's and a tenth (sealing pads each file), and 32 KB a file (its padding, the trees
+ * and commits), for each library with a key made in the last week and still plaintext. Asked only once the quota says no.
+ */
+async function migratingRoom(env: Env, user: string): Promise<number> {
+  const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.bytes), 0) AS bytes, COALESCE(SUM(l.files), 0) AS files FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, now() - 7 * DAY_MS).first<{ bytes: number; files: number }>();
+  return r ? Math.ceil(r.bytes * 1.1) + r.files * 32 * 1024 : 0;
+}
+const DAY_MS = 86_400_000;
+
 async function putObject(req: Request, env: Env, who: Who, account: AccountStub, sha: string): Promise<Response> {
   const kind = req.headers.get(P.headers.object);
   if (!isSha(sha) || !isKind(kind)) fail("bad_request", `an object id and ${P.headers.object}`);
@@ -356,13 +376,13 @@ async function putObject(req: Request, env: Env, who: Who, account: AccountStub,
   if (!(await acceptable(kind as Kind, sha, bytes, e2ee(env)))) fail("bad_object", "the object doesn't match its id");
   if (!(await account.take("upload", bytes.length, P.upload_bytes_per_hour, 3_600_000))) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
   if (kind === "blob" && bytes.length > INLINE_BLOB) {
-    if (!(await account.reserve(sha, bytes.length))) fail("quota_exceeded", "the account's space is full");
+    if (!(await account.reserve(sha, bytes.length)) && !(await account.reserve(sha, bytes.length, await migratingRoom(env, who.user)))) fail("quota_exceeded", "the account's space is full");
     try { await env.OBJECTS.put(blobKey(who.user, sha), bytes); }
     catch (e) { await account.release(sha); throw e; }
     await account.stored(sha);
   } else if (bytes.length > 4 * 1024 * 1024) {
     fail("too_large", "a tree, commit or chunk list is at most 4 MB");
-  } else if (!(await account.putSmall(sha, kind as Kind, bytes.buffer as ArrayBuffer))) {
+  } else if (!(await account.putSmall(sha, kind as Kind, bytes.buffer as ArrayBuffer)) && !(await account.putSmall(sha, kind as Kind, bytes.buffer as ArrayBuffer, await migratingRoom(env, who.user)))) {
     fail("quota_exceeded", "the account's space is full");
   }
   return json({});
@@ -440,7 +460,9 @@ async function store(env: Env, who: Who, account: AccountStub, objs: [string, Ki
   }
   if (!objs.length) return;
   if (!(await account.take("upload", size, P.upload_bytes_per_hour, 3_600_000))) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
-  const r = await account.accept(objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...(kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer as ArrayBuffer }) })));
+  const list = objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...(kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer as ArrayBuffer }) }));
+  let r = await account.accept(list);
+  if (!r.ok) r = await account.accept(list, await migratingRoom(env, who.user));
   if (!r.ok) fail("quota_exceeded", "the account's space is full");
   const blobs = new Map(objs.map(([s, , b]) => [s, b]));
   await Promise.all(r.put.map((s) => env.OBJECTS.put(blobKey(who.user, s), blobs.get(s)!)));
@@ -467,4 +489,12 @@ async function purgeVersions(env: Env, id: string) {
       return;
     }
   }
+}
+
+/** Whether `Quiet-App` (`<version>/<platform>`) names `min` or later. */
+export function appAtLeast(app: string | null, min: number[]): boolean {
+  const v = (app ?? "").split("/")[0].split(/[.+-]/).slice(0, 3).map(Number);
+  if (v.length < 3 || v.some((n) => !Number.isInteger(n))) return false;
+  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
+  return true;
 }

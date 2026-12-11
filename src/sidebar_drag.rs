@@ -206,6 +206,8 @@ pub(crate) struct SidebarDrag {
     shown: Rc<Vec<Row>>,
     /// Width and hovered row when every row spring reached rest in the ordinary tree layout.
     settled: Option<(f32, Option<String>)>,
+    /// The sidebar's width last frame: resizing it moves every row's right edge with it at once.
+    last_width: Option<f32>,
     leaving: FxHashMap<String, Leaving>,
     hovered: Option<String>,
     primed: bool,
@@ -225,6 +227,8 @@ pub(crate) struct SidebarDrag {
     pub icon_alt: bool,
     /// The press held ⌘ (Ctrl elsewhere): the row opens in a tab of its own, behind (tabs.rs).
     pub tab_press: bool,
+    /// The press was on a checked row in 批量操作: a drag carries all the checked rows, a click unchecks it.
+    pub batch_press: bool,
     /// The tree's rows, and the folders with something in them (they get a chevron).
     rows: std::cell::RefCell<RowCache>,
     /// 置顶's rows, dragged into an order of their own (`pin_drag`).
@@ -501,9 +505,11 @@ impl Workspace {
         let b = self.list_scroll.bounds();
         let cancel = cancel || d.at.x < b.left() || d.at.x > b.right() || d.at.y < b.top() || d.at.y > b.bottom();
         let top = crate::shared_store::top_of_row(&d.id).map(str::to_string);
-        let reorder = !cancel && sorted && top.is_none() && held.as_ref() == Some(&d.parent);
+        // 自动排序 decides the order of the top-level folders' rows as well as of siblings.
+        let reorder = !cancel && sorted && held.as_ref() == Some(&d.parent);
         let before = rows.get(d.index).filter(|r| r.entry.meta.parent == d.parent).map(|r| r.entry.id.clone());
-        // A top-level folder: the order of the headings, whatever the sort; put back where it was, nothing to write.
+        // A top-level folder: the order of the headings, written to folders.json under 手动排序
+        // (`reorder` cancels it first); the same order again means nothing to write.
         let tops = top.as_ref().map(|k| {
             let was: Vec<String> = self.store.top_folders().into_iter().map(|t| t.0).collect();
             let mut now: Vec<String> = was.iter().filter(|x| *x != k).cloned().collect();
@@ -543,6 +549,10 @@ impl Workspace {
                 Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx),
             }
             self.tops_changed(cx);
+        } else if !cancel && let Some(sel) = self.batch.clone().filter(|b| b.len() > 1 && b.contains(&movement.id)) {
+            // the checked rows go together, in the list's order, before the first sibling there not among them
+            let before = rows.iter().skip(index).filter(|r| r.entry.meta.parent == movement.parent).map(|r| r.entry.id.clone()).find(|id| !sel.contains(id));
+            self.place_docs(&sel, movement.parent.clone(), before, crate::settings::tr("拖拽移动", "Drag move"), cx);
         } else if !cancel {
             if let Some(parent) = &movement.parent { self.expanded.insert(parent.clone()); }
             let file_before = self.entries.to_vec();
@@ -720,6 +730,10 @@ impl Workspace {
         let ordinary = dragged.is_none() && slot.is_none() && receiving.is_none() && fd.drawers.is_empty();
         let at_rest = ordinary && Rc::ptr_eq(&fd.shown, &rows) && fd.settled.as_ref().is_some_and(|(w, h)| *w == width && *h == fd.hovered);
         let mut drawn = if at_rest { targets.clone() } else { Vec::with_capacity(rows.len()) };
+        // Dragging the sidebar's edge: the rows' widths follow it in the same frame as the edge
+        // (a spring chasing it trailed the edge by several frames, most visibly in the web build's
+        // panel); only the 8pt inset of a folder receiving a drop still eases.
+        let resized = fd.last_width.replace(width).map_or(0., |w| width - w);
         if !at_rest {
             let hovered = fd.hovered.as_deref().filter(|id| dragged.is_none() && position(id).is_some());
             for (i, r) in rows.iter().enumerate() {
@@ -750,6 +764,7 @@ impl Workspace {
                 if !high && fx.hover.p != fx.hover.to { fx.hover.p = fx.hover.to; fx.hover.v = 0.; }
                 let spring = fd.springs.get_mut(id).expect("inserted above");
                 spring.target = target;
+                if resized != 0. { spring.p[2] += resized; }
                 // A drawer starting moves the rows below it itself: their places
                 // jump to the new layout and the drawer's edge carries them there.
                 if started && fx.lift.p < 0.005 { spring.p[1] = target[1]; spring.v[1] = 0.; }
@@ -983,6 +998,10 @@ impl Workspace {
     /// (#623); its chevron only folds and unfolds it, and ⌥ on the chevron does the same to every
     /// folder inside. Enter and Space click the row's name; ← and → fold (`tree_keys`).
     pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.folder_drag.batch_press) {
+            self.folder_drag.icon_press = false; self.folder_drag.icon_alt = false;
+            if self.batch.is_some() { self.toggle_check(id); cx.notify(); return }
+        }
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);
         if std::mem::take(&mut self.folder_drag.tab_press) && !on_icon { let to = self.note_or(id); self.open_in_new_tab(&to, false, window, cx); return }
@@ -1111,7 +1130,7 @@ mod tests {
     fn row(kind: &str, depth: usize) -> Row {
         let meta = crate::store::Meta { folder: (kind != "doc").then(String::new), ..Default::default() };
         let note = (kind == "page").then(|| "note".to_string());
-        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), reminders: vec![], links: vec![], note, top: String::new(), tags: vec![], aliases: vec![] }.into(), depth }
+        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), props: None, reminders: vec![], links: vec![], note, top: String::new(), tags: vec![], aliases: vec![] }.into(), depth }
     }
 
     /// A top-level folder's heading lands before another's heading or after the last group, never inside one.

@@ -90,7 +90,8 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         if (!started) return
         val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
-        GpuiNative.insets(safe.left,safe.top,safe.right,safe.bottom,keyboard.left,keyboard.top,keyboard.right,keyboard.bottom)
+        val gestures = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
+        GpuiNative.insets(safe.left,safe.top,safe.right,safe.bottom,keyboard.left,keyboard.top,keyboard.right,keyboard.bottom,gestures.left,gestures.top,gestures.right,gestures.bottom)
     }
     internal fun created(surface: Surface,w: Int,h: Int) {
         val scale = resources.displayMetrics.density
@@ -163,9 +164,12 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
     // a save target is a file in the cache whose every finished write is copied to the chosen document.
     private var saveName="Untitled"
     private val watching=mutableListOf<FileObserver>()
-    fun pickFiles(folder:Boolean,multiple:Boolean){ui.post{
+    // `types`: the extensions asked for, comma-separated (empty: any file); their MIME types narrow the picker
+    fun pickFiles(folder:Boolean,multiple:Boolean,types:String){ui.post{
         File(cacheDir,"picked").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86_400_000}?.forEach{it.deleteRecursively()}
-        val intent=if(folder)Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
+        val mimes=types.split(',').filter{it.isNotBlank()}.mapNotNull{MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.trim().lowercase())}.distinct()
+        val intent=if(folder)Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
+            .apply{when{mimes.isEmpty()->setType("*/*");mimes.size==1->setType(mimes[0]);mimes.all{it.startsWith("image/")}->{setType("image/*");putExtra(Intent.EXTRA_MIME_TYPES,mimes.toTypedArray())};else->{setType("*/*");putExtra(Intent.EXTRA_MIME_TYPES,mimes.toTypedArray())}}}
         runCatching{startActivityForResult(intent,if(folder)PICK_TREE else PICK)}.onFailure{GpuiNative.picked(false,null);wake()}
     }}
     fun pickSaveTarget(name:String){ui.post{
@@ -254,6 +258,8 @@ internal class GpuiView(private val host:GpuiActivity):SurfaceView(host),Surface
         out.inputType=out.inputType or when(config.optString("capitalize")){"Words"->InputType.TYPE_TEXT_FLAG_CAP_WORDS;"Sentences"->InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;"Characters"->InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS;else->0}
         // quiet.md: a digits-only field (a sign-in code) gets the number keyboard
         if(config.optBoolean("numeric"))out.inputType=InputType.TYPE_CLASS_NUMBER
+        // quiet.md: an email field gets the email keyboard (a Chinese input method types `.`, not `。`)
+        if(config.optBoolean("email"))out.inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         out.imeOptions=EditorInfo.IME_FLAG_NO_FULLSCREEN or when(config.optString("action")){"Done"->EditorInfo.IME_ACTION_DONE;"Go"->EditorInfo.IME_ACTION_GO;"Next"->EditorInfo.IME_ACTION_NEXT;"Previous"->EditorInfo.IME_ACTION_PREVIOUS;"Search"->EditorInfo.IME_ACTION_SEARCH;"Send"->EditorInfo.IME_ACTION_SEND;"Enter"->EditorInfo.IME_ACTION_NONE;else->EditorInfo.IME_ACTION_UNSPECIFIED}
         val selection=snapshot.optJSONObject("selection")
         out.initialSelStart=selection?.optInt("start")?:0;out.initialSelEnd=selection?.optInt("end")?:0
@@ -396,7 +402,7 @@ object GpuiNative {
     @JvmStatic external fun lifecycle(phase:Int)
     @JvmStatic external fun memoryWarning()
     @JvmStatic external fun touch(action:Int,id:Int,x:Float,y:Float,force:Float)
-    @JvmStatic external fun insets(l:Int,t:Int,r:Int,b:Int,il:Int,it:Int,ir:Int,ib:Int)
+    @JvmStatic external fun insets(l:Int,t:Int,r:Int,b:Int,il:Int,it:Int,ir:Int,ib:Int,gl:Int,gt:Int,gr:Int,gb:Int)
     @JvmStatic external fun snapshot():String
     @JvmStatic external fun edit(command:String):Boolean
     @JvmStatic external fun key(down:Boolean,key:String,shift:Boolean,ctrl:Boolean,alt:Boolean,meta:Boolean)

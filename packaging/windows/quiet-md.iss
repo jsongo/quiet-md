@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.6"
+  #define AppVersion "0.2.10"
 #endif
 #ifndef AppSource
   #define AppSource "..\..\target\dist"
@@ -60,6 +60,8 @@ Name: "addtopath"; Description: "Add the quiet command to PATH (for the terminal
 Source: "{#AppSource}\quiet_md.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AppSource}\quiet.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AppSource}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+; The web build for Quiet in an agent's side panel (`quiet mcp --app` looks in web beside quiet_md.exe), when packaged with it.
+Source: "{#AppSource}\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\..\LICENSE"; DestDir: "{app}"
 Source: "..\..\THIRD_PARTY.md"; DestDir: "{app}"
 
@@ -74,6 +76,8 @@ Name: "{userdesktop}\Quiet"; Filename: "{app}\quiet_md.exe"; WorkingDir: "{app}"
 
 ; "Open with" for Markdown files and folders (not the default app): they are edited in place.
 [Registry]
+; 设置 › 通用's 登录时启动 Quiet (src/autostart.rs) writes this; uninstalling takes it away (none: never written here).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Quiet"; Flags: uninsdeletevalue dontcreatekey
 Root: HKA; Subkey: "Software\Classes\QuietMd.Markdown"; ValueType: string; ValueName: ""; ValueData: "Markdown"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\QuietMd.Markdown\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\quiet_md.exe,0"
 Root: HKA; Subkey: "Software\Classes\QuietMd.Markdown\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\quiet_md.exe"" ""%1"""

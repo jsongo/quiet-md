@@ -78,6 +78,9 @@ fn apply(e: Event, cx: &mut App) {
             let first = matches!(rt.states.get(&key), Some(SyncState::Syncing { phase: Phase::FirstUpload | Phase::FirstDownload, .. }));
             rt.states.insert(key.clone(), s);
             if settled && first { rt.refresh_account(true) }
+            // locked while this device thought it had the keys (removed on another device, which lets them go):
+            // the account is looked at now, and this device asks to be let in again, not at the next look (10 min)
+            if matches!(rt.states.get(&key), Some(SyncState::Attention(Reason::Locked))) && rt.e2ee.on() { rt.refresh_account(true) }
             let synced = matches!(rt.states.get(&key), Some(SyncState::Synced { .. }));
             if settled { recount(&key, cx) }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -205,7 +208,7 @@ fn adopt_downloads(cx: &mut App) {
     rt.joining.retain(|(path, lib)| {
         let Some(key) = store.folder_of_path(path) else { return true };
         // Its first sync brings the library down (put together with the `.quiet/` Quiet just made there).
-        let link = Link { key: key.clone(), path: path.clone(), library: lib.clone(), merge: true, paused: false };
+        let link = Link { key: key.clone(), path: path.clone(), library: lib.clone(), merge: true, paused: false, apart: false };
         if let Err(e) = home.update(|c| { c.folders.retain(|x| x.key != key); c.former.remove(&key); c.folders.push(link) }) { runtime::log(&format!("cloud: {e}")); return true }
         linked.push(key);
         adopted = true;
@@ -216,10 +219,11 @@ fn adopt_downloads(cx: &mut App) {
 }
 
 /// iOS keeps every folder of the account on the device: one in the cloud and not here yet (just
-/// signed in, or made on a computer since) starts coming down at once, nothing to tap.
+/// signed in, or made on a computer since) starts coming down at once, nothing to tap; an encrypted
+/// one once this device has the keys (its name opens then).
 fn join_all(cx: &mut App) {
     if !matches!(cx.global::<Cloud>().status.account, AccountState::SignedIn { .. }) { return }
-    let libs: Vec<(String, String)> = cx.global::<Cloud>().status.elsewhere.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
+    let libs: Vec<(String, String)> = cx.global::<Cloud>().status.elsewhere.iter().filter(|l| !super::locked(l)).map(|l| (l.id.clone(), l.name.clone())).collect();
     for (id, name) in libs { download(&id, super::default_place(&name, cx), cx) }
 }
 
@@ -463,15 +467,15 @@ pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
     changed(cx)
 }
 
-/// A new recovery code (导出恢复码), Chinese words when the interface is: made now, off the main thread (a few
+/// A new recovery code (导出恢复码, `XXXX-XXXX-…`): made now, off the main thread (a few
 /// requests to the service), the one before stops working (no device keeps one, cloud-e2ee.md §6.2).
-pub fn new_recovery_words(chinese: bool, cx: &mut App) -> Task<Result<String, String>> {
+pub fn new_recovery_code(cx: &mut App) -> Task<Result<String, String>> {
     let Some(rt) = the(cx) else { return Task::ready(Err(String::new())) };
     let (home, http, token) = (rt.home.clone(), rt.http.clone(), rt.token.clone());
     cx.background_spawn(async move {
         let mut api = home.api(http, local::platform());
         api.token = token;
-        home.new_recovery_words(&api, chinese).map_err(|e| { runtime::log(&format!("cloud: a new recovery code: {e}")); e.to_string() })
+        home.new_recovery_code(&api).map_err(|e| { runtime::log(&format!("cloud: a new recovery code: {e}")); e.to_string() })
     })
 }
 
@@ -1070,7 +1074,8 @@ pub fn deploy(token: &str, domain: Option<String>, cx: &mut App) {
         let r = local::connect_in(&home, proxy_http, &d.connection, local::platform()).and_then(|_| local::select(&home.data, Some(&d.connection.base)));
         if let Err(e) = home.set_cloudflare_token(&token) { runtime::log(&format!("cloud: keep the Cloudflare token: {e}")) }
         let _ = home.update(|c| c.worker = Some(d.name.clone()));
-        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => setup_failed(connect_error(&e)) });
+        // The key is in the link alone: a connection that fails still leaves it with the person, to connect with later.
+        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => setup_failed(crate::localized_format!("{}\n服务器已经部署好了，稍后可以在「连接已有的服务器」里用这个链接连接（别给别人）：{}", "{}\nThe server is up; connect to it later under Connect to a server you have, with this link (keep it to yourself): {}", connect_error(&e), d.connection.link())) });
     });
     changed(cx)
 }

@@ -74,11 +74,11 @@ pub enum Act {
     Mirror(String),
     /// End-to-end encryption: 允许, the digits, a QR code, the reminder (设置 › 同步 › 端到端加密).
     E2ee(super::E2eeAct),
-    /// 导出恢复码: the recovery words in a dialog, to copy.
+    /// 导出恢复码: the recovery code in a dialog, to copy.
     Recovery,
     /// 扫码加入 (phones): the camera, then the code joins (`crate::cloud::scan_pair`).
     ScanPair,
-    /// 用恢复码找回…: its dialog, the words to type.
+    /// 用恢复码找回…: its dialog, the code to type.
     RecoverWords,
     /// 恢复密码: its dialog, to turn it on or change it.
     SetPassword,
@@ -271,8 +271,8 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
             vec![again()],
         ),
         Reason::Locked => (
-            tr("这个文件夹已端到端加密。和另一台设备配对，或输入恢复密钥，就能在这台设备上同步。", "This folder is end-to-end encrypted. Pair this device with another one, or enter your recovery key, to sync it here.").to_string(),
-            vec![again()],
+            tr("这个文件夹已端到端加密。和另一台设备配对，或输入恢复码，就能在这台设备上同步。", "This folder is end-to-end encrypted. Pair this device with another one, or enter your recovery code, to sync it here.").to_string(),
+            vec![fix(tr("输入恢复码…", "Enter Recovery Code…"), Act::RecoverWords, true), again()],
         ),
         Reason::SignIn => (
             tr("登录已过期。改动先保存在这台电脑上，重新登录后自动补传。", "Your sign-in has expired. Changes stay on this computer and upload once you sign in again.").to_string(),
@@ -466,8 +466,9 @@ impl Workspace {
             Act::UseOfficial => Cloud::use_official(cx),
             Act::UseOwn => {
                 Cloud::use_own(cx);
-                // A connection link copied before choosing this is offered straight away.
-                if crate::cloud::selfhost_entries() && Cloud::status(cx).server.is_none() && let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
+                // A connection link copied before choosing this is offered straight away (not on a phone: iOS asks
+                // 允许粘贴 for any read the person didn't start with 粘贴; the link goes in the field there).
+                if !cfg!(mobile) && crate::cloud::selfhost_entries() && Cloud::status(cx).server.is_none() && let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
                     && fdl_core::remote::cloud::local::Connection::parse(t.trim()).is_some() { Cloud::offer(t.trim(), cx) }
             }
             Act::ShowConnect => { own::open(own::Input::Connect, cx); cx.notify() }
@@ -526,7 +527,8 @@ impl Workspace {
             Act::Fold(which) => Cloud::set_view(cx, |v| match which { page::Fold::Elsewhere => v.elsewhere = !v.elsewhere, page::Fold::Deleted => v.deleted = !v.deleted }),
             Act::Reveal(key, path) => {
                 if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) {
-                    let p = dir.join(&path);
+                    // a library key's / are the platform's separators (Windows' shell takes no /)
+                    let p = path.split('/').fold(dir.clone(), |p, c| p.join(c));
                     if crate::devtools::scripted() { eprintln!("devtools: reveal {}", p.display()) } else { cx.reveal_path(if p.exists() { &p } else { &dir }); }
                 }
             }

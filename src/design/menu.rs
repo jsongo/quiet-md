@@ -39,7 +39,7 @@ pub fn hang(b: Bounds<Pixels>, align: Align, menu_h: Option<f32>) -> (Point<Pixe
     let vh = viewport();
     let x = if align == Align::Start { b.left() } else { b.right() };
     let below = f32::from(vh - b.bottom()) - SIDE_OFFSET - EDGE;
-    let above = f32::from(b.top()) - SIDE_OFFSET - EDGE;
+    let above = f32::from(b.top()) - INSETS.with(|i| i.get()).0 - SIDE_OFFSET - EDGE;
     let up = match menu_h { Some(h) => h > below && (h <= above || above > below), None => below < 160. && above > below };
     let corner = match (up, align) { (false, Align::Start) => Anchor::TopLeft, (false, Align::End) => Anchor::TopRight, (true, Align::Start) => Anchor::BottomLeft, (true, Align::End) => Anchor::BottomRight };
     (point(x, if up { b.top() - px(SIDE_OFFSET) } else { b.bottom() + px(SIDE_OFFSET) }), corner)
@@ -54,7 +54,7 @@ pub fn hang(b: Bounds<Pixels>, align: Align, menu_h: Option<f32>) -> (Point<Pixe
 /// its menu's parent).
 pub fn beside(menu: Bounds<Pixels>, gap: f32, left: bool) -> Anchored {
     let (corner, anchor, dx) = if left { (Anchor::TopLeft, Anchor::TopRight, -gap) } else { (Anchor::TopRight, Anchor::TopLeft, gap) };
-    anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(px(EDGE))
+    anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(margin())
 }
 
 /// `beside` for a submenu `el` drawn in its menu's `relative()` parent, the menu `menu_w` wide at the
@@ -69,19 +69,33 @@ pub fn beside_in(menu_w: f32, top: f32, gap: f32, el: impl IntoElement) -> AnyEl
 /// The most a menu `anchored` at `pos` by `corner` may be tall in the window, `EDGE` short of
 /// the window's edge (for `Popover::fit`).
 pub fn room(pos: Point<Pixels>, corner: Anchor) -> f32 {
-    let vh = viewport();
+    let (vh, top) = (viewport(), px(INSETS.with(|i| i.get()).0));
     match corner {
-        Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => f32::from(pos.y) - EDGE,
+        Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => f32::from(pos.y - top) - EDGE,
         _ => f32::from(vh - pos.y) - EDGE,
     }.max(ROW_H_MIN)
+}
+
+/// The margin a menu keeps inside the window (`snap_to_window_with_margin`): `EDGE`, plus a phone's
+/// status bar above and home indicator below (`set_viewport`), so no row lies under either.
+pub fn margin() -> Edges<Pixels> {
+    let (top, bottom) = INSETS.with(|i| i.get());
+    Edges { top: px(EDGE + top), right: px(EDGE), bottom: px(EDGE + bottom), left: px(EDGE) }
 }
 thread_local! {
     /// The window's height, as last laid out (`set_viewport`): `hang` and `room` are asked where no
     /// window is at hand (a click handler, a state change).
     static VIEWPORT: Cell<f32> = const { Cell::new(f32::MAX) };
+    /// The safe area's top and bottom insets (zero on a desktop).
+    static INSETS: Cell<(f32, f32)> = const { Cell::new((0., 0.)) };
 }
 /// Notes the window's height for `hang` and `room`: the window's root calls it as it renders.
-pub fn set_viewport(window: &Window) { VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height))); }
+/// `VIEWPORT` stops at the safe area's bottom (a phone's home indicator), so a menu measured against it ends above it.
+pub fn set_viewport(window: &Window) {
+    let safe = window.insets().safe_area;
+    INSETS.with(|i| i.set((f32::from(safe.top), f32::from(safe.bottom))));
+    VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height - safe.bottom)));
+}
 fn viewport() -> Pixels { px(VIEWPORT.with(|v| v.get())) }
 /// A capped menu still shows a row or two.
 const ROW_H_MIN: f32 = 64.;
@@ -169,6 +183,8 @@ impl RenderOnce for Popover {
                 .when(own_right, |d| d.pr(px(if padded { g.popover_pad } else { 0. } + room)))
                 .when_some(fit, |d, (h, (handle, bar))| d.max_h(px(h)).overflow_y_scroll().track_scroll(&handle).child(bar.render(&handle)))
                 .when(self.sub, |d| d.child(submenu_area()))
+                // a menu (not a submenu) painted: the submenus painted after it are its own
+                .when(menu && !self.sub, |d| d.child(canvas(|_, _, _| SUB.with(|s| s.borrow_mut().clear()), |_, _, _, _| {}).absolute().inset_0()))
         });
         let sub = self.sub;
         let d = match (keys, rows.clone()) {
@@ -432,8 +448,8 @@ struct Grace {
 thread_local! {
     static GRACE: RefCell<Option<Grace>> = const { RefCell::new(None) };
     static GEN: Cell<u64> = const { Cell::new(0) };
-    /// The open submenu as last painted.
-    static SUB: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+    /// The open submenus as last painted, outermost first: a submenu's row may open one of its own.
+    static SUB: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(vec![]) };
     /// The pointer's last point, and whether it last moved right (Radix's `pointerDirRef`).
     static LAST: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
     static DIR_RIGHT: Cell<Option<bool>> = const { Cell::new(None) };
@@ -472,7 +488,15 @@ fn end_grace(run: bool, window: &mut Window, cx: &mut App) {
 
 /// Marks where the open submenu is, for its row's grace area (`Popover::submenu` adds it).
 pub fn submenu_area() -> impl IntoElement {
-    canvas(|b, _, _| SUB.with(|s| s.set(Some(b))), |_, _, _, _| {}).absolute().inset_0()
+    // a few at most: under a popover that isn't a menu nothing clears them
+    canvas(|b, _, _| SUB.with(|s| { let mut s = s.borrow_mut(); if s.len() >= 4 { s.remove(0); } s.push(b) }), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// The open submenu `row` opens: the one beside it, nearest across (a submenu holding the row is
+/// the one the row is in, not its own); of two as near, the one painted last.
+fn row_sub(row: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let gap = |s: &Bounds<Pixels>| f32::from(if s.center().x > row.center().x { s.left() - row.right() } else { row.left() - s.right() });
+    SUB.with(|s| s.borrow().iter().rev().filter(|s| !s.contains(&row.center())).copied().min_by(|a, b| gap(a).abs().total_cmp(&gap(b).abs())))
 }
 
 /// Follows the pointer for the open submenu's row painted at `row`.
@@ -481,7 +505,7 @@ fn watch_grace(row: Bounds<Pixels>, window: &mut Window) {
         if phase != DispatchPhase::Capture { return }
         let (p, last) = (ev.position, LAST.with(|l| l.replace(Some(ev.position))));
         if let Some(l) = last.filter(|l| l.x != p.x) { DIR_RIGHT.with(|d| d.set(Some(p.x > l.x))); }
-        let sub = SUB.with(|s| s.get());
+        let sub = row_sub(row);
         // back on the row, or there: no grace
         if row.contains(&p) || sub.is_some_and(|s| s.contains(&p)) { end_grace(false, window, cx); return }
         let Some(sub) = sub else { return };
@@ -552,8 +576,6 @@ pub fn sub_move(f: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static) ->
 type RowKeys = (Option<FocusHandle>, Option<Rc<dyn Fn(&mut Window, &mut App)>>, Option<SharedString>);
 fn lit_fill(id: ElementId, selected: bool, open: bool, sub: bool, off: bool, fill: Hsla, r: f32, keys: RowKeys) -> impl IntoElement {
     canvas(move |bounds, window, _| {
-        // the open submenu's row: its submenu records itself afresh after it (`submenu_area`)
-        if open && sub { SUB.with(|s| s.set(None)); }
         let rows = scope()?;
         let hit = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let (focus, opens, label) = keys;

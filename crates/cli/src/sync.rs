@@ -244,14 +244,13 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
         fn confirm(&self, digits: &str) -> bool { ask(&format!("Both screens show {digits}? [y/N] ")).is_some_and(|s| s.eq_ignore_ascii_case("y")) }
     }
     let unlocked = || home.unlocked(&api).map_err(err)?.ok_or_else(|| fail("locked", "this device has no keys for end-to-end encryption").hint("`quiet sync e2ee setup` (the first device), `join` (pair with one that has them) or `recover`"));
-    let words_of = |rk: &RecoveryKey| rk.words(a.has("chinese")).join(" ");
     match a.pos.get(1).map(String::as_str).unwrap_or("status") {
         "status" => {
             let has = home.device_keys().is_some();
             let c = home.load();
             let mut devices = vec![];
             let mut epoch = 0;
-            if has { let u = unlocked()?; let u = u.lock().unwrap(); epoch = u.epoch(); devices = u.members.devices.values().filter(|d| d.revoked.is_none()).map(|d| json!({ "id": d.id, "name": u.device_name(&d.id).unwrap_or_default(), "this": d.id == me.id })).collect(); }
+            if has { let u = unlocked()?; let u = u.lock().unwrap(); epoch = u.epoch(); devices = u.members.devices.values().filter(|d| d.revoked.is_none()).map(|d| json!({ "id": d.id, "name": u.device_name(&d.id).unwrap_or_default(), "this": d.id == u.device.id })).collect(); }
             let folders: Vec<Value> = c.folders.iter().map(|l| json!({ "folder": name_of(&l.path), "encrypted": c.encrypted.contains(&l.library) })).collect();
             if json_out { *out += &format!("{}
 ", json!({ "keys": has, "epoch": epoch, "devices": devices, "folders": folders })); return Ok(()) }
@@ -264,12 +263,13 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             if home.device_keys().is_some() { return Err(fail("exists", "this device has its keys already")) }
             let (u, rk) = acc::setup(&api, DeviceKeys::generate(&me.id), &me.name).map_err(|e| fail("e2ee", e.0).hint("another device set the keys up already? `quiet sync e2ee join` pairs with it"))?;
             home.keep_unlocked(u);
-            let w = words_of(&rk);
-            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("End-to-end encryption is set up. Your recovery key (write it down; it is shown once, and without it and your devices nothing can be read again):\n\n{w}\n") };
+            let w = rk.code().expect("a new key is made from a code");
+            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("End-to-end encryption is set up. Your recovery code (write it down; it is shown once, and without it and your devices nothing can be read again):\n\n{w}\n") };
             Ok(())
         }
         "recover" => {
-            let text = match a.get("words") { Some(w) => w.to_string(), None => ask("Recovery key: ").unwrap_or_default() };
+            // --words: the flag before codes, for a script still passing an old code's 24 words.
+            let text = match a.get("code").or(a.get("words")) { Some(w) => w.to_string(), None => ask("Recovery code: ").unwrap_or_default() };
             let rk = RecoveryKey::parse(&text).map_err(e2)?;
             let u = acc::recover(&api, &rk, DeviceKeys::generate(&me.id), &me.name).map_err(e2)?;
             home.keep_unlocked(u);
@@ -329,7 +329,7 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             let mut u = u.lock().unwrap();
             let hits: Vec<String> = u.members.devices.values().filter(|d| d.revoked.is_none() && (d.id.starts_with(spec.as_str()) || d.name == *spec)).map(|d| d.id.clone()).collect();
             let [id] = hits.as_slice() else { return Err(fail("not_found", format!("no single device {spec:?}")).hint("`quiet sync e2ee status` lists them")) };
-            if *id == me.id { return Err(fail("usage", "that is this device")) }
+            if *id == u.device.id { return Err(fail("usage", "that is this device")) }
             u.revoke(&api, id).map_err(e2)?;
             home.note_trusted(&u);
             *out += if json_out { "{\"removed\":true}\n" } else { "removed; it can't read anything written from now on\n" };
@@ -337,8 +337,8 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
         }
         // A new recovery code (导出恢复码): the one before stops working.
         "recovery-code" => {
-            let w = home.new_recovery_words(&api, a.has("chinese")).map_err(err)?;
-            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("Your new recovery key (write it down; it is shown once, and the one before no longer works):\n\n{w}\n") };
+            let w = home.new_recovery_code(&api).map_err(err)?;
+            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("Your new recovery code (write it down; it is shown once, and the one before no longer works):\n\n{w}\n") };
             Ok(())
         }
         // A synced folder's cloud copy encrypted, its history with it; the service lets go of the plaintext.
@@ -374,7 +374,9 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             if let Some(q) = a.get("quota-gb") { o.quota = Some(q.parse::<u64>().map_err(|_| fail("bad_args", "--quota-gb takes a whole number"))? << 30) }
             let cf = local::http_for(deploy::API, None);
             let d = deploy::deploy(&*cf, &token, &o, &|st| eprintln!("{}", step_text(st))).map_err(deploy_err)?;
-            let (home, _) = local::connect(http_for(&d.connection.base), &d.connection, PLATFORM).map_err(err)?;
+            // The key is in the link alone: a connection that fails still leaves it with the person.
+            let (home, _) = local::connect(http_for(&d.connection.base), &d.connection, PLATFORM)
+                .map_err(|e| { let f = err(e); let h = format!("the server is up; connect to it with `quiet sync connect {}` (keep the link to yourself)", d.connection.link()); f.hint(h) })?;
             home.update(|c| c.worker = Some(d.name.clone())).map_err(err)?;
             *out += &if json_out { format!("{}\n", json!({ "server": home.base, "workers_dev": d.workers_dev, "account": d.account, "name": d.name, "storage": d.storage, "region": d.region, "link": d.connection.link() })) } else {
                 format!("Your server is up at {} and this computer syncs with it.\nThe link below connects any device (keep it to yourself; `quiet sync rotate-key` makes a new one):\n{}\n\nNext: `quiet sync on FOLDER`; on a phone, `quiet sync pair` shows a code to scan.\n", home.base, d.connection.link())
@@ -512,8 +514,32 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             let t = top(arg(1, "a folder")?)?;
             let run = run(&home)?;
             let api = api(&home);
-            let link = local::turn_on(&home, &api, &t.key, &t.path, &name_of(&t.path), a.get("join")).map_err(|e| noting(&home, e))?;
-            if !json_out { *out += &format!("{} syncs with the cloud now\n", name_of(&t.path)); }
+            // --merge: put together with the --join library, a copy of the folder kept first; from another library too
+            let link = match (a.get("join"), a.has("merge")) {
+                (Some(lib), true) => {
+                    let mut libs = api.libraries().map_err(|e| noting(&home, e))?;
+                    home.open_names(&api, &mut libs, &mut Default::default());
+                    let id = libs.iter().find(|l| l.id == lib || l.name == lib).map(|l| l.id.clone()).ok_or_else(|| fail("not_found", format!("no cloud folder {lib}")).hint("`quiet sync list-remote` lists them"))?;
+                    let (link, shot) = local::merge_into(&home, &api, &t.key, &t.path, &name_of(&t.path), &id).map_err(|e| noting(&home, e))?;
+                    if !json_out { *out += &format!("{} put together with the cloud folder {id}; a copy of it as it was is at {}\n", name_of(&t.path), shot.display()); }
+                    link
+                }
+                (_, true) => return Err(fail("usage", "--merge needs --join LIBRARY")),
+                (join, false) => {
+                    let had = home.load().link(&t.key).is_some();
+                    let link = local::turn_on(&home, &api, &t.key, &t.path, &name_of(&t.path), join).map_err(|e| noting(&home, e))?;
+                    if !json_out { *out += &format!("{} syncs with the cloud now\n", name_of(&t.path)); }
+                    // a namesake left apart: how to put the two together
+                    if !had && join.is_none() && !link.merge && !json_out && let Ok(mut libs) = api.libraries() {
+                        home.open_names(&api, &mut libs, &mut Default::default());
+                        let name = name_of(&t.path);
+                        if let Some(o) = libs.iter().find(|l| l.id != link.library && l.name == name && !home.load().folders.iter().any(|f| f.library == l.id)) {
+                            *out += &format!("the cloud has another {name} ({}); this one went up apart. To put the two together: quiet sync on {name} --join {} --merge\n", o.id, o.id);
+                        }
+                    }
+                    link
+                }
+            };
             let state = sync_one(&run, &link, out)?;
             if json_out { *out += &format!("{}\n", json!({ "folder": t.key, "library": link.library, "state": state })); }
             Ok(())
@@ -569,13 +595,16 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
         "e2ee" => e2ee(&home, a, out),
         "list-remote" | "ls" => {
             run(&home)?;
-            let libs = api(&home).libraries().map_err(|e| noting(&home, e))?;
+            let mut libs = api(&home).libraries().map_err(|e| noting(&home, e))?;
+            home.open_names(&api(&home), &mut libs, &mut Default::default());
             let c = home.load();
             if json_out { *out += &format!("{}\n", json!({ "libraries": libs })); return Ok(()) }
             if libs.is_empty() { *out += "nothing in the cloud yet\n"; }
             for l in libs {
                 let here = c.folders.iter().find(|x| x.library == l.id).map(|x| format!("\there: {}", x.path.display())).unwrap_or_default();
-                *out += &format!("{}\t{}\t{} files, {}\t{}{here}\n", l.name, l.id, l.files, size(l.bytes), ago(l.updated));
+                // An encrypted library's name opens with the keys; its counts the service can't see.
+                let what = if l.encrypted() { "end-to-end encrypted".into() } else { format!("{} files, {}", l.files, size(l.bytes)) };
+                *out += &format!("{}\t{}\t{what}\t{}{here}\n", l.name, l.id, ago(l.updated));
             }
             Ok(())
         }
@@ -814,7 +843,8 @@ pub(crate) fn fmt_time(ms: u64) -> String {
 fn size_b(b: u64) -> String { if b < 1024 { format!("{b} B") } else if b < 1 << 20 { format!("{:.1} KB", b as f64 / 1024.) } else { size(b) } }
 
 fn library(home: &Home, spec: &str) -> R<Library> {
-    let libs = api(home).libraries().map_err(|e| noting(home, e))?;
+    let mut libs = api(home).libraries().map_err(|e| noting(home, e))?;
+    if libs.iter().all(|l| l.id != spec) { home.open_names(&api(home), &mut libs, &mut Default::default()) }
     let hits: Vec<Library> = libs.into_iter().filter(|l| l.id == spec || l.name == spec).collect();
     match hits.len() {
         1 => Ok(hits.into_iter().next().unwrap()),
@@ -846,7 +876,7 @@ fn doc(home: &Home, spec: &str) -> R<(Link, String)> {
 fn clone(run: &Run, lib: &Library, dest: &Path, entries: Vec<TopFolderEntry>) -> Result<String, Error> {
     local::empty_dest(dest)?;
     let temp = format!("clone-{}", uuid::Uuid::new_v4().simple());
-    let link = Link { key: temp.clone(), path: dest.to_path_buf(), library: lib.id.clone(), merge: false, paused: false };
+    let link = Link { key: temp.clone(), path: dest.to_path_buf(), library: lib.id.clone(), merge: false, paused: false, apart: false };
     let first = local::sync_folder(run, &link, &|| false, &|_, d, t, _| if t > 0 { eprintln!("downloading {d}/{t}") });
     if let Err(e) = first { let _ = std::fs::remove_dir_all(run.home.state_dir(&temp)); return Err(e) }
     let mut tops = TopFolders::open_with(entries, false, crate::session::open_top);
