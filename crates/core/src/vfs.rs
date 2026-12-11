@@ -1,7 +1,9 @@
 //! File access for the engine and the app. Desktop builds use the real file
 //! system (`std::fs` re-exported as is); the web build (wasm32, the site's
 //! live demo) keeps a library in memory, seeded from a bundle at startup, and
-//! forgets edits on reload.
+//! forgets edits on reload. In an agent's panel the memory is a mirror of the
+//! user's real files behind a [`Backend`] (integrations/codex/PANEL.md): each
+//! change under it is made there first, and a lock taken there.
 //!
 //! Path queries go through [`PathExt`] (`p.fs_exists()` for `p.exists()`, and
 //! so on) and kinds through [`KindExt`], since `Path`'s own methods always ask
@@ -143,6 +145,45 @@ pub fn temp_dir() -> PathBuf {
     #[cfg(target_family = "wasm")] { PathBuf::from("/tmp") }
 }
 
+/// A test's own folder under [`temp_dir`], removed with everything in it when the guard drops (a
+/// failed test's too: unwinding drops it). Derefs to its path. `QUIET_KEEP_TEST_DIRS=1` keeps it and
+/// prints where it is. Tests run all day on a shared machine, so none may leave its folder behind.
+pub struct TestDir { root: PathBuf, path: PathBuf, owned: bool }
+impl TestDir {
+    /// `<temp>/<prefix>-<uuid>`, created.
+    pub fn new(prefix: &str) -> TestDir {
+        let root = temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+        create_dir_all(&root).expect("test folder");
+        TestDir { path: root.clone(), root, owned: true }
+    }
+    /// `name` inside a fresh [`TestDir::new`], not created: what's put beside it
+    /// (`with_extension`, a sibling) goes when the guard does.
+    pub fn inside(prefix: &str, name: &str) -> TestDir { let mut d = TestDir::new(prefix); d.path = d.root.join(name); d }
+    /// Takes over a folder made elsewhere (removed whole on drop).
+    pub fn adopt(path: impl Into<PathBuf>) -> TestDir { let root = path.into(); TestDir { path: root.clone(), root, owned: true } }
+    /// Another guard's folder (or one inside it), left for that guard to remove.
+    pub fn alias(path: impl Into<PathBuf>) -> TestDir { let root = path.into(); TestDir { path: root.clone(), root, owned: false } }
+    /// The same folder by its resolved path (`/private/var` for `/var`; on Windows in its ordinary form, not
+    /// `\\?\C:\…`, as the app's own `top_folders::canonical` gives it), still removed on drop.
+    #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+    pub fn canonical(mut self) -> TestDir {
+        #[cfg(not(target_family = "wasm"))] if let Ok(p) = std::fs::canonicalize(&self.path) { self.path = crate::top_folders::plain(p); }
+        self
+    }
+    pub fn path(&self) -> &Path { &self.path }
+}
+impl std::ops::Deref for TestDir { type Target = Path; fn deref(&self) -> &Path { &self.path } }
+impl AsRef<Path> for TestDir { fn as_ref(&self) -> &Path { &self.path } }
+impl AsRef<std::ffi::OsStr> for TestDir { fn as_ref(&self) -> &std::ffi::OsStr { self.path.as_os_str() } }
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        if !self.owned { return }
+        if std::env::var_os("QUIET_KEEP_TEST_DIRS").is_some_and(|v| v == "1") { eprintln!("kept test folder {}", self.root.display()); return }
+        #[cfg(not(target_family = "wasm"))] let _ = std::fs::remove_dir_all(&self.root);  // not `writers`' copy: nobody watches a test's end
+        #[cfg(target_family = "wasm")] let _ = remove_dir_all(&self.root);
+    }
+}
+
 /// `std::process::id()`, which panics in the browser.
 pub fn process_id() -> u32 {
     #[cfg(not(target_family = "wasm"))] { std::process::id() }
@@ -189,6 +230,13 @@ pub fn pending(path: &Path) -> bool {
     #[cfg(not(target_family = "wasm"))] { let _ = path; false }
 }
 
+/// A lazy file's pixel size, when whoever added it knew it (`mem::add_lazy_sized`): a picture is
+/// laid out at it before it comes. None natively.
+pub fn lazy_size(path: &Path) -> Option<(f32, f32)> {
+    #[cfg(target_family = "wasm")] { mem::lazy_size(path) }
+    #[cfg(not(target_family = "wasm"))] { let _ = path; None }
+}
+
 /// Whether `path` is a lazy file not fetched yet (web build), without starting
 /// the fetch: a file that will be there once something shows it. Always false
 /// on the desktop.
@@ -202,7 +250,7 @@ pub fn lazy(path: &Path) -> bool {
 pub fn unjournaled<R>(f: impl FnOnce() -> R) -> R { f() }
 
 #[cfg(target_family = "wasm")]
-pub use mem::{add_lazy, finish_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict};
+pub use mem::{add_lazy, finish_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict, Backend, set_backend, mirrored, seed_remote, apply_quietly};
 
 /// Puts a file into the in-memory library (web build), creating its folders.
 #[cfg(target_family = "wasm")]
@@ -224,7 +272,51 @@ mod mem {
 
     /// `Backed`: a file whose bytes stay where the loader reads them (the sync worker's OPFS
     /// copy), `key` there, `len` long; read each time it's asked for, held only once written to.
+    /// In an agent's panel the backend's files not read yet are `Backed` too, keyed by their own path.
     enum Node { Dir(SystemTime), File(Arc<Mutex<Vec<u8>>>, SystemTime), Backed { key: PathBuf, len: u64, at: SystemTime } }
+
+    /// The real files behind the memory (an agent's panel): a change to a path it covers is made
+    /// there first and fails as it fails there; a read-only path changes in memory only.
+    #[derive(Clone, Copy)]
+    pub struct Backend {
+        /// Whether `path` is the backend's: Some(writable).
+        pub covers: fn(&Path) -> Option<bool>,
+        pub put: fn(&Path, &[u8]) -> io::Result<()>,
+        pub mkdir: fn(&Path) -> io::Result<()>,
+        pub remove: fn(&Path) -> io::Result<()>,
+        pub rmdir: fn(&Path, bool) -> io::Result<()>,
+        pub rename: fn(&Path, &Path, bool) -> io::Result<()>,
+        /// A file's bytes not read yet (`seed_remote`).
+        pub read: fn(&Path) -> io::Result<Vec<u8>>,
+        /// The real lock on a lock file; what changed meanwhile is applied before it returns.
+        pub lock: fn(&Path) -> io::Result<()>,
+        pub unlock: fn(&Path),
+    }
+    static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
+    /// Set while the backend's own changes are applied: they are not sent back.
+    static FROM_BACKEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub fn set_backend(b: Backend) { *BACKEND.lock().unwrap() = Some(b); }
+    /// Whether the memory mirrors real files (an agent's panel).
+    pub fn mirrored() -> bool { BACKEND.lock().unwrap().is_some() }
+    /// The backend, for a change at `p` it takes (writable and covered).
+    fn backend_for(p: &Path) -> Option<Backend> {
+        if FROM_BACKEND.load(std::sync::atomic::Ordering::Relaxed) { return None }
+        let b = (*BACKEND.lock().unwrap())?;
+        ((b.covers)(p) == Some(true)).then_some(b)
+    }
+    /// Apply what the backend says changed without sending it back.
+    pub fn apply_quietly<R>(f: impl FnOnce() -> R) -> R {
+        let was = FROM_BACKEND.swap(true, std::sync::atomic::Ordering::Relaxed);
+        let r = f();
+        FROM_BACKEND.store(was, std::sync::atomic::Ordering::Relaxed);
+        r
+    }
+    /// A backend file known by its size and time, read on first use.
+    pub fn seed_remote(path: &Path, len: u64, modified: SystemTime) {
+        let p = norm(path);
+        apply_quietly(|| { if let Some(d) = p.parent() { let _ = create_dir_all(d); } });
+        with(|m| { if !matches!(m.get(&p), Some(Node::Dir(_))) { m.insert(p.clone(), Node::Backed { key: p, len, at: modified }); } });
+    }
 
     static NODES: LazyLock<Mutex<BTreeMap<PathBuf, Node>>> = LazyLock::new(|| Mutex::new(BTreeMap::from([(PathBuf::from("/"), Node::Dir(SystemTime::now()))])));
 
@@ -245,6 +337,7 @@ mod mem {
     /// Reads a backed file's bytes by its key, synchronously.
     pub fn set_loader(f: fn(&Path) -> Option<Vec<u8>>) { *LOADER.lock().unwrap() = Some(f); }
     fn load(key: &Path) -> io::Result<Vec<u8>> {
+        if let Some(b) = *BACKEND.lock().unwrap() { return (b.read)(key) }
         let f = *LOADER.lock().unwrap();
         f.and_then(|f| f(key)).ok_or_else(|| io::Error::other(format!("{}: couldn't be read", key.display())))
     }
@@ -300,6 +393,7 @@ mod mem {
         pub fn is_symlink(&self) -> bool { false }
         pub fn file_type(&self) -> FileType { self.kind }
         pub fn len(&self) -> u64 { self.len }
+        pub fn is_empty(&self) -> bool { self.len == 0 }
         pub fn modified(&self) -> io::Result<SystemTime> { Ok(self.modified) }
         pub fn created(&self) -> io::Result<SystemTime> { Ok(self.modified) }
         pub fn accessed(&self) -> io::Result<SystemTime> { Ok(self.modified) }
@@ -314,6 +408,13 @@ mod mem {
 
     /// `path` will be fetched from `url` on first use, by the fetcher.
     pub fn add_lazy(path: &Path, url: String) { LAZY.lock().unwrap().insert(norm(path), Lazy::Remote(url)); }
+    static SIZES: LazyLock<Mutex<BTreeMap<PathBuf, (f32, f32)>>> = LazyLock::new(Default::default);
+    /// `add_lazy`, with the picture's pixel size known beforehand (`lazy_size`).
+    pub fn add_lazy_sized(path: &Path, url: String, size: Option<(f32, f32)>) {
+        if let Some(s) = size { SIZES.lock().unwrap().insert(norm(path), s); }
+        add_lazy(path, url);
+    }
+    pub(super) fn lazy_size(p: &Path) -> Option<(f32, f32)> { let p = norm(p); if !LAZY.lock().unwrap().contains_key(&p) { return None } SIZES.lock().unwrap().get(&p).copied() }
     /// Fetches a lazy file, then calls `finish_lazy` with what came (or didn't).
     pub fn set_fetcher(f: fn(PathBuf, String)) { *FETCHER.lock().unwrap() = Some(f); }
     pub(super) fn pending(p: &Path) -> bool {
@@ -396,7 +497,17 @@ mod mem {
             Some(Node::Dir(_)) => Err(Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory"))),
             None => Err(Err(not_found(&p))),
         });
-        match key { Ok(k) => load(&k), Err(r) => r }
+        match key {
+            // In an agent's panel each read of a file not held was a request to the disk's server, made while the
+            // page waits (a picture drawn twice, read twice): held from the first one, as an opened file is.
+            Ok(k) if BACKEND.lock().unwrap().is_some() => {
+                let bytes = load(&k)?;
+                with(|m| { if let Some(Node::Backed { key, at, .. }) = m.get(&p) && *key == k { let at = *at; m.insert(p.clone(), Node::File(Arc::new(Mutex::new(bytes.clone())), at)); } });
+                Ok(bytes)
+            }
+            Ok(k) => load(&k),
+            Err(r) => r,
+        }
     }
     pub fn read_to_string<P: AsRef<Path>>(p: P) -> io::Result<String> {
         String::from_utf8(read(p)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
@@ -406,6 +517,10 @@ mod mem {
         with(|m| {
             if !parent_is_dir(m, &p) { return Err(not_found(p.parent().unwrap_or(&p))) }
             if matches!(m.get(&p), Some(Node::Dir(_))) { return Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")) }
+            Ok(())
+        })?;
+        if let Some(b) = backend_for(&p) { (b.put)(&p, contents.as_ref())? }
+        with(|m| {
             m.insert(p.clone(), Node::File(Arc::new(Mutex::new(contents.as_ref().to_vec())), SystemTime::now()));
             arrived(&p);
             note(&p);
@@ -417,27 +532,30 @@ mod mem {
         with(|m| {
             if m.contains_key(&p) { return Err(io::Error::new(io::ErrorKind::AlreadyExists, "exists")) }
             if !parent_is_dir(m, &p) { return Err(not_found(&p)) }
-            note(&p);
-            m.insert(p, Node::Dir(SystemTime::now()));
             Ok(())
-        })
+        })?;
+        if let Some(b) = backend_for(&p) { (b.mkdir)(&p)? }
+        with(|m| { note(&p); m.insert(p, Node::Dir(SystemTime::now())); });
+        Ok(())
     }
     pub fn create_dir_all<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
-        with(|m| {
-            for a in p.ancestors().collect::<Vec<_>>().into_iter().rev() {
-                match m.get(a) {
-                    Some(Node::Dir(_)) => {}
-                    Some(Node::File(..) | Node::Backed { .. }) => return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory")),
-                    None => { note(a); m.insert(a.to_path_buf(), Node::Dir(SystemTime::now())); }
+        for a in p.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            match with(|m| m.get(a).map(|n| matches!(n, Node::Dir(_)))) {
+                Some(true) => {}
+                Some(false) => return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory")),
+                None => {
+                    if let Some(b) = backend_for(a) { (b.mkdir)(a)? }
+                    with(|m| { note(a); m.insert(a.to_path_buf(), Node::Dir(SystemTime::now())); });
                 }
             }
-            Ok(())
-        })
+        }
+        Ok(())
     }
     pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
         // One not fetched yet is gone too (and so goes from the copy elsewhere).
+        if with(|m| matches!(m.get(&p), Some(Node::File(..) | Node::Backed { .. }))) && let Some(b) = backend_for(&p) { (b.remove)(&p)? }
         let was_lazy = LAZY.lock().unwrap().remove(&p).is_some();
         with(|m| match m.get(&p) {
             Some(Node::File(..) | Node::Backed { .. }) => { m.remove(&p); note(&p); Ok(()) }
@@ -451,15 +569,17 @@ mod mem {
         with(|m| {
             if !matches!(m.get(&p), Some(Node::Dir(_))) { return Err(not_found(&p)) }
             if children(m, &p).next().is_some() { return Err(io::Error::new(io::ErrorKind::DirectoryNotEmpty, "not empty")) }
-            m.remove(&p);
-            note(&p);
             Ok(())
-        })
+        })?;
+        if let Some(b) = backend_for(&p) { (b.rmdir)(&p, false)? }
+        with(|m| { m.remove(&p); note(&p); });
+        Ok(())
     }
     pub fn remove_dir_all<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
+        if !with(|m| m.contains_key(&p)) { return Err(not_found(&p)) }
+        if let Some(b) = backend_for(&p) { (b.rmdir)(&p, true)? }
         with(|m| {
-            if !m.contains_key(&p) { return Err(not_found(&p)) }
             let gone: Vec<PathBuf> = children(m, &p).cloned().collect();
             for k in gone { m.remove(&k); }
             m.remove(&p);
@@ -471,6 +591,16 @@ mod mem {
     pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
         let (from, to) = (norm(from.as_ref()), norm(to.as_ref()));
         if from == to { return metadata(&from).map(|_| ()) }
+        // Both ends the backend's: renamed there. From memory only into it (a read-only place to a
+        // writable one): written there. Out of it: removed there.
+        if let Some(dir) = with(|m| m.get(&from).map(|n| matches!(n, Node::Dir(_)))) && with(|m| parent_is_dir(m, &to)) {
+            match (backend_for(&from), backend_for(&to)) {
+                (Some(b), Some(_)) => (b.rename)(&from, &to, dir)?,
+                (None, Some(b)) if !dir => (b.put)(&to, &read(&from)?)?,
+                (Some(b), None) if !dir => (b.remove)(&from)?,
+                _ => {}
+            }
+        }
         with(|m| {
             if !parent_is_dir(m, &to) { return Err(not_found(&to)) }
             // A file not fetched yet: it is fetched from where it was until the copy elsewhere has it here.
@@ -591,24 +721,35 @@ mod mem {
             let pos = if self.append { data.lock().unwrap().len() as u64 } else { 0 };
             let writes = self.write || self.append || self.truncate || self.create || self.create_new;
             if writes { note(&p) }
-            Ok(File { data, pos, append: self.append, path: writes.then_some(p) })
+            // A truncated file is written out even if nothing more is.
+            Ok(File { data, pos, append: self.append, path: writes.then(|| p.clone()), dirty: std::cell::Cell::new(self.truncate && self.write), at: p })
         }
     }
 
     /// `path`: set when opened to write, noted again when dropped (what was written by then).
-    pub struct File { data: Arc<Mutex<Vec<u8>>>, pos: u64, append: bool, path: Option<PathBuf> }
-    impl Drop for File { fn drop(&mut self) { if let Some(p) = &self.path { note(p) } } }
+    /// In an agent's panel a file written to goes to the backend when synced or dropped.
+    pub struct File { data: Arc<Mutex<Vec<u8>>>, pos: u64, append: bool, path: Option<PathBuf>, dirty: std::cell::Cell<bool>, at: PathBuf }
+    impl File {
+        fn flush_back(&self) -> io::Result<()> {
+            if !self.dirty.take() { return Ok(()) }
+            let Some(b) = backend_for(&self.at) else { return Ok(()) };
+            let bytes = self.data.lock().unwrap().clone();
+            (b.put)(&self.at, &bytes)
+        }
+    }
+    impl Drop for File { fn drop(&mut self) { let _ = self.flush_back(); if let Some(p) = &self.path { note(p) } } }
     impl File {
         pub fn open<P: AsRef<Path>>(p: P) -> io::Result<File> { OpenOptions::new().read(true).open(p) }
         pub fn create<P: AsRef<Path>>(p: P) -> io::Result<File> { OpenOptions::new().write(true).create(true).truncate(true).open(p) }
         pub fn options() -> OpenOptions { OpenOptions::new() }
-        pub fn lock(&self) -> io::Result<()> { Ok(()) }
-        pub fn lock_shared(&self) -> io::Result<()> { Ok(()) }
-        pub fn try_lock(&self) -> Result<(), std::fs::TryLockError> { Ok(()) }
-        pub fn unlock(&self) -> io::Result<()> { Ok(()) }
-        pub fn sync_all(&self) -> io::Result<()> { Ok(()) }
-        pub fn sync_data(&self) -> io::Result<()> { Ok(()) }
-        pub fn set_len(&self, n: u64) -> io::Result<()> { self.data.lock().unwrap().resize(n as usize, 0); Ok(()) }
+        /// The backend's lock, for a lock file it covers.
+        pub fn lock(&self) -> io::Result<()> { match backend_for(&self.at) { Some(b) => (b.lock)(&self.at), None => Ok(()) } }
+        pub fn lock_shared(&self) -> io::Result<()> { self.lock() }
+        pub fn try_lock(&self) -> Result<(), std::fs::TryLockError> { self.lock().map_err(std::fs::TryLockError::Error) }
+        pub fn unlock(&self) -> io::Result<()> { if let Some(b) = backend_for(&self.at) { (b.unlock)(&self.at) } Ok(()) }
+        pub fn sync_all(&self) -> io::Result<()> { self.flush_back() }
+        pub fn sync_data(&self) -> io::Result<()> { self.flush_back() }
+        pub fn set_len(&self, n: u64) -> io::Result<()> { self.data.lock().unwrap().resize(n as usize, 0); self.dirty.set(true); Ok(()) }
         pub fn metadata(&self) -> io::Result<Metadata> {
             Ok(Metadata { kind: FileType { dir: false }, len: self.data.lock().unwrap().len() as u64, modified: SystemTime::now() })
         }
@@ -631,6 +772,7 @@ mod mem {
             if d.len() < start + buf.len() { d.resize(start + buf.len(), 0) }
             d[start..start + buf.len()].copy_from_slice(buf);
             self.pos += buf.len() as u64;
+            self.dirty.set(true);
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }

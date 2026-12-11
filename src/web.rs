@@ -22,12 +22,12 @@ const LATER_FONTS: &[&str] = &["Inter-Italic.ttf", "Inter-MediumItalic.ttf", "In
 /// Where a file the build puts beside the page is: the web client's are renamed by content
 /// (web/build-cloud.sh lists them in `window.QUIET_ASSETS`, from its boot script), the
 /// demo's keep their names.
-fn asset_url(name: &str) -> String {
+pub(crate) fn asset_url(name: &str) -> String {
     web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_ASSETS".into()).ok()).filter(|m| m.is_object())
         .and_then(|m| js_sys::Reflect::get(&m, &name.into()).ok()).and_then(|v| v.as_string()).unwrap_or_else(|| name.to_string())
 }
 
-async fn fetch(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("no window")?;
     let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(url)).await
         .map_err(|e| format!("{url}: {e:?}"))?.dyn_into().map_err(|_| format!("{url}: not a response"))?;
@@ -106,14 +106,28 @@ fn register_lazy(root: &std::path::Path, base: &str) {
 type Late = futures::future::Shared<futures::future::LocalBoxFuture<'static, Result<(), String>>>;
 thread_local! { static LATE: std::cell::RefCell<Option<Late>> = const { std::cell::RefCell::new(None) }; }
 
-/// `assets-late.bin` (build.rs `LATE`: boards' and math's fonts, cover pictures, the guides),
-/// fetched once and taken in (`assets::set_late`): after the first frame, or before it when
-/// a first visit opens on the guides.
+/// `assets-late.bin` (build.rs `LATE`: boards' and math's fonts, cover pictures, the guides' pictures),
+/// fetched once and taken in (`assets::set_late`), after the first frame.
 fn late_assets() -> Late {
     use futures::FutureExt as _;
     LATE.with(|l| l.borrow_mut().get_or_insert_with(|| async {
         let url = asset_url("assets-late.bin");
         if crate::assets::set_late(fetch(&url).await?) { Ok(()) } else { Err(format!("{url}: malformed")) }
+    }.boxed_local().shared()).clone())
+}
+
+/// Whether `assets-late.bin` came (fetched now if nothing asked for it yet).
+pub(crate) async fn late_ready() -> bool { late_assets().await.is_ok() }
+
+/// `guides.bin` (build.rs `guides_bundle`): the guides' words, all a first visit waits for before it
+/// opens on them; their pictures come in assets-late.bin after the first frame.
+/// Under way from the start: a returning visit has it from the service worker.
+fn guides() -> Late {
+    use futures::FutureExt as _;
+    thread_local! { static GUIDES: std::cell::RefCell<Option<Late>> = const { std::cell::RefCell::new(None) }; }
+    GUIDES.with(|l| l.borrow_mut().get_or_insert_with(|| async {
+        let url = asset_url("guides.bin");
+        if crate::assets::set_guides(fetch(&url).await?) { Ok(()) } else { Err(format!("{url}: malformed")) }
     }.boxed_local().shared()).clone())
 }
 
@@ -163,6 +177,13 @@ fn snap_tick(cx: &mut App) {
 /// Set when a lazy fetch settled: the windows redraw the picture, or its missing state.
 static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the page embeds the app without a window frame (an agent's side panel sets
+/// `window.QUIET_MD_EMBED`): no traffic lights to leave room for.
+pub fn embedded() -> bool {
+    thread_local! { static EMBED: bool = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_MD_EMBED".into()).ok()).is_some_and(|v| v.is_truthy()); }
+    EMBED.with(|e| *e)
+}
+
 fn status(text: &str) {
     if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status")) { el.set_text_content(Some(text)); }
 }
@@ -184,10 +205,23 @@ pub fn main() {
     // The web client's page has its skeleton (web/boot.js) and says nothing over it.
     if crate::cloud::web_client() { return cloud_main() }
     status("Loading…");
+    // In an agent's panel: the user's own library, from the local server (web_panel.rs).
+    if let Some((origin, token)) = crate::web_panel::config() {
+        wasm_bindgen_futures::spawn_local(async move {
+            let (library, fonts, _) = futures::join!(crate::web_panel::boot(origin, token), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
+            match library {
+                Ok(n) => log::info!("{n} files mirrored"),
+                Err(e) => { status(&e); log::error!("{e}"); return }
+            }
+            status("");
+            run(fonts.into_iter().flatten().map(Cow::Owned).collect());
+        });
+        return;
+    }
     wasm_bindgen_futures::spawn_local(async {
         let root = store::Store::active_dir();
         let url = library_url();
-        let (library, fonts) = futures::join!(fetch(&url), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+        let (library, fonts, _) = futures::join!(fetch(&url), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
         match library.and_then(|b| unpack(&b, &root)) {
             Ok(n) => log::info!("{n} files from {url}"),
             Err(e) => { status(&e); log::error!("{e}"); return }
@@ -205,10 +239,11 @@ fn cloud_main() {
     // 偏好设置 and the window as this browser last had them, before anything reads them.
     crate::web_state::restore();
     wasm_bindgen_futures::spawn_local(async {
-        // Under way meanwhile: a first visit opens on the guides, which are in it.
-        let late = late_assets();
-        wasm_bindgen_futures::spawn_local({ let late = late.clone(); async move { let _ = late.await; } });
-        let (booted, fonts) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+        // A first visit opens on the guides: their words are under way meanwhile.
+        let guides = guides();
+        wasm_bindgen_futures::spawn_local({ let guides = guides.clone(); async move { let _ = guides.await; } });
+        // The language in use's strings (src/l10n.rs) too: the first frame is in it.
+        let (booted, fonts, _) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
         let (empty, signed_in) = match booted {
             Ok(b) => (b.folders == 0, b.signed_in),
             Err(e) => { skeleton_off(); status(&e); log::error!("{e}"); return }
@@ -218,7 +253,7 @@ fn cloud_main() {
         // Nothing here yet and signed out: the guides, as a folder of this browser, so the app
         // opens on something to read and try (signed in, the account's folders are the start).
         if !signed_in && (empty || crate::cloud::web::guides_partial()) {
-            if let Err(e) = late.await { log::warn!("{e}") }
+            if let Err(e) = guides.await { log::warn!("{e}") }
             if let Err(e) = crate::cloud::web::seed_guides(settings::prefs().lang() == settings::Lang::Zh) { log::warn!("guides: {e}") }
         }
         let fonts: Vec<Cow<'static, [u8]>> = fonts.into_iter().flatten().map(Cow::Owned).collect();
@@ -398,11 +433,11 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         add_fonts(fonts, cx);
         cx.set_http_client(http);
         init_app(cx);
-        start(true, false, fdl_core::top_folders::TopFolders::load, local_files::Incoming::default(), cx);
+        start(true, false, false, || (fdl_core::top_folders::TopFolders::load(), None), local_files::Incoming::default(), cx);
         cx.spawn(async |cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }
-            if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
+            if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) | crate::web_panel::CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
             save_tick();
             if crate::cloud::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); cx.update(crate::web_state::tick); }
         }).detach();
@@ -411,10 +446,14 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
             let fonts: Vec<Cow<'static, [u8]>> = futures::future::join_all(LATER_FONTS.iter().map(|f| fetch_font(f))).await.into_iter().flatten().map(Cow::Owned).collect();
             cx.update(|cx| { add_fonts(fonts, cx); cx.refresh_windows(); });
         }).detach();
-        // Boards' and math's fonts, cover pictures (build.rs `LATE`): after the first frame too.
-        cx.spawn(async |cx| match late_assets().await {
-            Ok(()) => cx.update(|cx| { editor::math::load_fonts(cx); board::fonts::load(cx); cx.refresh_windows(); }),
-            Err(e) => log::warn!("{e}"),
+        // Boards' and math's fonts, cover pictures (build.rs `LATE`): after the first frame too; the
+        // guides' words first (导入最新的开始指南 takes them), already here when a first visit opened on them.
+        cx.spawn(async |cx| {
+            let _ = guides().await;
+            match late_assets().await {
+                Ok(()) => cx.update(|cx| { editor::math::load_fonts(cx); board::fonts::load(cx); cx.refresh_windows(); }),
+                Err(e) => log::warn!("{e}"),
+            }
         }).detach();
     });
 }

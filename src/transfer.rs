@@ -366,10 +366,8 @@ pub(crate) fn import_csv(store: &mut crate::store::Store, path: &Path, parent: O
     let mut base = crate::table::Base::default();
     let t = crate::table::csv::import(&mut base, name, text);
     base.tables.push(t);
-    // The web build has no 数据表 (no SQLite).
-    #[cfg(target_family = "wasm")]
-    { let _ = (store, parent); anyhow::bail!("数据表 isn't available here") }
-    #[cfg(not(target_family = "wasm"))]
+    // The web build has no 数据表 (no SQLite) but in an agent's panel, whose server has.
+    anyhow::ensure!(crate::table::sqlite::available(), "数据表 isn't available here");
     store.create_table_in(name, &base, parent)
 }
 
@@ -1140,7 +1138,7 @@ mod tests {
 
     #[test]
     fn importing_many_small_notes_preserves_the_tree() {
-        let tmp = fdl_core::vfs::temp_dir().join(format!("quiet-many-notes-{}", uuid::Uuid::new_v4()));
+        let tmp = fdl_core::vfs::TestDir::new("quiet-many-notes");
         let source = tmp.join("input");
         for n in 0..600 {
             let dir = source.join(format!("dir-{}", n % 253));
@@ -1169,7 +1167,7 @@ mod tests {
     /// where it came from. The same, imported as part of a folder one level down.
     #[test]
     fn imported_pictures_are_copied_in_and_written_relative() {
-        let tmp = fdl_core::vfs::temp_dir().join(format!("quiet-import-pics-{}", uuid::Uuid::new_v4()));
+        let tmp = fdl_core::vfs::TestDir::new("quiet-import-pics");
         let src = tmp.join("from");
         for d in ["pics/sub", "my pics"] { std::fs::create_dir_all(src.join(d)).unwrap(); }
         let names = ["pics/a.png", "pics/b.png", "pics/c.png", "pics/sub/d.png", "my pics/e f.png", "pics/g.png", "w.png", "pics/h.png", "pics/i.png"];
@@ -1210,7 +1208,7 @@ mod tests {
     /// copied into the library, written as Markdown writes one; `![[Note]]` stays.
     #[test]
     fn imported_vault_embeds_become_library_pictures() {
-        let tmp = fdl_core::vfs::temp_dir().join(format!("quiet-vault-embeds-{}", uuid::Uuid::new_v4()));
+        let tmp = fdl_core::vfs::TestDir::new("quiet-vault-embeds");
         let v = tmp.join("vault");
         for d in [".obsidian", "attachments", "pics", "notes/deep"] { std::fs::create_dir_all(v.join(d)).unwrap(); }
         std::fs::write(v.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"attachments"}"#).unwrap();
@@ -1242,7 +1240,7 @@ mod tests {
 
     #[test]
     fn notes_left_in_icloud_are_counted_not_read() {
-        let tmp = fdl_core::vfs::temp_dir().join(format!("quiet-icloud-{}", uuid::Uuid::new_v4()));
+        let tmp = fdl_core::vfs::TestDir::new("quiet-icloud");
         let source = tmp.join("vault");
         std::fs::create_dir_all(source.join("journals")).unwrap();
         std::fs::write(source.join("here.md"), "here").unwrap();
@@ -1279,7 +1277,7 @@ mod tests {
 
     #[test]
     fn imports_markdown_file() {
-        let dir = fdl_core::vfs::temp_dir().join(format!("fdl-import-{}", fdl_core::vfs::process_id()));
+        let dir = fdl_core::vfs::TestDir::new("fdl-import");
         fdl_core::vfs::create_dir_all(&dir).unwrap();
         let path = dir.join("周报.md");
         fdl_core::vfs::write(&path, "\u{feff}# 周报\n\n第一段\n\n- a\n- b\n\n![图](https://e.com/a.png)\n\n## 小结\n").unwrap();
@@ -1369,11 +1367,12 @@ mod tests {
     }
 
     /// A temporary library and a folder of files to import.
-    fn places(name: &str) -> (std::path::PathBuf, std::path::PathBuf, crate::store::Store) {
-        let tmp = fdl_core::vfs::temp_dir().join(format!("quiet-times-{name}-{}", uuid::Uuid::new_v4()));
+    fn places(name: &str) -> (fdl_core::vfs::TestDir, std::path::PathBuf, crate::store::Store) {
+        let tmp = fdl_core::vfs::TestDir::new(&format!("quiet-times-{name}"));
         std::fs::create_dir_all(tmp.join("from")).unwrap();
         let store = crate::store::Store::open_at(tmp.join("library")).unwrap();
-        (tmp.clone(), tmp.join("from"), store)
+        let from = tmp.join("from");
+        (tmp, from, store)
     }
 
     /// `text` written at `path`, last changed at unix second `t`.
@@ -1529,7 +1528,8 @@ mod tests {
         let again = crate::store::Store::open_at(tmp.join("library")).unwrap().list();
         let vault = |l: &[crate::store::Entry]| l.iter().find(|e| e.meta.folder.is_some() && e.title == "vault").unwrap().meta.created;
         assert_eq!(vault(&again), vault(&entries));
-        std::fs::remove_dir_all(tmp).unwrap();
+        // Best effort: the store's writers may still be finishing in there (DirectoryNotEmpty on CI).
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]

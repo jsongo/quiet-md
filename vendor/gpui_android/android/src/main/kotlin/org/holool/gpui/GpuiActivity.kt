@@ -23,6 +23,14 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.*
+// quiet.md: insets, the keyboard and the bars through androidx.core, which Android 10 (minSdk 29) has; the
+// platform's WindowInsets.Type, setDecorFitsSystemWindows, insetsController and WindowInsetsAnimation are 11+
+// (a Huawei P40 on Android 10 closed at launch, #663).
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsAnimationCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.text.InputType
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
@@ -60,7 +68,7 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         super.onCreate(savedInstanceState)
         System.loadLibrary(nativeLibraryName())
         if (savedInstanceState == null) takeUrl(intent)
-        window.setDecorFitsSystemWindows(false)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         if (Build.VERSION.SDK_INT >= 33) { backCallback=OnBackInvokedCallback { routeBack() };onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback!!) }
         view = GpuiView(this)
@@ -73,22 +81,25 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
                 return ready
             }
         })
-        view.setOnApplyWindowInsetsListener { _, insets -> publishInsets(insets); insets }
-        view.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
-            override fun onProgress(insets: WindowInsets, animations: MutableList<WindowInsetsAnimation>): WindowInsets { publishInsets(insets);return insets }
+        ViewCompat.setOnApplyWindowInsetsListener(view) { _, insets -> publishInsets(insets); insets }
+        ViewCompat.setWindowInsetsAnimationCallback(view, object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+            override fun onProgress(insets: WindowInsetsCompat, animations: MutableList<WindowInsetsAnimationCompat>): WindowInsetsCompat { publishInsets(insets);return insets }
         })
     }
-    private fun publishInsets(insets: WindowInsets) {
+    private fun publishInsets(insets: WindowInsetsCompat) {
         if (!started) return
-        val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-        val keyboard = insets.getInsets(WindowInsets.Type.ime())
-        GpuiNative.insets(safe.left,safe.top,safe.right,safe.bottom,keyboard.left,keyboard.top,keyboard.right,keyboard.bottom)
+        val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
+        val gestures = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
+        GpuiNative.insets(safe.left,safe.top,safe.right,safe.bottom,keyboard.left,keyboard.top,keyboard.right,keyboard.bottom,gestures.left,gestures.top,gestures.right,gestures.bottom)
     }
     internal fun created(surface: Surface,w: Int,h: Int) {
         val scale = resources.displayMetrics.density
         if (!started) {
             started = GpuiNative.start(this,surface,w,h,scale)
-            check(started) { "GPUI startup failed; inspect adb logcat -s GPUI" }
+            // quiet.md: no GPU it can draw with — say so instead of a white screen (and of the
+            // exception the surface callback swallowed).
+            if (!started) { android.util.Log.e("GPUI","GPUI startup failed; see the lines above"); unsupported(); return }
         } else GpuiNative.surface(surface,w,h,scale)
         surfaceLive = true
         GpuiNative.appearance(isNight())
@@ -96,6 +107,23 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         view.requestApplyInsets()
         deliverUrls()
         wake()
+    }
+    private var gaveUp = false
+    private fun unsupported() {
+        if (gaveUp) return
+        gaveUp = true
+        firstFrame = true
+        val zh = resources.configuration.locales[0].language == "zh"
+        val text = if (zh) "此设备不支持\n\nQuiet 需要 Vulkan 或 OpenGL ES 3.0 以上的图形支持，这台设备的图形驱动不满足要求。"
+            else "This device isn't supported\n\nQuiet needs Vulkan or OpenGL ES 3.0 or later, and this device's graphics driver doesn't provide it."
+        val dark = isNight()
+        val msg = android.widget.TextView(this).apply {
+            this.text = text; textSize = 16f; gravity = Gravity.CENTER
+            setTextColor(if (dark) 0xFFEDEDED.toInt() else 0xFF1A1A1A.toInt())
+            setBackgroundColor(if (dark) 0xFF161616.toInt() else 0xFFFFFFFF.toInt())
+            val pad = (32 * resources.displayMetrics.density).toInt(); setPadding(pad,pad,pad,pad)
+        }
+        (view.parent as? FrameLayout)?.apply { removeView(view); addView(msg, FrameLayout.LayoutParams(-1,-1)) }
     }
     internal fun changed(w: Int,h: Int) { if (started) GpuiNative.resize(w,h,resources.displayMetrics.density);wake() }
     internal fun destroyed() { surfaceLive=false;if(started) GpuiNative.detach() }
@@ -113,7 +141,7 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
     override fun onConfigurationChanged(config:Configuration){super.onConfigurationChanged(config);if(started){GpuiNative.appearance(isNight());GpuiNative.resize(view.width.coerceAtLeast(1),view.height.coerceAtLeast(1),resources.displayMetrics.density)};wake()}
     open fun languageTag():String=resources.configuration.locales[0].toLanguageTag()
     fun fontScale():Float=resources.configuration.fontScale
-    fun systemBars(light:Boolean){ui.post{val bits=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;window.insetsController?.setSystemBarsAppearance(if(light)bits else 0,bits)}}
+    fun systemBars(light:Boolean){ui.post{WindowInsetsControllerCompat(window,view).run{isAppearanceLightStatusBars=light;isAppearanceLightNavigationBars=light}}}
     fun haptic(kind:Int){ui.post{view.performHapticFeedback(when(kind){0->HapticFeedbackConstants.KEYBOARD_TAP;1->HapticFeedbackConstants.LONG_PRESS;2->if(Build.VERSION.SDK_INT>=34)HapticFeedbackConstants.SEGMENT_TICK else HapticFeedbackConstants.CLOCK_TICK;else->if(Build.VERSION.SDK_INT>=30)HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS})}}
     internal fun refreshInput(){
         val value=GpuiNative.snapshot()
@@ -123,22 +151,25 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
     fun inputConfigurationChanged(){configDirty=true;wake()}
     // quiet.md: asked before the input method has bound to the view (the app just brought forward by a Home Screen
     // shortcut), showSoftInput is ignored ("not served"): the insets controller (Android 11+) holds the request until it has.
-    fun showKeyboard(){ui.post{view.requestFocus();if(!ime.showSoftInput(view,InputMethodManager.SHOW_IMPLICIT)&&Build.VERSION.SDK_INT>=30)view.windowInsetsController?.show(WindowInsets.Type.ime())}}
+    fun showKeyboard(){ui.post{view.requestFocus();if(!ime.showSoftInput(view,InputMethodManager.SHOW_IMPLICIT)&&Build.VERSION.SDK_INT>=30)WindowInsetsControllerCompat(window,view).show(WindowInsetsCompat.Type.ime())}}
     fun hideKeyboard(){ui.post{ime.hideSoftInputFromWindow(view.windowToken,0)}}
     fun backEnabled(value:Boolean){appHandlesBack=value}
     @Deprecated("Uses GPUI back routing and the system keyboard dismissal")
     override fun onBackPressed(){routeBack()}
     // quiet.md: Back at the top goes to the background (Android 12+'s way for a launcher's activity), the app kept.
-    private fun routeBack(){if(view.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true){hideKeyboard()}else if(started&&appHandlesBack){GpuiNative.back()}else toBackground()}
+    private fun routeBack(){if(ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime())==true){hideKeyboard()}else if(started&&appHandlesBack){GpuiNative.back()}else toBackground()}
     fun toBackground(){runOnUiThread{moveTaskToBack(true)}}
     // quiet.md: GPUI's prompt_for_paths / prompt_for_new_path through the system's document picker (Storage Access
     // Framework). The app reads and writes paths: a picked document (a folder, recursively) is copied into the cache;
     // a save target is a file in the cache whose every finished write is copied to the chosen document.
     private var saveName="Untitled"
     private val watching=mutableListOf<FileObserver>()
-    fun pickFiles(folder:Boolean,multiple:Boolean){ui.post{
+    // `types`: the extensions asked for, comma-separated (empty: any file); their MIME types narrow the picker
+    fun pickFiles(folder:Boolean,multiple:Boolean,types:String){ui.post{
         File(cacheDir,"picked").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86_400_000}?.forEach{it.deleteRecursively()}
-        val intent=if(folder)Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
+        val mimes=types.split(',').filter{it.isNotBlank()}.mapNotNull{MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.trim().lowercase())}.distinct()
+        val intent=if(folder)Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
+            .apply{when{mimes.isEmpty()->setType("*/*");mimes.size==1->setType(mimes[0]);mimes.all{it.startsWith("image/")}->{setType("image/*");putExtra(Intent.EXTRA_MIME_TYPES,mimes.toTypedArray())};else->{setType("*/*");putExtra(Intent.EXTRA_MIME_TYPES,mimes.toTypedArray())}}}
         runCatching{startActivityForResult(intent,if(folder)PICK_TREE else PICK)}.onFailure{GpuiNative.picked(false,null);wake()}
     }}
     fun pickSaveTarget(name:String){ui.post{
@@ -227,6 +258,8 @@ internal class GpuiView(private val host:GpuiActivity):SurfaceView(host),Surface
         out.inputType=out.inputType or when(config.optString("capitalize")){"Words"->InputType.TYPE_TEXT_FLAG_CAP_WORDS;"Sentences"->InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;"Characters"->InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS;else->0}
         // quiet.md: a digits-only field (a sign-in code) gets the number keyboard
         if(config.optBoolean("numeric"))out.inputType=InputType.TYPE_CLASS_NUMBER
+        // quiet.md: an email field gets the email keyboard (a Chinese input method types `.`, not `。`)
+        if(config.optBoolean("email"))out.inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         out.imeOptions=EditorInfo.IME_FLAG_NO_FULLSCREEN or when(config.optString("action")){"Done"->EditorInfo.IME_ACTION_DONE;"Go"->EditorInfo.IME_ACTION_GO;"Next"->EditorInfo.IME_ACTION_NEXT;"Previous"->EditorInfo.IME_ACTION_PREVIOUS;"Search"->EditorInfo.IME_ACTION_SEARCH;"Send"->EditorInfo.IME_ACTION_SEND;"Enter"->EditorInfo.IME_ACTION_NONE;else->EditorInfo.IME_ACTION_UNSPECIFIED}
         val selection=snapshot.optJSONObject("selection")
         out.initialSelStart=selection?.optInt("start")?:0;out.initialSelEnd=selection?.optInt("end")?:0
@@ -369,7 +402,7 @@ object GpuiNative {
     @JvmStatic external fun lifecycle(phase:Int)
     @JvmStatic external fun memoryWarning()
     @JvmStatic external fun touch(action:Int,id:Int,x:Float,y:Float,force:Float)
-    @JvmStatic external fun insets(l:Int,t:Int,r:Int,b:Int,il:Int,it:Int,ir:Int,ib:Int)
+    @JvmStatic external fun insets(l:Int,t:Int,r:Int,b:Int,il:Int,it:Int,ir:Int,ib:Int,gl:Int,gt:Int,gr:Int,gb:Int)
     @JvmStatic external fun snapshot():String
     @JvmStatic external fun edit(command:String):Boolean
     @JvmStatic external fun key(down:Boolean,key:String,shift:Boolean,ctrl:Boolean,alt:Boolean,meta:Boolean)

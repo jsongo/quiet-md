@@ -13,7 +13,9 @@ import { P, type ChangedFile } from "../../shared/api";
 import { BadObject, OBJECT_VERSION, decodeCommit, decodeTree, diff, encodeCommit, introduced, introducedRefs, isSealed, objectSha, parseEnvelope, type Item, type Kind } from "../../shared/objects";
 import { closePair, listPairs, openPair, pairTables, postPair, readPair, type PairError } from "./keys";
 import type { PairBox, PairBoxes, PairMessages } from "../../shared/api";
+import { withObjects } from "./blobs";
 import type { Env } from "./env";
+import { quota as selfQuota, selfhost } from "./selfhost";
 import { JOBS, jobTables, type JobName, type Step } from "./jobs";
 import type { Zone } from "./zip";
 
@@ -52,6 +54,7 @@ export class Account extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    withObjects(env);
     this.sql = ctx.storage.sql;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS objects (
@@ -77,7 +80,7 @@ export class Account extends DurableObject<Env> {
   get(k: string): any { return this.sql.exec("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v ?? null; }
   set(k: string, v: unknown) { this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", k, v); }
 
-  quota(): number { return this.get("quota") ?? P.quota_bytes; }
+  quota(): number { return this.get("quota") ?? (selfhost(this.env) ? selfQuota(this.env) : P.quota_bytes); }
   setQuota(bytes: number) { this.set("quota", bytes); }
 
   used(): number { return this.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects").one().n as number; }
@@ -85,7 +88,7 @@ export class Account extends DurableObject<Env> {
   /** `history`: bytes only older versions reach, as of the last garbage collection; the rest is `current`. */
   usage() {
     const used = this.used(), history = Math.min(used, this.get("history") ?? 0);
-    return { current: used - history, history, quota: this.quota() };
+    return { current: used - history, history, quota: this.quota(), pending: Math.min(history, this.get("pending") ?? 0) };
   }
 
   /**
@@ -112,11 +115,12 @@ export class Account extends DurableObject<Env> {
     return shas.filter((s) => !have.has(s));
   }
 
-  /** Room for a blob about to go to R2; false when the space is full. Stored already: true. */
-  reserve(sha: string, size: number): boolean {
+  /** Room for a blob about to go to R2; false when the space is full. Stored already: true. `extra`: room past the quota
+   * while a folder is being encrypted (`migratingRoom` in index.ts). */
+  reserve(sha: string, size: number, extra = 0): boolean {
     const row = this.sql.exec("SELECT state FROM objects WHERE sha = ?", sha).toArray()[0];
     if (row) { this.touch([sha]); return true; }
-    if (this.used() + size > this.quota()) return false;
+    if (this.used() + size > this.quota() + extra) return false;
     this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", sha, size, Date.now());
     return true;
   }
@@ -125,9 +129,9 @@ export class Account extends DurableObject<Env> {
   release(sha: string) { this.sql.exec("DELETE FROM objects WHERE sha = ? AND state = 0", sha); }
 
   /** A tree, commit or chunk list, already checked against its id. False when the space is full. */
-  putSmall(sha: string, kind: Kind, bytes: ArrayBuffer): boolean {
+  putSmall(sha: string, kind: Kind, bytes: ArrayBuffer, extra = 0): boolean {
     if (this.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", sha).toArray().length) { this.touch([sha]); return true; }
-    if (this.used() + bytes.byteLength > this.quota()) return false;
+    if (this.used() + bytes.byteLength > this.quota() + extra) return false;
     this.sql.exec("INSERT OR REPLACE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", sha, kind, bytes.byteLength, bytes, Date.now());
     return true;
   }
@@ -137,7 +141,7 @@ export class Account extends DurableObject<Env> {
    * small ones are stored here, blobs are reserved. Returns the blobs the
    * caller must now put in R2 and confirm with `storedMany`.
    */
-  accept(objs: { sha: string; kind: Kind; size: number; bytes?: ArrayBuffer }[]): { ok: boolean; put: string[] } {
+  accept(objs: { sha: string; kind: Kind; size: number; bytes?: ArrayBuffer }[], extra = 0): { ok: boolean; put: string[] } {
     // A small blob comes with its bytes (`inlined`): kept here, not in R2.
     const have = new Map<string, number>();
     for (let i = 0; i < objs.length; i += 90) {
@@ -146,7 +150,7 @@ export class Account extends DurableObject<Env> {
     }
     const fresh = objs.filter((o) => !have.has(o.sha));
     const adding = fresh.reduce((n, o) => n + o.size, 0);
-    if (adding && this.used() + adding > this.quota()) return { ok: false, put: [] };
+    if (adding && this.used() + adding > this.quota() + extra) return { ok: false, put: [] };
     const t = Date.now();
     for (const o of fresh) {
       if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
@@ -275,6 +279,28 @@ export class Account extends DurableObject<Env> {
       if (e instanceof BadObject) return { ok: false, code: "bad_object", message: e.message };
       throw e;
     }
+  }
+
+  /**
+   * `verify` of each of `commits` in turn, each the next's parent, the first's `expect` (an encrypted
+   * library's copied history, cloud-e2ee.md §8), in one call: one call a commit took about 90 ms
+   * between the two Durable Objects, so a library of 700 commits went past the app's 60 s.
+   * Their times (the service's), or the first one that doesn't pass.
+   */
+  async verifySealedChain(commits: string[], expect: string | null, user?: string): Promise<{ ok: true; times: number[] } | Extract<Verified, { ok: false }>> {
+    if (user) this.remember(user);
+    const times: number[] = [];
+    let prev = expect;
+    for (const c of commits) {
+      const cb = this.small(c, "commit");
+      if (!cb) return { ok: false, code: "missing_objects", message: "the commit isn't stored", missing: [c] };
+      if (!isSealed(cb)) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
+      const v = await this.verifySealed(c, prev, user);
+      if (!v.ok) return v;
+      times.push(v.time);
+      prev = c;
+    }
+    return { ok: true, times };
   }
 
   /**

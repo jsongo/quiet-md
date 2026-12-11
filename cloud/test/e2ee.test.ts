@@ -7,11 +7,11 @@ import { describe, expect, it } from "vitest";
 import { P, decodeFramed, encodeBatch, encodeFramed, type Changes } from "../shared/api";
 
 const encodeBatchOf = (o: [string, Kind, Uint8Array][]) => encodeBatch(o);
-import { acceptable, introducedRefs, parseEnvelope, type Kind } from "../shared/objects";
+import { acceptable, introducedRefs, objectSha, parseEnvelope, type Kind } from "../shared/objects";
 import vectors from "../shared/e2ee-library.json";
-import { DAY, E, accountStub, call, commit, drain, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
+import { DAY, E, accountStub, call, commit, age, drain, eventually, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
 
-const V2 = { [P.headers.protocol]: "2" };
+const V2 = { [P.headers.protocol]: String(P.protocol) };
 const call2 = (t: string, method: string, path: string, body?: unknown) => call(t, method, path, body, V2);
 
 async function sealedLibrary(t: string): Promise<string> {
@@ -85,6 +85,15 @@ describe("encrypted libraries", () => {
     const [c1, c2] = vectors.commits;
     // An older app (protocol 1) is asked to update; it can still see the library is there.
     expect((await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null })).status).toBe(426);
+    // So is 0.2.6 and before (protocol 2 without end-to-end encryption): told to update, nothing sealed handed over.
+    for (const app of ["0.2.6/macos", "0.2.2/windows", "", "nonsense"]) {
+      const r = await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null }, { [P.headers.protocol]: "2", [P.headers.app]: app });
+      expect(r.status, app).toBe(426);
+    }
+    // 0.2.7 (protocol 2) and later have it.
+    for (const app of ["0.2.7/macos", "0.2.10/ios", "1.0.0/cli"]) {
+      expect((await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null }, { [P.headers.protocol]: "2", [P.headers.app]: app })).status, app).toBe(200);
+    }
     expect((await call(t, "GET", `/v1/libraries/${lib}`)).status).toBe(200);
     // A plaintext commit isn't taken into it.
     const plain = await commit(t, { "a.md": "plaintext" }, null);
@@ -125,7 +134,7 @@ describe("encrypted libraries", () => {
     expect(r.status).toBe(400);
 
     // Garbage collection keeps what the head reaches (c1's version of the file is history, kept).
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
+    await age(user, 8 * DAY);
     await accountStub(user).scheduleGc(user, 0, true);
     await drain(user, gcDone);
     const missing = (await (await call(t, "POST", "/v1/objects/missing", { shas: [...objs(c1), ...objs(c2)].map(([s]) => s) })).json()) as any;
@@ -239,13 +248,43 @@ describe("encrypted libraries", () => {
     // Once is enough.
     expect((await call2(t, "POST", `/v1/libraries/${lib}/encrypt`, { ...body, expect: c2.commit })).status).toBe(400);
     // The collection lets go of the plaintext, released (no week's grace).
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 20 * 60_000));
+    await age(user, 20 * 60_000);
     await drain(user, gcDone);
     const missing = ((await (await call2(t, "POST", "/v1/objects/missing", { shas: [p1, p2] })).json()) as any).missing;
     expect(missing.sort()).toEqual([p1, p2].sort());
     const stored = await everything(user, lib);
     const enc = new TextEncoder();
     for (const s of vectors.secrets) expect(contains(stored, enc.encode(s)), s).toBe(false);
+  });
+
+  it("lets a folder being encrypted go past the space while both copies are up, and shows the copy apart from history", async () => {
+    const t = await signIn("migrate-full@example.com");
+    const user = await userOf(t);
+    const lib = await newLibrary(t, "大文件夹");
+    const p1 = await commit(t, { "图片.png": "p".repeat(100_000) }, null);
+    await move(t, lib, null, p1);
+    await eventually(() => E.DB.prepare("SELECT bytes FROM libraries WHERE id = ?").bind(lib).first(), (r: any) => r?.bytes > 0);
+    await inDO(accountStub(user), (o) => o.setQuota(o.used()));
+    // The encrypted copy of the picture (a big blob, to R2) and a tree (kept in the account).
+    const big = new Uint8Array(100_051).fill(7), small = new Uint8Array(500).fill(9);
+    const put = async (b: Uint8Array) => call(t, "PUT", `/v1/objects/${await objectSha("blob", b)}`, b, { ...V2, [P.headers.object]: "blob" });
+    // Full, and no folder being encrypted: refused.
+    expect((await put(big)).status).toBe(413);
+    // Its key made (the migration begun): room for its plaintext's size past the quota.
+    await E.DB.prepare("INSERT INTO library_keys (library_id, epoch, box, created_at) VALUES (?, 1, 'Kw==', ?)").bind(lib, Date.now()).run();
+    expect((await put(big)).status).toBe(200);
+    expect((await put(small)).status).toBe(200);
+    // Not twice the folder: a second copy's worth is refused.
+    expect((await put(new Uint8Array(200_000).fill(3))).status).toBe(413);
+    // A key made over a week ago (a migration left for good): no room.
+    await E.DB.prepare("UPDATE library_keys SET created_at = ? WHERE library_id = ?").bind(Date.now() - 8 * DAY, lib).run();
+    expect((await put(new Uint8Array(2000).fill(4))).status).toBe(413);
+    // After a collection, the copy no commit reaches yet is history's `pending`, not older versions.
+    await age(user, 20 * 60_000);
+    await drain(user, gcDone);
+    const u = ((await (await call2(t, "GET", "/v1/me")).json()) as any).usage;
+    expect(u.pending).toBe(100_051 + 500);
+    expect(u.history).toBeGreaterThanOrEqual(u.pending);
   });
 
   it("encrypts an empty plaintext library with no history", async () => {

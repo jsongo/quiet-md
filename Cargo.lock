@@ -171,6 +171,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -788,6 +803,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "5.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -1964,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "fdl_core"
-version = "0.2.6"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -1980,13 +2005,16 @@ dependencies = [
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "html5ever",
+ "icu_segmenter",
  "js-sys",
  "keyring",
  "keyring-core",
  "markup5ever_rcdom",
  "miniz_oxide 0.9.1",
  "ml-kem",
+ "pele-rs",
  "pinyin",
+ "qrcode",
  "quick-xml 0.37.5",
  "rand_core 0.6.4",
  "regex",
@@ -5937,21 +5965,32 @@ dependencies = [
 
 [[package]]
 name = "quiet_cli"
-version = "0.2.6"
+version = "0.2.10"
 dependencies = [
  "anyhow",
+ "brotli-decompressor",
  "dirs 7.0.0",
  "fdl_core",
+ "minisign-verify",
+ "notify",
  "rquickjs",
  "serde",
  "serde_json",
  "sha1_smol",
+ "sha2 0.10.9",
  "uuid",
 ]
 
 [[package]]
+name = "quiet_cli_shim"
+version = "0.0.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "quiet_md"
-version = "0.2.6"
+version = "0.2.10"
 dependencies = [
  "android-native-keyring-store",
  "anyhow",
@@ -5991,10 +6030,10 @@ dependencies = [
  "objc",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
- "pele-rs",
  "png 0.18.1",
  "qrcode",
  "quick-xml 0.37.5",
+ "quiet_cli",
  "raw-window-handle",
  "regex",
  "resvg",
@@ -6015,6 +6054,18 @@ dependencies = [
  "windows 0.61.3",
  "windows-registry 0.5.3",
  "zxcvbn",
+]
+
+[[package]]
+name = "quiet_web_parts"
+version = "0.2.9"
+dependencies = [
+ "fdl_core",
+ "js-sys",
+ "katex-rs",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

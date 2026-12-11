@@ -7,6 +7,7 @@ pub(crate) const APP_ID: &str = "com.s1dashu.quietmd";
 
 mod app;
 mod agent_connect;
+mod agent_panel;
 #[cfg(unix)]
 mod big_alloc;
 mod board;
@@ -29,6 +30,7 @@ mod devtools;
 mod devtools {
     pub static RENDER_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     pub fn scripted() -> bool { crate::selftest::active() }
+    pub fn mark(_: &str) {}
     pub fn start(_: &mut gpui::Window, _: &mut gpui::App) {}
     pub fn opened(_: &mut gpui::Window, _: &mut gpui::App) {}
     pub fn parked(options: gpui::WindowOptions, _: &gpui::App) -> gpui::WindowOptions { options }
@@ -85,6 +87,7 @@ mod page_keys;
 mod printing;
 mod search;
 mod comments_page;
+mod assets_page;
 mod phone;
 mod phone_nav;
 mod siyuan;
@@ -99,9 +102,11 @@ mod sidebar;
 mod local_files;
 mod loading;
 mod local_folders;
+mod external_link;
 #[cfg(any(windows, target_os = "linux", test))]
 mod single_instance;
 mod tray;
+mod autostart;
 mod sidebar_drag;
 mod sidebar_drop;
 mod folder_card;
@@ -113,6 +118,7 @@ mod profile_ui;
 mod settings;
 mod table;
 mod tabs;
+mod templates;
 mod l10n;
 mod themes;
 mod fonts;
@@ -149,7 +155,11 @@ mod usage;
 #[cfg(target_family = "wasm")]
 mod web;
 #[cfg(target_family = "wasm")]
+mod web_parts;
+#[cfg(target_family = "wasm")]
 mod web_state;
+#[cfg(target_family = "wasm")]
+mod web_panel;
 
 use fdl_core::{docxml, lang, markdown, model, palette, paste, store, time, whiteboard};
 
@@ -210,6 +220,10 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
         // AppKit does not drag from the transparent title bar: the app marks its
         // own drag areas (ui::TitleBarExt) and moves the window itself.
         app_owns_titlebar_drag: true,
+        // GPUI caps a window at 30 frames a second in Low Power Mode by default, and scrolling
+        // stutters (#655). Frames are drawn only when something changes, so this costs nothing
+        // while idle; the cap for inactive windows and the one under thermal pressure stay.
+        low_power_frame_interval: None,
         focus: !scripted,
         ..Default::default()
     }
@@ -228,11 +242,11 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
 
 /// Everything that needs the library, then the main window.
 /// `opening` hands over the top-level folders: the desktop's waits for its thread.
-fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_folders::TopFolders, incoming: local_files::Incoming, cx: &mut App) {
+fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce() -> (fdl_core::top_folders::TopFolders, Option<(std::path::PathBuf, anyhow::Error)>), incoming: local_files::Incoming, cx: &mut App) {
     changelog::startup(existed);
     shortcuts::init(cx);
     // No top-level folder is fatal: one that can't be opened shows as such in the sidebar.
-    let tops = opening();
+    let (tops, failed) = opening();
     cx.set_global(shared_store::SharedStore::with_top_folders(tops));
     let mut moved = vec![];
     cx.global::<shared_store::SharedStore>().each(|s| moved.extend(s.migrated.take()));
@@ -245,16 +259,28 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     update::init(cx);
     cloud::init(cx);
     usage::init(cx);
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    if !scripted { agent_connect::prefetch_panel_web(); }
     devtools::before_windows();
+    // Started at login (autostart, #486): no window, only the tray icon or the Dock, unless something
+    // needs saying (the library couldn't be made) or there is nowhere else to find it (no tray).
+    let quiet = background && failed.is_none() && (cfg!(target_os = "macos") || tray::keeps_running());
+    if quiet { logging::write("started at login: no window") }
     // Started to open files too: they come in its tabs once it has listed its folders (`Incoming::deliver`).
-    open_main_window(scripted, None, cx);
+    else { open_main_window(scripted, None, cx) }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && settings::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
         let _ = ws.update(cx, |w, _, cx| { w.confirm = Some(app::Confirm::Migrate(r)); cx.notify(); });
     }
+    if let Some((at, err)) = failed && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
+        let _ = ws.update(cx, |w, _, cx| { w.confirm = Some(local_folders::library_failed(at, &err)); cx.notify(); });
+    }
     incoming.deliver(cx);
     local_folders::follow_folder_list(cx);
+    // In an agent's panel: what the page asks for and what the host is told (agent_panel.rs).
+    #[cfg(target_family = "wasm")]
+    if agent_panel::embedded() { agent_panel::start(cx); }
 }
 
 /// Fonts, keys, preferences and theme: the same for the desktop and the web build.
@@ -273,6 +299,7 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::image::bind_keys(cx);
     board::bind_keys(cx);
     app::bind_keys(cx);
+    board::bind_late_keys(cx);
     regions::bind_keys(cx);
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);
@@ -286,8 +313,22 @@ pub(crate) fn init_app(cx: &mut App) {
 #[cfg(target_family = "wasm")]
 fn main() { web::main() }
 
+/// The `quiet` command line when this binary runs as it: the app ships one binary, not two
+/// (docs/performance/size-2026-12-10.md). macOS: `Contents/MacOS/quiet` is a link to this one,
+/// so the name it was started by says so. Windows: quiet.exe (crates/cli-shim), a console
+/// program, starts this one with `--cli` first and hands it its console.
+#[cfg(any(target_os = "macos", windows))]
+fn cli_args() -> Option<Vec<String>> {
+    let mut args = std::env::args_os();
+    let named = args.next().and_then(|a| std::path::Path::new(&a).file_stem().map(|s| s.eq_ignore_ascii_case("quiet"))).unwrap_or(false);
+    let rest: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    (named || rest.first().is_some_and(|a| a == "--cli")).then_some(rest)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(args) = cli_args() { quiet_cli::main(args) }
     // `--self-test`: runs the built-in release checks in launches of its own.
     if let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();
@@ -302,7 +343,9 @@ fn main() {
         // Started with nothing (the Start menu, a second launch), it brings the running copy's window forward,
         // which may be only an icon in the tray.
         let handoff = incoming.handoff();
-        if single_instance::hand_over(&if handoff.is_empty() { vec![single_instance::SHOW.into()] } else { handoff }) { return }
+        // Started at login while one runs (it was started by hand first): nothing to show.
+        let nothing = if autostart::at_login() { single_instance::HERE } else { single_instance::SHOW };
+        if single_instance::hand_over(&if handoff.is_empty() { vec![nothing.into()] } else { handoff }) { return }
         single_instance::listen();
     }
     // No single-instance guard: copies may share a library (builds tested
@@ -334,13 +377,18 @@ fn main() {
     let first = local && !existed && !scripted && !fixed;
     let chinese = seed && settings::prefs().lang() == settings::Lang::Zh;
     let opening = std::thread::spawn(move || {
+        let mut failed = None;
         if seed && let Err(err) = guides::initialize(&root, chinese) {
-            logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", root.display()), &err);
+            // First launch refused in Documents (#660: Windows' 受控文件夹访问, an antivirus) opens anyway and
+            // asks where else (`Confirm::LibraryFailed`); nothing is written down, so the next launch tries again.
+            if !first { logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", root.display()), &err) }
+            logging::write(&format!("ERROR could not set up the library at {}: {err:#}", root.display()));
+            failed = Some((root.clone(), err));
         }
         let mut tops = fdl_core::top_folders::TopFolders::load();
         // First launch's library is a top-level folder even beside a list older builds left.
-        if first { let _ = tops.add(&root); }
-        tops
+        if first && failed.is_none() { let _ = tops.add(&root); }
+        (tops, failed)
     });
     // Whether closing the last window quits is decided below (on_window_closed: macOS and the tray keep running).
     let app = platform_application().with_assets(assets::Assets).with_quit_mode(gpui::QuitMode::Explicit);
@@ -364,15 +412,18 @@ fn main() {
         #[cfg(target_os = "android")]
         android::install_back();
         let quick_enabled = !scripted;
-        start(existed, scripted, move || opening.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), incoming, cx);
+        // macOS says so in the launch event, read now while the app finishes launching.
+        let background = !scripted && autostart::at_login();
+        // Before `start`: whether there is a tray decides whether a login start opens a window.
         tray::init(cx);
+        start(existed, scripted, background, move || opening.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), incoming, cx);
         cx.on_window_closed(move |cx, _| {
             if !cx.windows().is_empty() || quick_enabled && cfg!(target_os = "macos") { return }
             // Windows and Linux: on in the tray, unless switched off or there is no tray (tray.rs).
             if quick_enabled && tray::keeps_running() { tray::left_running(cx) } else { cx.quit() }
         })
         .detach();
-        if !scripted {
+        if !scripted && !background {
             cx.activate(true);
         }
     };

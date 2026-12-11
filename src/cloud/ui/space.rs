@@ -36,8 +36,8 @@ pub enum Ask {
     NewRecovery,
     /// 恢复密码 off: asked first.
     PasswordOff,
-    /// 导出恢复码: the words shown, 拷贝 puts them on the clipboard (and the reminder goes).
-    Recovery { words: String },
+    /// 导出恢复码: the code shown, 复制 puts it on the clipboard (and the reminder goes).
+    Recovery { code: String },
 }
 
 impl Ask {
@@ -57,10 +57,10 @@ impl Ask {
                 tr("关闭恢复密码？", "Turn off the recovery password?").to_string(),
                 tr("关闭后，这个密码就不能再用来找回文件了。恢复码和你的设备不受影响。", "Once it’s off, the password can no longer get your files back. Your recovery code and devices aren’t affected.").to_string(),
                 tr("关闭密码", "Turn Off"), false),
-            Ask::Recovery { words } => (
+            Ask::Recovery { code } => (
                 tr("恢复码", "Recovery code").to_string(),
-                format!("{words}\n\n{}", tr("所有设备都丢了时，在新设备上用它找回云端的文件。抄下来放在安全的地方，不要给别人看。", "If you ever lose every device, use it on a new one to get your files back from the cloud. Write it down, keep it somewhere safe, and don’t show it to anyone.")),
-                tr("拷贝", "Copy"), false),
+                format!("{code}\n\n{}", tr("所有设备都丢了时，在新设备上用它找回云端的文件。抄下来放在安全的地方，不要给别人看。", "If you ever lose every device, use it on a new one to get your files back from the cloud. Write it down, keep it somewhere safe, and don’t show it to anyone.")),
+                tr("复制", "Copy"), false),
             Ask::Clear { name, what, bytes, .. } if what.all() => (
                 crate::localized_format!("清除「{}」的历史版本？", "Clear the version history of “{}”?", name),
                 crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", size_exact(*bytes)),
@@ -123,7 +123,7 @@ impl Ask {
                 let t = Cloud::set_recovery_password(None, cx);
                 cx.spawn(async move |cx| if let Err(e) = t.await { cx.update(|cx| crate::cloud::failed(crate::localized_format!("没能关闭恢复密码：{}", "Couldn’t turn off the recovery password: {}", e), cx)); }).detach();
             }
-            Ask::Recovery { words } => { cx.write_to_clipboard(ClipboardItem::new_string(words)); Cloud::e2ee(crate::cloud::E2eeAct::Dismiss, cx) }
+            Ask::Recovery { code } => { cx.write_to_clipboard(ClipboardItem::new_string(code)); Cloud::e2ee(crate::cloud::E2eeAct::Dismiss, cx) }
         }
     }
 }
@@ -242,7 +242,7 @@ fn help(quota: u64) -> AnyElement {
     if !open && !cfg!(mobile) && !crate::cloud::sync_first() { b = b.tip(&lines.join("\n"), None) }
     let pop = open.then(|| {
         let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);
-        gpui::deferred(gpui::anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE))
+        gpui::deferred(gpui::anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin())
             .child(crate::design::Popover::new("sync-space-help-pop").padded().w(px(300.)).gap(px(6.))
                 .on_mouse_down_out(|_, window, _| { HELP.set((false, HELP.get().1)); window.refresh() })
                 .children(lines.into_iter().map(|l| div().w_full().min_w_0().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(l)))))
@@ -282,7 +282,11 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
         }
         None => parts.push((color::primary(), tr("当前文件", "Current files").into(), u.current)),
     }
-    parts.push((alpha(color::warning(), 0.7), tr("历史版本", "Version history").into(), u.history));
+    // What no version holds yet (an encryption's copy on its way up, an upload cut short) apart from older versions:
+    // counted with them, it read as history far past what the folders' rows show (a 1 GB folder being encrypted).
+    let pending = u.pending.min(u.history);
+    parts.push((alpha(color::warning(), 0.7), tr("历史版本", "Version history").into(), u.history - pending));
+    if pending > 0 { parts.push((alpha(color::warning(), 0.35), tr("未完成的上传", "Unfinished uploads").into(), pending)) }
     // What is free: the bar's track and its legend dot, a grey that stands out on the card (light and dark; the dot 3:1 or more).
     let (track, free) = (color::ring(), color::muted_foreground());
     let bar = div().w_full().h(px(8.)).rounded_full().bg(track).overflow_hidden().flex()
@@ -311,6 +315,8 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
         .child(div().flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground())
             .children(parts.iter().filter(|p| p.2 > 0 || sp.is_none()).map(|(c, name, b)| legend(*c, format!("{name} {}", size_exact(*b)))))
             .child(legend(free, crate::localized_format!("可用 {}", "Free {}", size_exact(left)))))
+        .when(pending > 0, |d| d.child(div().text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground())
+            .child(crate::ui::ui_para(SharedString::from(tr("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Unfinished uploads are in the cloud but not in any version yet, such as the encrypted copy of a folder being encrypted: once that finishes it counts as current files and the unencrypted copy is deleted. Anything not used within a week is cleared automatically."))))))
         .children(warn.map(|w| Notice::new(w.to_string())))
 }
 

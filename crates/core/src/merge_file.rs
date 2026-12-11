@@ -17,7 +17,8 @@ pub enum Kind { Xml, Markdown, Other }
 impl Kind {
     /// By extension, the way the library tells its documents apart.
     pub fn of_name(name: &str) -> Kind {
-        match DocKind::of_name(name) { Some((DocKind::Doc, false)) => Kind::Xml, Some((DocKind::Doc, true)) => Kind::Markdown, _ => Kind::Other }
+        // (an HTML page, an Obsidian Base are no DocxXML: merged as text, as any other file)
+        match DocKind::of_name(name) { _ if crate::store::read_only_name(name) => Kind::Other, Some((DocKind::Doc, false)) => Kind::Xml, Some((DocKind::Doc, true)) => Kind::Markdown, _ => Kind::Other }
     }
 }
 

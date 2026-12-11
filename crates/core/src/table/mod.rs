@@ -9,17 +9,24 @@ pub mod actions;
 pub mod calc;
 pub mod csv;
 pub mod field;
+pub mod fill;
 pub mod folder;
 pub mod formula;
 #[cfg(test)]
 mod fuzz_tests;
 pub mod model;
+pub mod obsidian_base;
 pub mod ops;
 pub mod order;
 pub mod query;
 pub mod sample;
 #[cfg(not(target_family = "wasm"))]
 pub mod sqlite;
+/// The web build's: the agent panel's server does the SQLite work (`sqlite_remote.rs`).
+#[cfg(target_family = "wasm")]
+#[path = "sqlite_remote.rs"]
+pub mod sqlite;
+pub mod wire;
 
 pub use model::*;
 pub use ops::{BaseOp, Dirty, Doc, Op};
@@ -68,47 +75,63 @@ pub fn shown<'a>(base: &'a Base, r: &TableRef) -> Option<(&'a Table, &'a View)> 
 }
 
 /// A 数据表 block as a Markdown table (导出): the view it shows, as it is filtered and sorted.
-#[cfg(not(target_family = "wasm"))]
 pub fn block_markdown(root: &std::path::Path, r: &TableRef) -> String {
+    if !sqlite::available() { return String::new() }
     let Ok(base) = sqlite::load(&root.join(&r.src)) else { return String::new() };
     let base = Doc::new(base).base;
     let Some((t, v)) = shown(&base, r) else { return String::new() };
     csv::to_markdown(&base, t, v, &query::run(&base, t, v).records)
 }
-#[cfg(target_family = "wasm")]
-pub fn block_markdown(_root: &std::path::Path, _r: &TableRef) -> String { String::new() }
 
 /// A 数据表 block's words (搜索): every cell of the file.
-#[cfg(not(target_family = "wasm"))]
 pub fn block_text(root: &std::path::Path, r: &TableRef) -> String {
+    if !sqlite::available() { return String::new() }
     let Ok(base) = sqlite::load(&root.join(&r.src)) else { return String::new() };
     let base = Doc::new(base).base;
     base.tables.iter().map(|t| csv::plain_text(&base, t)).collect::<Vec<_>>().join("\n")
 }
+
+/// What a 数据表 file's 笔记 cells point at, for the notes' 反向引用: per cell, the note's path from
+/// the library's top, its record's place in its table and that record's title (its first field).
+/// `rel` is the file's own path from there.
+#[cfg(not(target_family = "wasm"))]
+pub fn note_links(root: &std::path::Path, rel: &str) -> Vec<(String, usize, String)> {
+    let Ok(base) = sqlite::load(&root.join(rel)) else { return vec![] };
+    let mut out = vec![];
+    for t in &base.tables {
+        let notes: Vec<&Field> = t.fields.iter().filter(|f| f.ty == FieldType::Note).collect();
+        if notes.is_empty() { continue }
+        for (i, r) in t.records.iter().enumerate() {
+            for f in &notes {
+                let Value::Text(href) = r.get(f.id) else { continue };
+                let Some(note) = field::note_rel(rel, href) else { continue };
+                let title = t.primary().filter(|p| p.ty != FieldType::Note).map(|p| field::display_in(&base, p, r.get(p.id))).unwrap_or_default();
+                out.push((note, i, if title.trim().is_empty() { format!("#{}", i + 1) } else { title.replace(['\n', '\r'], " ") }));
+            }
+        }
+    }
+    out
+}
 #[cfg(target_family = "wasm")]
-pub fn block_text(_root: &std::path::Path, _r: &TableRef) -> String { String::new() }
+pub fn note_links(_root: &std::path::Path, _rel: &str) -> Vec<(String, usize, String)> { vec![] }
 
 /// A 数据表 file as lines of text, a line per row (版本历史 counts changes on these).
-#[cfg(not(target_family = "wasm"))]
 pub fn diff_text(path: &std::path::Path) -> String {
+    if !sqlite::available() { return String::new() }
     let Ok(base) = sqlite::load(path) else { return String::new() };
     let base = Doc::new(base).base;
     let Some((t, v)) = base.tables.first().and_then(|t| Some((t, t.views.first()?))) else { return String::new() };
     csv::export(&base, t, v, &query::run(&base, t, v).records).iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n")
 }
-#[cfg(target_family = "wasm")]
-pub fn diff_text(_path: &std::path::Path) -> String { String::new() }
 
 /// A 数据表 block as a grid of text, header first (HTML 导出, printing).
-#[cfg(not(target_family = "wasm"))]
 pub fn block_grid(root: &std::path::Path, r: &TableRef) -> Vec<Vec<String>> {
+    if !sqlite::available() { return vec![] }
     let Ok(base) = sqlite::load(&root.join(&r.src)) else { return vec![] };
     let base = Doc::new(base).base;
     let Some((t, v)) = shown(&base, r) else { return vec![] };
     csv::export(&base, t, v, &query::run(&base, t, v).records)
 }
-#[cfg(target_family = "wasm")]
-pub fn block_grid(_root: &std::path::Path, _r: &TableRef) -> Vec<Vec<String>> { vec![] }
 
 /// The top-left of a 数据库 block's grid as it shows (a folder page's card, a page's thumbnail):
 /// the base cut down to what is drawn, so a card holds a few dozen cells, not the file.
@@ -179,14 +202,13 @@ impl Still {
     pub fn table(&self) -> Option<&Table> { self.base.table(self.table) }
 }
 
-/// A 数据库 block's `Still` (`rows`, `width` as there), read from its file.
-#[cfg(not(target_family = "wasm"))]
+/// A 数据库 block's `Still` (`rows`, `width` as there), read from its file (the web build with no
+/// way to it: the sample's).
 pub fn block_still(root: &std::path::Path, r: &TableRef, rows: usize, width: f32) -> Option<Still> {
+    if !sqlite::available() { return Still::of(&sample::demo(field::now()), r, rows, width) }
     let base = Doc::new(sqlite::load(&root.join(&r.src)).ok()?).base;
     Still::of(&base, r, rows, width)
 }
-#[cfg(target_family = "wasm")]
-pub fn block_still(_root: &std::path::Path, r: &TableRef, rows: usize, width: f32) -> Option<Still> { Still::of(&sample::demo(field::now()), r, rows, width) }
 
 #[cfg(test)]
 mod tests {

@@ -110,6 +110,22 @@ pub enum Unlock {
 
 fn other(e: impl std::fmt::Display) -> Error { Error::Local(e.to_string()) }
 
+/// The service this browser syncs with (`data`: the worker's app data, kept in OPFS): a server of
+/// the person's own when one is connected (`local::select`), else Quiet's, reached through the page's
+/// own origin (`origin`) with its cookie.
+pub fn server_base(data: &Path, origin: &str) -> String { local::selected(data).unwrap_or_else(|| origin.to_string()) }
+
+/// Connects this browser to a server of the person's own (cloud-self-host.md §1.3) with a connection
+/// link (`https://<server>/pair#<key or code>`): pairs, keeps the session token beside the copies
+/// (`<data>/cloud/<host>/session`, in OPFS) and syncs with it from now on. The worker starts over
+/// on it. `http` reaches the server across origins; nothing goes through quiet.md.
+pub fn connect(data: &Path, http: Arc<dyn Http + Send + Sync>, link: &str) -> Result<String> {
+    let c = local::Connection::parse(link).ok_or_else(|| Error::Other("not a connection link".into()))?;
+    local::connect_in(&Home::at(data, &c.base), http, &c, "web")?;
+    local::select(data, Some(&c.base))?;
+    Ok(c.base)
+}
+
 impl Worker {
     /// The worker for the service at `base` (the page's own origin), its state in `data`
     /// (the app data folder in memory, `fdl_core::store::local_data_dir()`), folders in `root`.
@@ -122,12 +138,13 @@ impl Worker {
             states: HashMap::new(), failures: HashMap::new(), from_page: HashSet::new(), resend: HashSet::new(), done: HashSet::new(), moves: vec![], naming: HashMap::new(), asking: None, names: RefCell::new(HashMap::new()) })
     }
 
-    /// The account's calls with the browser's session (a cookie, no token here).
-    pub fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: None, app: local::app_header("web") } }
+    /// The account's calls with the browser's session: a cookie for Quiet's service (app.quiet.md's
+    /// own `/v1`), the token kept here for a server of the person's own (cloud-self-host.md §1.3).
+    pub fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: self.home.token(), app: local::app_header("web") } }
 
     fn run(&self) -> Result<Run<'_>> {
         let user = self.user.as_ref().ok_or_else(|| Error::Auth("sign in".into()))?.id.clone();
-        Ok(Run { home: &self.home, http: self.http.clone(), token: String::new(), user, device: self.device.clone(), stop: None, app: local::app_header("web") })
+        Ok(Run { home: &self.home, http: self.http.clone(), token: self.home.token().unwrap_or_default(), user, device: self.device.clone(), stop: None, app: local::app_header("web") })
     }
 
     /// Who is signed in and the account's libraries; Auth when the session ran out.
@@ -215,6 +232,21 @@ impl Worker {
         }
     }
 
+    /// 用恢复码找回 (cloud-e2ee.md §9.3, the fallback): the recovery code (or an older one's 24 words), or the recovery password
+    /// (`password`), let this browser in without another device; the request it had open goes.
+    /// The errors start `recovery: ` / `password: `, as the apps' do (what the page says of them).
+    pub fn recover(&mut self, text: &str, password: bool) -> Result<Unlock> {
+        let api = self.api();
+        let r = if password { self.home.recover_with_password(&api, &self.device, text).map_err(|e| Error::Locked(format!("password: {}", e)))
+        } else {
+            let rk = fdl_core::remote::cloud::e2ee::recovery::RecoveryKey::parse(text).map_err(|e| Error::Locked(format!("recovery: {}", e.0)))?;
+            fdl_core::remote::cloud::e2ee::account::recover(&api, &rk, DeviceKeys::generate(&self.device.id), &self.device.name).map(|u| { self.home.keep_unlocked(u); }).map_err(|e| Error::Locked(format!("recovery: {}", e.0)))
+        };
+        r?;
+        self.stop_asking();
+        Ok(Unlock::Ready)
+    }
+
     /// The page left (signing out) or gave up: the request goes.
     pub fn stop_asking(&mut self) { if let Some((mut a, _)) = self.asking.take() { a.refuse(&self.api()) } }
 
@@ -260,7 +292,7 @@ impl Worker {
         let path = (1..).map(|n| self.root.join(if n == 1 { base.clone() } else { format!("{base} ({n})") }))
             .find(|p| !p.fs_exists() && !self.opened.iter().any(|o| &o.path == p)).expect("a free name");
         vfs::create_dir_all(&path).map_err(other)?;
-        let link = Link { key: lib.id.clone(), path: path.clone(), library: lib.id.clone(), merge: true, paused: false };
+        let link = Link { key: lib.id.clone(), path: path.clone(), library: lib.id.clone(), merge: true, paused: false, apart: false };
         self.home.update(|c| { c.folders.retain(|l| l.key != lib.id); c.folders.push(link) })?;
         let o = Opened { id: lib.id.clone(), name, path };
         self.opened.push(o.clone());

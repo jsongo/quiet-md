@@ -12,7 +12,11 @@
 //!   comes back with its generation and is put in unnoted; the app's own look
 //!   every two seconds takes it in as it takes in any outside change.
 //!
-//! Signing in is app.quiet.md's (its cookie goes with the worker's requests).
+//! Signing in is app.quiet.md's (its cookie goes with the worker's requests). A server of the
+//! person's own (docs/design/cloud-self-host.md §1.3) is connected with its link on Settings › Sync
+//! instead: the worker pairs with it, keeps the session token in OPFS beside the copies, and syncs
+//! with it across origins; the page's own calls go there with the token too. Nothing goes through
+//! quiet.md, and signing out (断开连接) clears the token with the copies.
 //! Signed out, the app opens all the same, on the folders only in this browser
 //! (`/Local`, kept in OPFS by the worker too; the guides on a first visit), and
 //! the sidebar's footer offers to sign in (src/sidebar.rs).
@@ -65,6 +69,9 @@ struct Page {
     waiting_fetch: bool,
     /// This browser and the account's encrypted folders (the worker's `Unlock`; None: not known yet).
     unlock: Option<Unlock>,
+    /// 用恢复码找回 sent to the worker and not answered yet; what the last one said, if it failed.
+    recovering: bool,
+    recover_error: Option<String>,
     /// The session ended with files here that hadn't reached the cloud: the page asks what to do with them.
     stale: Option<Vec<String>>,
     /// Settings › Sync's account pieces, asked of the service by the page itself (`refresh_account`):
@@ -78,6 +85,12 @@ struct Page {
     account_at: f64,
     /// Libraries whose nameless devices have been looked for this visit (`tidy_devices`).
     tidied: HashSet<String>,
+    /// A server of the person's own, as the worker said (its address; `info` from its `/v1/status`),
+    /// and the session's token there, which the page's own calls carry. None: Quiet's service.
+    server: Option<OwnServer>,
+    token: Option<String>,
+    /// Connecting to one, a link to add a device with, or why that didn't work (Settings › Sync).
+    setup: Option<Setup>,
     /// Library folders renamed this visit (from, to): what the journal still names at the old
     /// place (written just before) goes to the worker at the new one (`send_edits`).
     moves: Vec<(PathBuf, PathBuf)>,
@@ -133,6 +146,8 @@ pub(crate) async fn read_kept(url: &str) -> Result<Vec<u8>, String> { opfs_read(
 /// moved before it was shown): asked again a few times before it counts as missing. One the
 /// worker has sent meanwhile stays as sent.
 fn fetch_lazy(path: PathBuf, url: String) {
+    // a guide's picture: put in when assets-late.bin comes (`guide_pictures`)
+    if url.starts_with(LATE) { return }
     wasm_bindgen_futures::spawn_local(async move {
         let mut r = opfs_read(&url).await;
         for wait in [150, 400, 1000, 2500] {
@@ -299,6 +314,11 @@ fn handle(msg: &JsValue) {
             if let Some(d) = json::<serde_json::Value>(&get(msg, "device")) { use_device(&d) }
             PAGE.with(|p| {
                 let mut p = p.borrow_mut();
+                // Said once, at start (connecting starts the page over).
+                if t == "ready" && let Some(v) = json::<serde_json::Value>(&get(msg, "server")) && let Some(base) = v.get("base").and_then(|b| b.as_str()) {
+                    p.server = Some(OwnServer { base: base.into(), info: None });
+                    p.token = v.get("token").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(String::from);
+                }
                 if let Some(u) = json(&get(msg, "user")) { p.user = Some(u) }
                 // Opened before asking who is signed in: who was, last time, until the answer.
                 else if get(msg, "early").is_truthy() && p.user.is_none() { p.user = cached_user() }
@@ -329,6 +349,7 @@ fn handle(msg: &JsValue) {
         }),
         // Let in to the account's encrypted folders, or waiting for 允许 (off, or not known: None).
         "e2ee" => PAGE.with(|p| { let mut p = p.borrow_mut(); let u = json::<Unlock>(&get(msg, "unlock")); if p.unlock != u { p.unlock = u; p.status_changed = true; } }),
+        "recovered" => PAGE.with(|p| { let mut p = p.borrow_mut(); p.recovering = false; p.recover_error = get(msg, "error").as_string().map(|e| super::ui::e2ee::stopped_text(&e)); p.status_changed = true; }),
         "fetched" => PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(id) = get(msg, "id").as_string() { p.fetching.remove(&id); } p.status_changed = true; }),
         "res" => {
             let id = get(msg, "id").as_f64().unwrap_or(-1.0) as u64;
@@ -364,13 +385,37 @@ pub fn seed_guides(chinese: bool) -> anyhow::Result<()> {
     for n in [false, true].map(fdl_core::guides::folder_name) { let r = Path::new(LOCAL_ROOT).join(n); if r.fs_exists() && !guides_mark(n).fs_exists() { let _ = vfs::remove_dir_all(&r); } }
     if guides_mark(name).fs_exists() { return Ok(()) }
     crate::guides::initialize(&root, chinese)?;
+    // Their pictures come after the first frame (assets-late.bin): meanwhile each is a lazy file of
+    // the size it will have, so a guide lays out as it will be and shows them loading.
+    let mut waiting = false;
+    for (rel, size) in crate::assets::guide_pictures() {
+        let p = root.join(rel);
+        if !p.fs_exists() { if let Some(d) = p.parent() { let _ = vfs::create_dir_all(d); } vfs::add_lazy_sized(&p, format!("{LATE}{rel}"), *size); waiting = true }
+    }
     // The worker keeps them in order: the mark, after every file, says the copy is whole.
     send_edits();
-    vfs::write(guides_mark(name), b"")?;
-    send_edits();
+    if waiting { wasm_bindgen_futures::spawn_local(guide_pictures(root, name)) } else { vfs::write(guides_mark(name), b"")?; send_edits(); }
     let opened = PAGE.with(|p| p.borrow().shown_opened());
     list_folders(&opened);
     Ok(())
+}
+
+/// The url of a guide's picture not here yet: it comes in assets-late.bin (`guide_pictures`), not
+/// from the worker, which is sent it once it is here.
+const LATE: &str = "late:";
+
+/// The guides' pictures, put in as they come in assets-late.bin, then the mark that says the copy is
+/// whole. Gone meanwhile (signed in): nothing.
+async fn guide_pictures(root: PathBuf, name: &'static str) {
+    if !crate::web::late_ready().await { return }
+    if !root.fs_exists() { return }
+    for p in vfs::lazy_under(&root) {
+        let Some(rel) = vfs::lazy_url(&p).and_then(|u| u.strip_prefix(LATE).map(str::to_string)) else { continue };
+        if let Some(b) = fdl_core::guides::picture(&rel) { let _ = vfs::write(&p, b); }
+    }
+    PAGE.with(|p| p.borrow_mut().arrived = true);
+    send_edits();
+    if root.fs_exists() && vfs::write(guides_mark(name), b"").is_ok() { send_edits() }
 }
 
 thread_local! { static EDITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -563,6 +608,8 @@ fn send_edits() {
             // A picture copied or moved before it was shown: the worker takes it from where it
             // has it, and from then on it is read from here. Already here: nothing to send.
             else if let Some(url) = vfs::lazy_url(&path) {
+                // a guide's picture still to come: sent once it is here
+                if url.starts_with(LATE) { continue }
                 let here = path.to_string_lossy().into_owned();
                 if url == here { continue }
                 set(&o, "from", &url.as_str().into());
@@ -597,7 +644,12 @@ fn rebuild(cx: &mut App) {
     let mut pending = std::collections::BTreeMap::new();
     let status = PAGE.with(|p| {
         let p = p.borrow();
-        let account = match &p.user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() }, None => AccountState::SignedOut };
+        // A server of one's own has no account to show (its one user is `Quiet`): the server, by its address.
+        let user = p.user.as_ref().map(|u| match &p.server {
+            Some(srv) => User { name: crate::settings::tr("自己的服务器", "Your own server").into(), email: super::ui::own::host(&srv.base), picture: None, ..u.clone() },
+            None => u.clone(),
+        });
+        let account = match &user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() }, None => AccountState::SignedOut };
         let folders = tops.iter().map(|(key, name, root, _)| {
             let open = p.opened.iter().any(|o| &o.id == key);
             let list = if open { conflict::pending(&data, key, root) } else { vec![] };
@@ -608,10 +660,10 @@ fn rebuild(cx: &mut App) {
         }).collect();
         // An encrypted folder this browser can't open yet has no name to show: the unlock card says why.
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id) && !(l.encrypted() && l.name.is_empty())).cloned().collect();
-        save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
+        save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), user.as_ref());
         let signed_in = p.user.is_some();
-        CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in { p.sign_ins.clone() } else { vec![] },
-            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { e2ee_status(p.unlock.as_ref(), &p.libraries) } else { E2ee::default() }, ..Default::default() }
+        CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in && p.server.is_none() { p.sign_ins.clone() } else { vec![] },
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { E2ee { recovering: p.recovering, recover_error: p.recover_error.clone(), ..e2ee_status(p.unlock.as_ref(), &p.libraries) } } else { E2ee::default() }, server: p.server.clone(), setup: p.setup.clone(), ..Default::default() }
     });
     let files = status.pending.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
     cx.update_global::<Cloud, _>(|c, _| c.conflicted = files);
@@ -641,7 +693,12 @@ pub fn cancel_sign_in(_: &mut App) {}
 /// The copies in this browser go first (a shared computer), then the session; `everywhere`: every
 /// other device's session ends before.
 pub fn sign_out(everywhere: bool, _: &mut App) {
-    wasm_bindgen_futures::spawn_local(async move { if everywhere { let _ = call("DELETE", "/v1/sessions", None).await; } forget_here().await });
+    wasm_bindgen_futures::spawn_local(async move {
+        if everywhere { let _ = call("DELETE", "/v1/sessions", None).await; }
+        // A server of one's own (断开连接): its session ends there too; the cookie's ends with `end_session`.
+        else if own() { let _ = call("POST", "/v1/auth/logout", None).await; }
+        forget_here().await
+    });
 }
 /// Signing out, from the page: the worker stops where it is (it may be in the middle of a sync,
 /// whose requests are synchronous: a message would wait for the whole pass, and the click seemed to
@@ -757,8 +814,11 @@ pub fn revoke_session(id: &str, _: &mut App) {
     });
 }
 
+/// A server of the person's own is what this browser syncs with.
+fn own() -> bool { PAGE.with(|p| p.borrow().server.is_some()) }
+
 /// The service's `/v1` from the page (the worker's engine has its own, synchronous): the session
-/// cookie goes along. The body of a 2xx, or why not.
+/// cookie goes along; to a server of one's own, across origins with the token. The body of a 2xx, or why not.
 async fn call(method: &str, path: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     use wasm_bindgen_futures::JsFuture;
     let w = web_sys::window().ok_or("no window")?;
@@ -767,6 +827,9 @@ async fn call(method: &str, path: &str, body: Option<serde_json::Value>) -> Resu
     let h = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
     let _ = h.set(api::H_PROTOCOL, &api::PROTOCOL.to_string());
     let _ = h.set(api::H_APP, &fdl_core::remote::cloud::local::app_header("web"));
+    let (base, token) = PAGE.with(|p| { let p = p.borrow(); (p.server.as_ref().map(|s| s.base.clone()).unwrap_or_default(), p.token.clone()) });
+    if let Some(t) = &token { let _ = h.set("Authorization", &format!("Bearer {t}")); }
+    let path = &format!("{base}{path}");
     if let Some(b) = &body { let _ = h.set("Content-Type", "application/json"); init.set_body(&b.to_string().into()); }
     init.set_headers(&h);
     let r: web_sys::Response = JsFuture::from(w.fetch_with_str_and_init(path, &init)).await.map_err(|e| format!("{e:?}"))?.unchecked_into();
@@ -781,10 +844,15 @@ pub fn refresh_account() {
     if PAGE.with(|p| { let mut p = p.borrow_mut(); if p.user.is_none() { return true } p.account_at = js_sys::Date::now(); false }) { return }
     post("account", |_| {});
     wasm_bindgen_futures::spawn_local(async {
-        let (s, d, x, me) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None), call("GET", "/v1/me", None));
+        // A server of one's own: what it runs (the server card) in place of the ways to sign in, which it has none of.
+        let about = if own() { "/v1/status" } else { "/v1/me" };
+        let (s, d, x, me) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None), call("GET", about, None));
         PAGE.with(|p| {
             let mut p = p.borrow_mut();
-            if let Some(me) = me.ok().and_then(|v| serde_json::from_value::<api::Me>(v).ok()) { p.sign_ins = me.sign_ins }
+            if let Some(srv) = p.server.as_mut() {
+                if let Some(st) = me.as_ref().ok().and_then(|v| serde_json::from_value::<api::Status>(v.clone()).ok()) { srv.info = st.server }
+            }
+            if p.server.is_none() && let Some(me) = me.ok().and_then(|v| serde_json::from_value::<api::Me>(v).ok()) { p.sign_ins = me.sign_ins }
             if let Some(s) = s.ok().and_then(|v| serde_json::from_value::<api::Sessions>(v).ok()) { p.devices = s.sessions }
             if let Some(d) = d.ok().and_then(|v| serde_json::from_value::<api::DeletedLibraries>(v).ok()) { p.deleted = d.libraries }
             if let Some(x) = x.ok().and_then(|v| serde_json::from_value::<api::Exports>(v).ok()) { p.export = x.exports.into_iter().next() }
@@ -970,7 +1038,7 @@ pub fn pause(_: &str, _: bool, _: &mut App) {}
 thread_local! {
     /// A folder just made here (`new_folder`), to open once the sidebar lists it; why making one failed.
     static WANT_OPEN: RefCell<Option<String>> = const { RefCell::new(None) };
-    static MAKE_FAILED: RefCell<Option<String>> = const { RefCell::new(None) };
+    static MAKE_FAILED: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
 /// 新建文件夹 (the web's 添加文件夹): signed in, a folder in the cloud, made through the service and
@@ -981,7 +1049,7 @@ pub fn new_folder(name: &str) {
     if PAGE.with(|p| p.borrow().user.is_none()) {
         let taken = |n: &str| Path::new(LOCAL_ROOT).join(n).fs_exists();
         let name = if taken(&name) { (2..).map(|i| format!("{name} {i}")).find(|n| !taken(n)).unwrap_or_default() } else { name };
-        if let Err(e) = vfs::create_dir_all(Path::new(LOCAL_ROOT).join(&name)) { MAKE_FAILED.with(|f| *f.borrow_mut() = Some(e.to_string())); return }
+        if let Err(e) = vfs::create_dir_all(Path::new(LOCAL_ROOT).join(&name)) { MAKE_FAILED.with(|f| *f.borrow_mut() = Some((made_failed(), e.to_string()))); return }
         send_edits();
         list_folders(&PAGE.with(|p| p.borrow().opened.clone()));
         WANT_OPEN.with(|w| *w.borrow_mut() = Some(format!("local-{name}")));
@@ -995,16 +1063,18 @@ pub fn new_folder(name: &str) {
                 WANT_OPEN.with(|w| *w.borrow_mut() = Some(lib.id.clone()));
                 post("open", |o| { set(o, "library", &lib.id.as_str().into()); set(o, "made", &serde_json::to_string(&lib).expect("encodes").into()); });
             }
-            Err(e) => MAKE_FAILED.with(|f| *f.borrow_mut() = Some(e)),
+            Err(e) => MAKE_FAILED.with(|f| *f.borrow_mut() = Some((made_failed(), e))),
         }
     });
 }
 
-/// The folder `new_folder` made opens once the sidebar has it; a failure is said.
+fn made_failed() -> String { crate::settings::tr("新建文件夹失败", "Couldn’t create the folder").to_string() }
+
+/// The folder `new_folder` made opens once the sidebar has it; a failure (of that, or of another action here) is said.
 fn open_made(cx: &mut App) {
     let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { return };
-    if let Some(e) = MAKE_FAILED.with(|f| f.borrow_mut().take()) {
-        let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Error, crate::settings::tr("新建文件夹失败", "Couldn’t create the folder")).description(e), cx));
+    if let Some((title, e)) = MAKE_FAILED.with(|f| f.borrow_mut().take()) {
+        let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Error, title).description(e), cx));
     }
     let Some(key) = WANT_OPEN.with(|w| w.borrow().clone()) else { return };
     if !cx.global::<crate::shared_store::SharedStore>().shown_tops().iter().any(|t| t.0 == key) { return }
@@ -1122,10 +1192,98 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
 }
 
 
+// ---- a server of one's own (docs/design/cloud-self-host.md §1.3): connected with its link on Settings ›
+// Sync (signed out of Quiet's service); the worker pairs, keeps the token in OPFS and the page starts
+// over on the server. One at a time, as on a computer: to go back, 断开连接 (the copies and the token
+// go) and sign in. No deploying from here (Cloudflare's API takes no calls from a web page).
+
+fn set_setup(s: Option<Setup>) { PAGE.with(|p| { let mut p = p.borrow_mut(); p.setup = s; p.status_changed = true; }) }
+
+fn own_failed(message: impl Into<String>) { set_setup(Some(Setup::Failed { message: message.into() })) }
+
+/// 自己的服务器 picked: its link is asked for.
+pub fn use_own(_cx: &mut App) { if !own() { set_setup(Some(Setup::Choose)) } }
+/// Quiet 账号 picked (only offered while none is connected): back to signing in.
+pub fn use_server(_base: Option<&str>, _cx: &mut App) { set_setup(None) }
+
+/// Connects to a server of the person's own with a connection link (or address and key), pasted: the
+/// worker pairs (across origins, nothing through quiet.md), then the page starts over on it, at
+/// Settings › Sync, where its folders come down.
+pub fn connect(text: &str, _cx: &mut App) {
+    use fdl_core::remote::cloud::local::Connection;
+    let Some(c) = Connection::parse(text) else {
+        return own_failed(crate::settings::tr("这不是连接链接。请粘贴完整的链接（https://…/pair#…），或者地址和密钥。", "That isn’t a connection link. Paste the whole link (https://…/pair#…), or the address and the key."));
+    };
+    if PAGE.with(|p| p.borrow().user.is_some()) {
+        return own_failed(crate::settings::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server."));
+    }
+    set_setup(Some(Setup::Connecting));
+    let host = super::ui::own::host(&c.base);
+    let rx = request("connect", &[&c.link()]);
+    wasm_bindgen_futures::spawn_local(async move {
+        match rx.await {
+            Ok(Ok(_)) => { send_edits(); go("/?settings=sync") }
+            Ok(Err(e)) => own_failed(connect_error(&e, &host)),
+            Err(_) => own_failed("the sync worker stopped"),
+        }
+    });
+}
+
+/// Why connecting didn't work, from the worker's `{kind, message}`.
+fn connect_error(e: &str, host: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(e).unwrap_or_default();
+    let message = v.get("message").and_then(|m| m.as_str()).unwrap_or(e).to_string();
+    match v.get("kind").and_then(|k| k.as_str()) {
+        Some("auth") => crate::settings::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),
+        // A network error, or the server's CORS not letting this page in (the browser says no more).
+        Some("offline") => crate::localized_format!("连不上 {}。检查地址是否正确；如果服务器设置了 ALLOWED_ORIGINS，要把 https://app.quiet.md 加进去。", "Can’t reach {}. Check the address; if the server sets ALLOWED_ORIGINS, it needs to include https://app.quiet.md.", host),
+        Some("signed_in") => crate::settings::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server.").into(),
+        _ => message,
+    }
+}
+
+/// A connection link from outside, asked about (`Setup::Offer`).
+pub fn offer(link: String, _cx: &mut App) { set_setup(Some(Setup::Offer { link })) }
+
+/// A one-time link (and its QR code) to add another device (添加设备), good for ten minutes.
+pub fn pair_device(_cx: &mut App) {
+    wasm_bindgen_futures::spawn_local(async {
+        match call("POST", "/v1/pair", None).await.and_then(|v| serde_json::from_value::<api::PairCode>(v).map_err(|e| e.to_string())) {
+            Ok(p) => set_setup(Some(Setup::Link { app_link: app_link(&p.link), link: p.link, expires: Some(p.expires), key: false })),
+            Err(e) => toast_failed(crate::settings::tr("没能生成配对链接", "Couldn’t make a link"), e),
+        }
+    });
+}
+
+/// A new server key (更换密钥): the old link stops working; devices already connected stay. Shown once.
+pub fn rotate_key(_cx: &mut App) {
+    wasm_bindgen_futures::spawn_local(async {
+        match call("POST", "/v1/selfhost/key", None).await.and_then(|v| serde_json::from_value::<api::NewKey>(v).map_err(|e| e.to_string())) {
+            Ok(k) => set_setup(Some(Setup::Link { app_link: app_link(&k.link), link: k.link, expires: None, key: true })),
+            Err(e) => toast_failed(crate::settings::tr("没能更换密钥", "Couldn’t change the key"), e),
+        }
+    });
+}
+
+/// The `quietmd://` link a phone's camera opens Quiet with.
+fn app_link(link: &str) -> String { fdl_core::remote::cloud::local::Connection::parse(link).map(|c| c.app_link()).unwrap_or_else(|| link.to_string()) }
+
+fn toast_failed(title: &str, e: String) { MAKE_FAILED.with(|f| *f.borrow_mut() = Some((title.to_string(), e))) }
+
+/// Closes what the Sync page shows of a setup (a link shown, a failure).
+pub fn dismiss_setup(_cx: &mut App) { set_setup(None) }
+
+/// Deploying is the app's (Cloudflare's API takes no calls from a web page).
+pub fn await_token(_cx: &mut App) {}
 /// What the worker says of this browser and the account's keys (`quiet_web_sync::core::Unlock`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum Unlock { Off, NeedsApp, Ready, Asking { pairing: String, digits: Option<String> } }
+enum Unlock {
+    Off, NeedsApp, Ready, Asking { pairing: String, digits: Option<String> },
+    /// The request stopped (the other device said no, it ran out, the service didn't answer): said
+    /// at once with 再试一次; the worker asks again by itself a little later.
+    Error { #[serde(default)] message: String },
+}
 
 /// 设置 › 同步's end-to-end encryption, from the worker's word (cloud-e2ee.md §9.3): let in, waiting for
 /// 允许 on a device with the keys (its request, for a phone to scan; the digits once it answered),
@@ -1139,14 +1297,24 @@ fn e2ee_status(u: Option<&Unlock>, libraries: &[Library]) -> E2ee {
         Some(Unlock::Ready) => E2ee { on: true, encrypted, ..Default::default() },
         Some(Unlock::NeedsApp) => E2ee { on: true, waiting: true, needs_app: true, encrypted, ..Default::default() },
         Some(Unlock::Asking { pairing, digits }) => E2ee { on: true, waiting: true, encrypted, request: Some(pairing.clone()), pairing: Some(Pairing::Asking { digits: digits.clone() }), ..Default::default() },
+        Some(Unlock::Error { message }) => E2ee { on: true, waiting: true, encrypted, pairing: Some(Pairing::Stopped(super::ui::e2ee::stopped_text(message))), ..Default::default() },
     }
 }
 
-/// The browser asks by itself, and asks again when a request ends: nothing for the page to do but
-/// look again now (再试一次).
+/// The browser asks by itself, and asks again when a request ends: the page looks again now
+/// (再试一次), or lets it in by the recovery code.
 pub fn e2ee(act: super::E2eeAct, _cx: &mut App) {
-    if matches!(act, super::E2eeAct::Retry) { post("keys", |_| {}); }
+    let password = matches!(act, super::E2eeAct::RecoverPassword(_));
+    match act {
+        super::E2eeAct::Retry => post("keys", |_| {}),
+        // 用恢复码找回 (the fallback, cloud-e2ee.md §9.3): the worker answers `recovered`.
+        super::E2eeAct::Recover(text) | super::E2eeAct::RecoverPassword(text) => {
+            PAGE.with(|p| { let mut p = p.borrow_mut(); p.recovering = true; p.recover_error = None; p.status_changed = true; });
+            post("recover", |o| { set(o, "text", &text.as_str().into()); set(o, "password", &password.into()); });
+        }
+        _ => {}
+    }
 }
-pub fn new_recovery_words(_chinese: bool, _cx: &mut App) -> Task<Result<String, String>> { Task::ready(Err(String::new())) }
+pub fn new_recovery_code(_cx: &mut App) -> Task<Result<String, String>> { Task::ready(Err(String::new())) }
 pub fn failed(_m: String, _cx: &mut App) {}
 pub fn set_recovery_password(_password: Option<String>, _cx: &mut App) -> Task<Result<(), String>> { Task::ready(Err(String::new())) }

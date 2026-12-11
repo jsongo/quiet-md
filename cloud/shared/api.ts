@@ -35,7 +35,9 @@ export const EMAIL_CODE_WRONG = "that code isn't right";
 export const EMAIL_CODE_EXPIRED = "that code has expired or was used; ask for a new one";
 export interface User { id: string; email: string; name: string; picture: string | null; plan: string }
 export interface SignedIn { token: string; user: User }
-export interface Usage { current: number; history: number; quota: number }
+/** `pending`: of `history`, what no version reaches yet (the encrypted copy of a folder being encrypted, an upload cut short):
+ * it becomes current once committed, or is swept within a week. Absent from a service before it. */
+export interface Usage { current: number; history: number; quota: number; pending?: number }
 export interface Limits { max_file_bytes: number; max_files_per_library: number; upload_bytes_per_hour: number }
 export interface Me { user: User; usage: Usage; limits: Limits; sign_ins: SignInMethod[] }
 /** Bytes and files. */
@@ -191,7 +193,19 @@ export interface Export {
 export interface Exports { exports: Export[] }
 export interface Shas { shas: string[] }
 export interface Missing { missing: string[] }
-export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null; /** End-to-end encryption here (cloud-e2ee.md §11): "default" makes new folders encrypted and moves the old ones over. */ e2ee: "off" | "opt-in" | "default" }
+/** `mode` and `server` only on a self-hosted server (docs/design/cloud-self-host.md). */
+export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null; mode?: "selfhost"; server?: ServerInfo; /** End-to-end encryption here (cloud-e2ee.md §11): "default" makes new folders encrypted and moves the old ones over. */ e2ee: "off" | "opt-in" | "default" }
+/**
+ * A self-hosted server: the code's version, where files are kept (`do`: Durable Objects, `r2`), the region its
+ * data was placed in, whether a usable key is set (`weak`: QUIET_KEY under 16 characters), the space allowed.
+ */
+export interface ServerInfo { version: string; storage: "do" | "r2"; region: string; key: "set" | "weak" | "missing"; quota: number }
+/** `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session like a sign-in's. */
+export interface PairSignIn { secret: string; device_id: string; device_name: string; platform: string }
+/** `POST /v1/pair`: a pairing code for another device, the link that carries it, when it stops working. */
+export interface PairCode { code: string; link: string; expires: number }
+/** `POST /v1/selfhost/key`: the server's new key (shown once) and the link that carries it. */
+export interface NewKey { key: string; link: string }
 export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" } | { type: "peers"; devices: number };
 /**
  * A device that opens the live feed with `?caps=changes` gets another device's

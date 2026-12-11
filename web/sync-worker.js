@@ -12,6 +12,12 @@
 // libraries go first, so a big one doesn't keep the others empty; progress goes to the page
 // while a step runs.
 //
+// A server of the person's own (docs/design/cloud-self-host.md §1.3), once connected (`connect`):
+// the engine's requests go there across origins with the session as a bearer token, kept in OPFS
+// beside the copies (signing out clears it with them), and the live feed offers it as a
+// WebSocket subprotocol (`quiet, bearer.<token>`; the server answers `quiet`). Nothing goes
+// through quiet.md.
+//
 // When a library syncs, as on the desktop (src/cloud/runtime.rs): 1.5 s after
 // the page's edits stop (at most 30 s after the first); when the live feed says
 // another device moved the head (polling every 60 s while it's down); when the
@@ -213,6 +219,14 @@ async function handle(m) {
     case "focus": for (const id of ids()) await sync(id, false); if (unlock?.state === "error") await checkKeys(); return refreshAccount();
     case "account": return refreshAccount();
     case "keys": clearTimeout(askTimer); return checkKeys();
+    case "recover": {
+      // 用恢复码找回: let in by the recovery code (or the recovery password), no other device needed.
+      if (signedOut || !account) return post({ t: "recovered", error: "sign in" });
+      clearTimeout(askTimer);
+      const k = JSON.parse(w.recover(m.text, !!m.password));
+      post({ t: "recovered", error: k.error ? k.error.message : null });
+      return k.error ? checkKeys() : onKeys(k);
+    }
     case "open": return openLibrary(m.library, m.made ? JSON.parse(m.made) : null);
     case "close": {
       const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }
@@ -324,6 +338,11 @@ async function request(m) {
     if (m.op === "history") { value = w.history(a, b); const v = JSON.parse(value); if (v.error) throw new Error(v.error.message); }
     else if (m.op === "version") value = w.version(a, b);
     else if (m.op === "version_at") value = w.version_at(a, b, c);
+    else if (m.op === "connect") {
+      // Kept in OPFS before the page starts over on the server.
+      const r = JSON.parse(w.connect(a)); if (r.error) throw new Error(JSON.stringify(r.error));
+      await flush(); value = r.base;
+    }
     else if (m.op === "remove") {
       const r = JSON.parse(w.remove(a)); if (r.error) throw new Error(r.error.message);
       const s = libs.get(a); if (s) { stopLive(s); libs.delete(a); }
@@ -384,9 +403,12 @@ async function start(requested) {
 /** The page gets every file (pictures as `lazy`: it reads those from OPFS) and opens its window; `early`: before asking who is signed in. */
 function open_window(early) {
   sendFiles(w.all(!!opfs));
-  post({ t: "ready", early, signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), listed: w.listed(), states: w.states(), device: JSON.stringify({ id: w.device_id, name: w.device_name }) });
+  post({ t: "ready", early, signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), listed: w.listed(), states: w.states(), device: JSON.stringify({ id: w.device_id, name: w.device_name }), server: server() });
   ready = true;
 }
+
+/** A server of the person's own, for the page's own calls (`{base, token}`); null for Quiet's service. */
+const server = () => (w.own ? JSON.stringify({ base: w.base, token: w.token ?? "" }) : null);
 
 /** `made`: a library the page just made (POST /v1/libraries), not in the account's list yet. */
 async function openLibrary(id, made) {
@@ -422,7 +444,7 @@ async function askStep() { if (!signedOut && account) onKeys(JSON.parse(w.ask_st
 function onKeys(k) {
   clearTimeout(askTimer);
   const was = unlock?.state;
-  unlock = k.error ? { state: "error", kind: k.error.kind } : k;
+  unlock = k.error ? { state: "error", kind: k.error.kind, message: k.error.message } : k;
   post({ t: "e2ee", unlock: JSON.stringify(unlock) });
   if (k.error) { if (k.error.kind === "auth") return later(expired); askTimer = setTimeout(() => later(checkKeys), ASK_AGAIN); return; }
   if (k.state === "asking") askTimer = setTimeout(() => later(askStep), ASK);
@@ -468,6 +490,8 @@ async function sync(id, edit, quiet = false) {
   await flush();
   if (fetching.delete(id)) post({ t: "fetched", id });
   if (r.signed_out) return expired();
+  // Removed on another device: the engine let this browser's keys go; it asks to be let in again.
+  if (unlock?.state === "ready" && !w.has_keys) { unlock = null; later(checkKeys); }
   if (r.more) enqueue(id);
   if (r.retry_in != null) s.retry = setTimeout(() => later(() => sync(id, false)), Math.max(1000, r.retry_in));
   if (!quiet || ready) status();
@@ -512,13 +536,15 @@ function enqueue(id) {
 
 function unqueue(id) { const i = queue.indexOf(id); if (i >= 0) queue.splice(i, 1); fetching.delete(id); }
 
-// ---- Other devices: the live feed (same origin, so the cookie goes along).
+// ---- Other devices: the live feed (same origin, so the cookie goes along; a server of one's own
+// takes the token as a subprotocol, a browser's WebSocket having no headers of its own).
 
 function live(id, s) {
   // Signed out (a feed closed with 4401 comes back to this): nothing to come back to.
   if (s.ws || !libs.has(id) || signedOut) return;
-  const url = `${location.origin.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=1&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
-  const ws = new WebSocket(url);
+  const url = `${w.base.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=${w.protocol}&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
+  const token = w.token;
+  const ws = token ? new WebSocket(url, ["quiet", `bearer.${token}`]) : new WebSocket(url);
   s.ws = ws;
   let ping = 0, opened = false;
   ws.onopen = () => { opened = true; s.backoff = 1000; ping = setInterval(() => { try { ws.send(JSON.stringify({ type: "ping" })); } catch {} }, PING); };

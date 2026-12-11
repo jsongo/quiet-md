@@ -7,7 +7,7 @@ use super::super::{Error, Sha};
 use serde::{Deserialize, Serialize};
 
 /// `Quiet-Protocol` sent with every request.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// The folder format a commit may carry (`store::FORMAT`).
 pub const FORMAT: u32 = 6;
 /// The largest request or response body for one object.
@@ -228,9 +228,14 @@ pub struct Revoked { pub revoked: u32, pub current: bool }
 pub struct Usage {
     /// Bytes of the libraries' current files.
     pub current: u64,
-    /// Bytes only older versions hold.
+    /// Bytes only older versions hold, and (`pending`) what no version holds yet.
     pub history: u64,
     pub quota: u64,
+    /// Of `history`, what no version reaches yet: the encrypted copy of a folder being encrypted (its plaintext
+    /// goes once it is done), an upload cut short. Current once committed, else swept within a week. 0 from a
+    /// service before it.
+    #[serde(default)]
+    pub pending: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -605,10 +610,36 @@ pub struct Status {
     pub min_app: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
+    /// `selfhost` on a server someone deployed on their own Cloudflare account (cloud-self-host.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerInfo>,
     /// End-to-end encryption on this service (cloud-e2ee.md §11): `off` (older services say nothing), `opt-in`, `default`.
     #[serde(default)]
     pub e2ee: Option<String>,
 }
+
+impl Status {
+    pub fn self_hosted(&self) -> bool { self.mode.as_deref() == Some("selfhost") }
+}
+
+/// A self-hosted server (`Status::server`): the code's version, where files are kept (`do`: Durable
+/// Objects, `r2`), the region its data went to, whether a key is set (`set`, `weak`, `missing`), the space.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo { pub version: String, pub storage: String, pub region: String, pub key: String, pub quota: u64 }
+
+/// `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairSignIn { pub secret: String, pub device_id: String, pub device_name: String, pub platform: String }
+
+/// `POST /v1/pair`: a code for another device, the link carrying it, when it stops working (ms).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairCode { pub code: String, pub link: String, pub expires: u64 }
+
+/// `POST /v1/selfhost/key`: the new server key (shown once) and its link.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewKey { pub key: String, pub link: String }
 
 /// A message on `GET /v1/libraries/:id/live` (a WebSocket).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

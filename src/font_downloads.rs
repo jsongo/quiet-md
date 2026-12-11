@@ -307,7 +307,7 @@ pub fn delete(id: &str) -> std::io::Result<()> {
 /// Where the verified files are kept.
 pub fn cache_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("QUIET_MD_FONT_DIR") { return PathBuf::from(d); }
-    dirs::data_local_dir().unwrap_or_else(fdl_core::vfs::temp_dir).join("quiet.md").join("fonts")
+    fdl_core::app_dirs::data_local().unwrap_or_else(fdl_core::vfs::temp_dir).join("quiet.md").join("fonts")
 }
 
 fn part_path(path: &Path) -> PathBuf { path.with_extension(format!("{}.part", fdl_core::vfs::process_id())) }
@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn the_cache_is_used_while_it_verifies() {
-        let dir = std::env::temp_dir().join(format!("quiet-md-font-test-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-md-font-test");
         std::fs::create_dir_all(&dir).unwrap();
         let (f, path) = (xiaolai(), dir.join(&xiaolai().name));
         std::fs::write(&path, xiaolai_file()).unwrap();
@@ -480,7 +480,7 @@ mod tests {
     #[cfg(unix)]
     fn downloads_verify_before_they_are_kept() {
         use std::io::{Read, Write};
-        let dir = std::env::temp_dir().join(format!("quiet-md-font-dl-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-md-font-dl");
         std::fs::create_dir_all(&dir).unwrap();
         let serve = |body: Vec<u8>| {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

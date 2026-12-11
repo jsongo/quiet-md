@@ -5,6 +5,7 @@
 // std calls that panic in a browser (clippy.toml); natively web_time is std, so only here.
 #![cfg_attr(target_family = "wasm", deny(clippy::disallowed_methods))]
 
+pub mod app_dirs;
 pub mod app_url;
 pub mod asset_users;
 pub mod block_ref;
@@ -13,6 +14,7 @@ pub mod changes;
 pub mod clip_html;
 pub mod comments;
 pub mod data_images;
+pub mod diagram;
 pub mod diff;
 pub mod doc_stats;
 pub mod drop_later;
@@ -31,6 +33,7 @@ pub mod git_push;
 #[cfg(test)]
 mod format_fuzz_tests;
 pub mod guides;
+pub mod html_page;
 pub mod lang;
 pub mod markdown;
 pub mod merge;
@@ -47,6 +50,7 @@ pub mod proofing;
 pub mod props;
 pub mod provenance;
 pub mod paste;
+pub mod picture;
 pub mod remote;
 pub mod shown;
 pub mod siyuan;
@@ -56,6 +60,7 @@ pub mod store;
 pub mod sync_base;
 pub mod table;
 pub mod tags;
+pub mod template;
 pub mod time;
 pub mod versions;
 pub mod vfs;

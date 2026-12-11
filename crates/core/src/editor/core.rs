@@ -309,13 +309,37 @@ pub enum DropPlace {
     FirstChild,
 }
 
+/// Where the outline drops a heading's section: before or after another's, or inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionPlace {
+    Before,
+    After,
+    Inside,
+}
+
 pub fn word_at(s: &str, offset: usize) -> Range<usize> {
-    for (i, w) in s.split_word_bound_indices() {
-        if offset >= i && offset < i + w.len() {
-            return i..i + w.len();
+    let Some(r) = s.split_word_bound_indices().find(|(i, w)| offset >= *i && offset < i + w.len()).map(|(i, w)| i..i + w.len()) else { return offset..offset };
+    // Chinese and Japanese run on without spaces, and UAX #29 makes each ideograph a word: ICU's
+    // dictionary segmenter finds the words in the run round it, as the systems' own text does
+    // (CFStringTokenizer, BreakIterator). Not on the web, which would carry its dictionaries.
+    #[cfg(not(target_arch = "wasm32"))]
+    if s[r.clone()].chars().next().is_some_and(cjk) {
+        let start = s[..r.start].char_indices().rev().take_while(|(_, c)| cjk(*c)).last().map_or(r.start, |(i, _)| i);
+        let end = s[r.end..].char_indices().find(|(_, c)| !cjk(*c)).map_or(s.len(), |(i, _)| r.end + i);
+        let at = offset - start;
+        let mut prev = 0;
+        for b in icu_segmenter::WordSegmenter::new_dictionary(Default::default()).segment_str(&s[start..end]) {
+            if b > at { return start + prev..start + b }
+            prev = b;
         }
     }
-    offset..offset
+    r
+}
+
+/// Han, kana: the scripts written without spaces between words.
+#[cfg(not(target_arch = "wasm32"))]
+fn cjk(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF66}'..='\u{FF9F}' | '\u{20000}'..='\u{3134F}')
 }
 
 // ------------------------------------------------------------------ core
@@ -610,6 +634,12 @@ impl Core {
         let p = self.path(id)?;
         let pp = parent_path(&p)?;
         block_at(&self.doc.blocks, pp)
+    }
+
+    /// A picture in a row of pictures (`crate::picture::picture_row`): it fills its column.
+    pub fn in_picture_row(&self, id: BlockId) -> bool {
+        self.parent_of(id).filter(|c| matches!(c.kind, BlockKind::Column { .. }))
+            .and_then(|c| self.parent_of(c.id)).is_some_and(crate::picture::picture_row)
     }
 
     pub fn is_in_table(&self, id: BlockId) -> bool {
@@ -2688,12 +2718,122 @@ impl Core {
         true
     }
 
+    /// Inside a column (of a 分栏 or a row of pictures), where no grid may go.
+    pub fn in_columns(&self, id: BlockId) -> bool {
+        let mut at = id;
+        while let Some(p) = self.parent_of(at) {
+            if matches!(p.kind, BlockKind::Column { .. }) { return true }
+            at = p.id;
+        }
+        false
+    }
+
+    /// A heading's section in its list (#582): it and the blocks after it up to the next
+    /// heading as high or higher. Empty for anything but a heading.
+    pub fn section_ids(&self, id: BlockId) -> Vec<BlockId> {
+        let Some(&BlockKind::Heading { level, .. }) = self.kind_of(id) else { return vec![] };
+        if self.is_in_table(id) { return vec![id]; }
+        let list: &[Block] = match self.parent_of(id) { None => &self.doc.blocks, Some(b) => &b.children };
+        let Some(i) = list.iter().position(|b| b.id == id) else { return vec![] };
+        let mut out = vec![id];
+        for b in &list[i + 1..] {
+            if matches!(b.kind, BlockKind::Heading { level: l, .. } if l <= level) { break; }
+            out.push(b.id);
+        }
+        out
+    }
+
+    /// The outline's drag and drop (#582): heading `id` and its section move before or after
+    /// `target`'s section at `target`'s level, or `Inside` it as its last subsection a level
+    /// deeper; the headings in the section shift by as many levels (1–9). One undo step;
+    /// false when nothing would change.
+    pub fn move_section(&mut self, id: BlockId, target: BlockId, place: SectionPlace) -> bool {
+        let ids = self.section_ids(id);
+        let (Some(&BlockKind::Heading { level, .. }), Some(&BlockKind::Heading { level: tl, .. })) = (self.kind_of(id), self.kind_of(target)) else { return false };
+        let Some(tp) = self.path(target) else { return false };
+        if ids.iter().any(|m| self.path(*m).is_some_and(|p| tp.starts_with(&p))) { return false; }
+        let to = match place { SectionPlace::Inside => (tl + 1).min(9), _ => tl };
+        let delta = to as i32 - level as i32;
+        let anchor = match place {
+            SectionPlace::Before => None,
+            _ => self.section_ids(target).into_iter().rev().find(|t| !ids.contains(t)),
+        };
+        let before = self.doc.blocks.clone();
+        let mut blocks: Vec<Block> = ids.iter().filter_map(|i| self.remove_subtree(*i)).collect();
+        fn shift(list: &mut [Block], delta: i32) {
+            for b in list {
+                if let BlockKind::Heading { level, .. } = &mut b.kind { *level = (*level as i32 + delta).clamp(1, 9) as u8; }
+                shift(&mut b.children, delta);
+            }
+        }
+        shift(&mut blocks, delta);
+        match anchor {
+            None => blocks.into_iter().for_each(|b| self.insert_before(target, b)),
+            Some(a) => self.insert_all_after(a, blocks),
+        }
+        if self.doc.blocks == before {
+            self.doc.blocks = before;
+            return false;
+        }
+        let after = std::mem::replace(&mut self.doc.blocks, before);
+        self.checkpoint(EditKind::Other);
+        self.doc.blocks = after;
+        self.normalize();
+        self.clear_block_sel();
+        self.fix_selection();
+        true
+    }
+
+    /// Whether `ids` (top-most blocks, document order) can be dropped beside `target` as a
+    /// column of their own, as in Feishu: beside a block at the top level (the two become a
+    /// row of columns) or one in a column of a row with a column to spare (a new column next
+    /// to its own). Rows don't go inside rows, and a block doesn't go beside itself or
+    /// what it holds.
+    pub fn can_move_beside(&self, ids: &[BlockId], target: BlockId) -> bool {
+        let Some(tp) = self.path(target) else { return false };
+        if ids.is_empty() || matches!(self.kind_of(target), None | Some(BlockKind::Grid | BlockKind::Column { .. })) { return false; }
+        if ids.iter().any(|id| matches!(self.kind_of(*id), None | Some(BlockKind::Grid | BlockKind::Column { .. }))
+            || self.path(*id).is_none_or(|p| tp.starts_with(&p))) { return false; }
+        match self.parent_of(target) {
+            None => true,
+            Some(col) if matches!(col.kind, BlockKind::Column { .. }) => self.parent_of(col.id).is_some_and(|grid| {
+                // A column the move empties makes room.
+                let emptied = grid.children.iter().filter(|c| c.children.iter().all(|b| ids.contains(&b.id))).count();
+                matches!(grid.kind, BlockKind::Grid) && grid.children.len() - emptied < MAX_COLUMNS
+            }),
+            _ => false,
+        }
+    }
+
+    /// Drag and drop beside a block (see `can_move_beside`): `ids` move into a new column
+    /// before or after `target`'s, made into a row first when it has none, as one edit.
+    pub fn move_beside(&mut self, ids: &[BlockId], target: BlockId, before: bool) -> bool {
+        if !self.can_move_beside(ids, target) { return false; }
+        self.checkpoint(EditKind::Other);
+        let blocks: Vec<Block> = ids.iter().filter_map(|id| self.remove_subtree(*id)).collect();
+        self.place_beside(blocks, target, before);
+        self.normalize();
+        self.clear_block_sel();
+        self.cell_sel = None;
+        if let Some(&first) = ids.first() {
+            self.sel = Selection::caret(Pos::new(first, 0));
+        }
+        self.fix_selection();
+        true
+    }
+
     /// `move_image_beside` without the checkpoint, the normalizing or the caret.
     fn place_image_beside(&mut self, image: BlockId, target: BlockId, before: bool) {
-        let column = self.parent_of(target).map(|b| b.id);
-        let grid = column.and_then(|col| self.parent_of(col).map(|b| b.id));
         let moved = self.remove_subtree(image).unwrap();
-        let new_column = Block::new(BlockKind::Column { ratio: 0.5 }, RichText::default()).with_children(vec![moved]);
+        self.place_beside(vec![moved], target, before);
+    }
+
+    /// `blocks` (already out of the document) as a new column beside `target`'s, or with
+    /// `target` made into a row of two halves.
+    fn place_beside(&mut self, blocks: Vec<Block>, target: BlockId, before: bool) {
+        let column = self.parent_of(target).filter(|c| matches!(c.kind, BlockKind::Column { .. })).map(|b| b.id);
+        let grid = column.and_then(|col| self.parent_of(col).map(|b| b.id));
+        let new_column = Block::new(BlockKind::Column { ratio: 0.5 }, RichText::default()).with_children(blocks);
         if let (Some(grid), Some(column)) = (grid, column) {
             let g = self.block_mut(grid).unwrap();
             let at = g.children.iter().position(|c| c.id == column).unwrap() + usize::from(!before);
@@ -3073,6 +3213,17 @@ impl Core {
         }
         self.block_sel = Some(BlockSel { anchor: id, head: id });
         self.cell_sel = None;
+    }
+
+    /// What the block menu acts on (#665): the selected blocks when `id`'s handle was among
+    /// them, else `id` alone, selected now.
+    pub fn menu_targets(&mut self, id: BlockId) -> Vec<BlockId> {
+        let ids = self.block_sel_ids();
+        if ids.contains(&id) {
+            return ids;
+        }
+        self.select_block(id);
+        vec![id]
     }
 
     /// Block selection from `anchor` to `head` in the visible order (a marquee dragged from the
@@ -4047,12 +4198,25 @@ impl Core {
     /// own kind.
     pub fn paste_markdown(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
+        // copied out of a terminal (an agent's answer, a coloured log): the Markdown it was drawn from
+        let s = crate::paste::terminal_text(&s).unwrap_or(s);
         let id = self.sel.head.block;
         if id == TITLE || self.is_code(id) {
             return self.paste_text(&s);
         }
         let empty_target = self.sel.is_collapsed() && self.block_sel.is_none() && self.len_of(id) == 0;
         if !empty_target {
+            // Lines of Markdown with structure in them (an AI's answer copied with its 复制 button)
+            // keep it wherever they go, split around the caret as HTML's blocks are; a line or
+            // lines of words take only inline rules (`# 1` typed into a sentence stays words).
+            let lines = s.lines().filter(|l| !l.trim().is_empty()).count();
+            if lines > 1 {
+                let off = crate::paste::Off { quote: self.parent_kind_is(id, |k| matches!(k, BlockKind::Quote)), code_divider: self.parent_kind_is(id, |k| matches!(k, BlockKind::Callout { .. })), ..Default::default() };
+                let blocks = crate::paste::markdown_to_blocks(&s, off);
+                if blocks.iter().any(|b| !matches!(b.kind, BlockKind::Text) || !b.children.is_empty()) {
+                    return self.paste_blocks(blocks);
+                }
+            }
             return self.paste_blocks(crate::paste::markdown_inline_lines(&s));
         }
         let kind = self.kind_of(id).cloned();
@@ -4175,6 +4339,27 @@ fn ascii_marker(prefix: &str) -> String {
 /// A column goes once its last block does, and the
 /// others share its width in proportion.
 pub const MAX_COLUMNS: usize = 10;
+
+/// Pictures inserted together (#603) as a small gallery: rows of up to `per_row` side by side, each a
+/// grid of equal columns, every picture as wide as its column; a lone picture left over stays as it is.
+pub fn picture_rows(images: Vec<Block>, per_row: usize) -> Vec<Block> {
+    let per_row = per_row.clamp(2, MAX_COLUMNS);
+    if images.len() < 2 || !images.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })) { return images }
+    let mut out = vec![];
+    let mut rest = images.into_iter().peekable();
+    while rest.peek().is_some() {
+        let row: Vec<Block> = rest.by_ref().take(per_row).collect();
+        if row.len() == 1 { out.extend(row); break }
+        let ratio = 1. / row.len() as f32;
+        let columns = row.into_iter().map(|mut b| {
+            if let BlockKind::Image { width, height, .. } = &mut b.kind { *width = None; *height = None; }
+            b.align = crate::model::Align::Left;
+            Block::new(BlockKind::Column { ratio }, RichText::default()).with_children(vec![b])
+        }).collect();
+        out.push(Block::new(BlockKind::Grid, RichText::default()).with_children(columns));
+    }
+    out
+}
 pub const MIN_COLUMN_RATIO: f32 = 1. / 24.;
 
 fn drop_empty_columns(cols: &mut Vec<Block>) {
@@ -4327,6 +4512,21 @@ mod tests {
 
     fn xml(c: &Core) -> String {
         crate::docxml::serialize(&c.doc)
+    }
+
+    #[test]
+    fn word_at_finds_chinese_and_japanese_words() {
+        let w = |s: &str, at: &str| { let r = word_at(s, s.find(at).unwrap()); s[r].to_string() };
+        assert_eq!(w("这是一段普通文字", "普"), "普通");
+        assert_eq!(w("这是一段普通文字", "字"), "文字");
+        assert_eq!(w("段落 hello world 这是一段普通文字", "hello"), "hello");
+        assert_eq!(w("中文和English混排", "Eng"), "English");
+        assert_eq!(w("中文和English混排", "中"), "中文");
+        assert_eq!(w("我们今天去图书馆", "今"), "今天");
+        assert_eq!(w("安卓里面文本选取确实有较大问题", "选"), "选取");
+        assert_eq!(w("选区跟着滚动", "滚"), "滚动");
+        assert_eq!(w("日本語を勉強します", "勉"), "勉強");
+        assert_eq!(w("文字。下一句", "。"), "。");
     }
 
     fn id(c: &Core, n: usize) -> BlockId {
@@ -4559,6 +4759,81 @@ mod tests {
         assert!(!c.block(code).unwrap().folded, "{}", xml(&c));
         let c = doc("<title>T</title><pre lang=\"plaintext\" folded=\"true\"><code>x</code></pre>");
         assert_eq!(c.sel.head.block, TITLE, "opening never starts inside folded code");
+    }
+
+    #[test]
+    fn outline_moves_whole_sections() {
+        // #582: dragging B in the outline above A takes B's body and subsection along.
+        let src = "<title>T</title><h1>A</h1><p>a</p><h1>B</h1><p>b</p><h2>B1</h2><p>b1</p><h1>C</h1>";
+        let mut c = doc(src);
+        let (a, b, cc) = (id(&c, 1), id(&c, 3), id(&c, 7));
+        assert_eq!(c.section_ids(b).len(), 4);
+        let flat = |c: &Core| xml(c).lines().map(str::trim).collect::<String>();
+        assert!(c.move_section(b, a, SectionPlace::Before));
+        assert!(flat(&c).contains("<h1>B</h1><p>b</p><h2>B1</h2><p>b1</p><h1>A</h1><p>a</p><h1>C</h1>"), "{}", flat(&c));
+        c.undo();
+        assert_eq!(xml(&c), xml(&doc(src)));
+        // Inside C: a level deeper, its subsection too.
+        assert!(c.move_section(b, cc, SectionPlace::Inside));
+        assert!(flat(&c).ends_with("<h1>C</h1><h2>B</h2><p>b</p><h3>B1</h3><p>b1</p>"), "{}", flat(&c));
+        // B1 out after B's section, up to B's level.
+        let mut c = doc(src);
+        let (b, b1) = (id(&c, 3), id(&c, 5));
+        assert!(c.move_section(b1, b, SectionPlace::After));
+        assert!(flat(&c).contains("<h1>B</h1><p>b</p><h1>B1</h1><p>b1</p><h1>C</h1>"), "{}", flat(&c));
+        // Not into itself.
+        let mut c = doc(src);
+        let (a, b, b1) = (id(&c, 1), id(&c, 3), id(&c, 5));
+        assert!(!c.move_section(b, b1, SectionPlace::Inside));
+        assert!(!c.move_section(a, a, SectionPlace::After));
+    }
+
+    #[test]
+    fn blocks_dropped_beside_one_make_columns() {
+        // B dragged to A's right (#569): a row of two halves, undone in one step.
+        let src = "<title>T</title><p>a</p><p>b</p><p>c</p>";
+        let mut c = doc(src);
+        let (a, b, cc) = (id(&c, 1), id(&c, 2), id(&c, 3));
+        assert!(c.move_beside(&[b], a, false));
+        let flat = |c: &Core| xml(c).lines().map(str::trim).collect::<String>();
+        let x = flat(&c);
+        assert!(x.contains("<grid><column width-ratio=\"0.5\"><p>a</p></column><column width-ratio=\"0.5\"><p>b</p></column></grid><p>c</p>"), "{x}");
+        // C beside B: a third column next to B's, the three a third each.
+        assert!(c.move_beside(&[cc], b, false));
+        assert_eq!(c.column_ratios(c.doc.blocks[0].id).len(), 3, "{}", xml(&c));
+        assert!(!c.move_beside(&[a], a, true), "not beside itself");
+        let grid = c.doc.blocks[0].id;
+        assert!(!c.can_move_beside(&[grid], b), "rows don't go in rows");
+        // B back out beside nothing but A's row: dragging the last block of a column out
+        // takes the column away.
+        c.undo();
+        c.undo();
+        assert_eq!(xml(&c), xml(&doc(src)));
+        // Several blocks to the left of a heading.
+        let mut c = doc("<title>T</title><h1>h</h1><p>x</p><p>y</p>");
+        let (h, x, y) = (id(&c, 1), id(&c, 2), id(&c, 3));
+        assert!(c.move_beside(&[x, y], h, true));
+        assert!(flat(&c).contains("<grid><column width-ratio=\"0.5\"><p>x</p><p>y</p></column><column width-ratio=\"0.5\"><h1>h</h1></column></grid>"), "{}", xml(&c));
+        // A column dragged out of a row of two dissolves the row.
+        assert!(c.move_beside(&[h], x, false));
+        assert!(c.doc.blocks.iter().any(|b| matches!(b.kind, BlockKind::Grid)), "{}", xml(&c));
+    }
+
+    #[test]
+    fn block_menu_acts_on_the_selection() {
+        // Three list items selected, the menu opened on the second: colours go on all (#665).
+        let mut c = doc("<title>T</title><ol><li>a</li></ol><ol><li>b</li></ol><ol><li>c</li></ol><p>d</p>");
+        let (a, b, cc, d) = (id(&c, 1), id(&c, 2), id(&c, 3), id(&c, 4));
+        c.select_blocks(a, cc);
+        assert_eq!(c.menu_targets(b), vec![a, b, cc]);
+        assert_eq!(c.block_sel_ids(), vec![a, b, cc]);
+        c.apply_marks_to_blocks(&[a, b, cc], |m| m.text_color = Some(ColorName("red".into())));
+        c.set_block_bg(&[a, b, cc], Some(ColorName("yellow".into())));
+        let x = xml(&c);
+        assert_eq!(x.matches("red").count(), 3, "{x}");
+        // A handle outside the selection takes just its block.
+        assert_eq!(c.menu_targets(d), vec![d]);
+        assert_eq!(c.block_sel_ids(), vec![d]);
     }
 
     #[test]
@@ -5432,11 +5707,21 @@ mod tests {
         c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
         c.paste_markdown("# H\n- a\n**b**");
         assert_eq!(xml(&c), "<title>T</title>\n<h1>H</h1>\n<ul>\n  <li>a</li>\n</ul>\n<p><b>b</b></p>\n");
-        // A non-empty one only inline rules, one paragraph per line.
+        // A non-empty one: a line takes only inline rules; lines of words a paragraph each, blank
+        // lines between them only setting them apart.
         let mut c = doc("<title>T</title><p>xy</p>");
         c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
-        c.paste_markdown("# H\n**b**");
-        assert_eq!(xml(&c), "<title>T</title>\n<p>x# H</p>\n<p><b>b</b>y</p>\n");
+        c.paste_markdown("# H");
+        assert_eq!(xml(&c), "<title>T</title>\n<p>x# Hy</p>\n");
+        let mut c = doc("<title>T</title><p>xy</p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
+        c.paste_markdown("a\n\n\n**b**");
+        assert_eq!(xml(&c), "<title>T</title>\n<p>xa</p>\n<p><b>b</b>y</p>\n");
+        // Lines with structure keep it, split around the caret (an AI's answer from its 复制 button).
+        let mut c = doc("<title>T</title><p>xy</p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
+        c.paste_markdown("# H\n\n**b**");
+        assert_eq!(xml(&c), "<title>T</title>\n<p>x</p>\n<h1>H</h1>\n<p><b>b</b>y</p>\n");
         // The title takes the first line; the rest starts the body.
         let mut c = doc("<title>T</title><p>body</p>");
         c.sel = Selection::caret(Pos::new(TITLE, 1));

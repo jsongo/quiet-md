@@ -607,12 +607,19 @@ fn split(name: &str) -> Option<(&str, bool)> {
 
 /// Font colour swatches as the colour panel shows them (first = default).
 pub fn text_color(name: &str) -> Option<Hsla> {
-    hue::of(name).map(|h| lift(c(h.0), 4.5))
+    hue::of(name).map(|h| lift(c(h.0), 4.5)).or_else(|| custom(name).map(|v| lift(c(v), 4.5)))
+}
+
+/// A colour of one's own (`#rrggbb`, #606) as the page draws it: as picked, its lightness
+/// mirrored in dark mode like every page colour.
+fn custom(name: &str) -> Option<u32> {
+    crate::palette::custom(name).map(|v| (v.r as u32) << 16 | (v.g as u32) << 8 | v.b as u32)
 }
 
 /// Text highlight: the marker colours at 35% (yellow #FFF100 → #FFFAA6
 /// measured), 65% for the strong row.
 pub fn bg_color(name: &str) -> Option<Hsla> {
+    if let Some(v) = custom(name) { return Some(c(v)) }
     let (h, strong) = split(name)?;
     let m = hue::of(h)?;
     let (r, g, b) = ((m.1 >> 16) as u8, (m.1 >> 8) as u8, m.1 as u8);
@@ -623,6 +630,7 @@ pub fn bg_color(name: &str) -> Option<Hsla> {
 /// Block background (blocks, table cells): the block decoration, the
 /// block colour at 7.5% (#004ABD → #ECF1FA measured); the strong row at 15%.
 pub fn block_bg(name: &str) -> Option<Hsla> {
+    if let Some(v) = custom(name) { return Some(c(v)) }
     let (h, strong) = split(name)?;
     let m = hue::of(h)?;
     Some(if strong { mix(m.5, craft::N00, 0.85) } else { mix(m.5, craft::N00, 0.925) })
@@ -630,6 +638,7 @@ pub fn block_bg(name: &str) -> Option<Hsla> {
 
 /// Block palette swatch (what the picker shows for a block colour).
 pub fn bg_swatch(name: &str) -> Option<Hsla> {
+    if let Some(v) = custom(name) { return Some(c(v)) }
     let (h, strong) = split(name)?;
     let m = hue::of(h)?;
     Some(if strong { c(m.4) } else { c(m.3) })
@@ -656,9 +665,10 @@ pub fn callout_border_swatch(name: &str) -> Option<Hsla> {
 
 /// The sidebar is 273pt wide plus its 7pt inset; the sunken
 /// sidebar keeps that footprint.
-/// A phone-sized pane on iOS: the page drops its wide margins and the top bar
-/// shows only the title. Desktop windows never count, however narrow.
-pub fn compact(width: f32) -> bool { cfg!(mobile) && width < 600. }
+/// A phone-sized pane (iOS, Android, or a phone's browser at app.quiet.md): the page drops its wide
+/// margins, the sidebar is a drawer, settings go list then page. Desktop windows never count, however
+/// narrow; a browser window does, as a phone's browser is one (the web client follows the native app).
+pub fn compact(width: f32) -> bool { (cfg!(mobile) || cfg!(target_arch = "wasm32")) && width < 600. }
 pub const SIDEBAR_WIDTH: f32 = 280.0;
 pub const SIDEBAR_MIN: f32 = 240.0;
 pub const SIDEBAR_MAX: f32 = 800.0;
@@ -667,9 +677,16 @@ pub const SIDEBAR_MIN_CONTENT: f32 = 540.0;
 /// Left inset of the header controls that sit beside the macOS traffic lights.
 // On PC, 12pt padding + 4pt margin + half the 28pt button aligns with the sidebar icon at 30pt.
 // The web demo is framed as a macOS window, its traffic lights drawn by the page; the web client
-// (app.quiet.md) fills the browser tab and has none, so its controls sit at the left as on Windows.
+// (app.quiet.md) fills the browser tab and an agent's side panel (`window.QUIET_MD_EMBED`) frames
+// none, so there its controls sit at the left as on Windows.
 /// Whether the window has traffic lights at its top left (macOS, and the web demo's drawn ones).
-pub fn traffic_lights() -> bool { cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && !crate::cloud::web_client()) }
+pub fn traffic_lights() -> bool { cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && !crate::cloud::web_client() && !embedded()) }
+fn embedded() -> bool {
+    #[cfg(target_family = "wasm")]
+    return crate::web::embedded();
+    #[cfg(not(target_family = "wasm"))]
+    return false;
+}
 pub fn traffic_lights_w() -> f32 { if traffic_lights() { 92.0 } else { 12.0 } }
 
 /// (font size, line height, margin top, margin bottom) per block.

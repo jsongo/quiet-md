@@ -5,7 +5,6 @@ use crate::remote::engine::{self, Dir, Folder, KeepBoth, Options, State};
 use crate::remote::{Error, SyncRemote, blob_sha};
 use crate::vfs;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 const SHARED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cloud/shared");
@@ -359,7 +358,7 @@ fn the_service_holds_its_rules() {
 
 // ------------------------------------------------------------ two devices through the engine
 
-struct Dev { root: PathBuf, state: PathBuf, remote: QuietCloud }
+struct Dev { root: vfs::TestDir, state: vfs::TestDir, remote: QuietCloud }
 
 /// The live feed brings a head with its changes (`?caps=changes`): the pull it
 /// sets off makes no request; a stale or other library's one is left alone.
@@ -397,17 +396,13 @@ fn a_head_fed_with_its_changes_pulls_without_a_request() {
     assert_eq!(paths(&cloud.requests()[n..]), [format!("/v1/libraries/{lib}/changes")]);
 }
 
-fn temp(what: &str) -> PathBuf {
-    let p = vfs::temp_dir().join(format!("quiet-cloud-{what}-{}", uuid::Uuid::new_v4()));
-    vfs::create_dir_all(&p).unwrap();
-    p
-}
+fn temp(what: &str) -> vfs::TestDir { vfs::TestDir::new(&format!("quiet-cloud-{what}")) }
 
 impl Dev {
     fn new(cloud: &Arc<FakeCloud>, token: &str, lib: &str, name: &str) -> Dev { Dev { root: temp(name), state: temp(&format!("{name}-state")), remote: device(cloud, token, lib, name) } }
-    fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
+    fn write(&self, p: &str, s: &str) { Dir(self.root.to_path_buf()).write(p, s.as_bytes()).unwrap() }
     fn files(&self) -> BTreeMap<String, String> {
-        let f = Dir(self.root.clone());
+        let f = Dir(self.root.to_path_buf());
         f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
     }
     /// A sync as the app makes it after an edit: the head taken to be where it was.
@@ -428,7 +423,7 @@ impl Dev {
         let mut o = Options::new(&copy, &msg);
         o.merger = &KeepBoth;
         o.first = engine::First::Merge;
-        engine::sync(&Dir(self.root.clone()), &self.remote, &self.state, &o)
+        engine::sync(&Dir(self.root.to_path_buf()), &self.remote, &self.state, &o)
     }
 }
 
@@ -478,10 +473,10 @@ fn another_device_moving_first_is_merged_and_retried() {
     a.write("from-a.md", "a");
     // B's sync lands while A is about to move the head.
     let (c2, t2, l2) = (cloud.clone(), token.clone(), lib.clone());
-    let b_root = b.root.clone();
-    let b_state = b.state.clone();
+    let b_root = b.root.to_path_buf();
+    let b_state = b.state.to_path_buf();
     cloud.before_next_move(move || {
-        let b = Dev { root: b_root, state: b_state, remote: device(&c2, &t2, &l2, "PC") };
+        let b = Dev { root: vfs::TestDir::alias(b_root), state: vfs::TestDir::alias(b_state), remote: device(&c2, &t2, &l2, "PC") };
         b.sync().unwrap();
     });
     let out = a.sync().unwrap();
@@ -519,7 +514,7 @@ fn status_and_records_round_trip() {
     use status::*;
     let s = CloudStatus {
         account: AccountState::SignedIn { email: "a@example.com".into(), name: "A".into(), picture: None },
-        usage: Some(api::Usage { current: 1, history: 2, quota: 3 }),
+        usage: Some(api::Usage { current: 1, history: 2, quota: 3, pending: 1 }),
         folders: vec![
             FolderSync { key: "k1".into(), name: "Quiet.md".into(), library: Some("lib1".into()), state: SyncState::Syncing { phase: Phase::FirstUpload, done: 3, total: 9, bytes: None }, conflicts: 0 },
             FolderSync { key: "k2".into(), name: "工作".into(), library: Some("lib2".into()), state: SyncState::Attention(Reason::TooLarge { files: vec![("a.mov".into(), 2 << 30)] }), conflicts: 1 },
@@ -534,9 +529,11 @@ fn status_and_records_round_trip() {
         export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
         sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
         adding: None,
+        server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None }),
+        setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
         space: None,
-        e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true, via: "recovery".into() }], joins: vec![E2eeJoin { id: "p1".into(), since: 1 }], password: true,
-            pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false, request: Some("p2".into()), needs_app: false },
+        e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true, via: "recovery".into(), since: 7 }], joins: vec![E2eeJoin { id: "p1".into(), since: 1 }], password: true,
+            pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false, request: Some("p2".into()), needs_app: false, recovering: true, recover_error: Some("x".into()) },
     };
     let j = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap().e2ee, s.e2ee);
@@ -560,6 +557,10 @@ fn status_and_records_round_trip() {
     assert!(!j.contains("sign_in_error"), "{j}");
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
+    assert!(j.contains(r#""setup":{"kind":"link","#), "{j}");
+    // Quiet's own service: neither is written.
+    let j = serde_json::to_string(&CloudStatus { server: None, setup: None, ..s.clone() }).unwrap();
+    assert!(!j.contains("server") && !j.contains("setup"), "{j}");
 
     let data = temp("appdata");
     let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), theirs_device_id: String::new(), regions: vec![], time: 5, reverse: false, outside: false };
@@ -591,7 +592,7 @@ fn conflicts_become_records() {
         let record = |f: &engine::Found| conflict::save(&data, key, &conflict::Conflict { reverse: f.reverse, ..conflict::from_found(f.path, f.merged, f.theirs, f.places, "Mac", 1) }).map(|_| ());
         let mut o = Options::new(&copy, &msg);
         o.record_conflict = Some(&record);
-        engine::sync(&Dir(d.root.clone()), &d.remote, &d.state, &o).unwrap()
+        engine::sync(&Dir(d.root.to_path_buf()), &d.remote, &d.state, &o).unwrap()
     };
     a.write("周报.xml", &xml(&["one", "two", "three"]));
     sync(&a);
@@ -815,7 +816,7 @@ fn a_commit_whose_answer_was_lost_is_not_pulled_back_as_theirs() {
             o.own = Some("chrome");
             if big { o.on_sent = Some(&sent) }
             a.remote.prime_head(State::load(&a.state).unwrap().commit);
-            engine::sync(&Dir(a.root.clone()), &a.remote, &a.state, &o)
+            engine::sync(&Dir(a.root.to_path_buf()), &a.remote, &a.state, &o)
         };
         let shard = ".quiet/meta/chrome/0e.json";
         a.write("段落.xml", &xml(&["一", "二"]));
@@ -987,18 +988,56 @@ fn a_removed_device_moves_the_head_no_more() {
     let (cloud, token, lib) = setup_sealed();
     let (sa, sb) = (ed25519_dalek::SigningKey::from_bytes(&e2ee::random()), ed25519_dalek::SigningKey::from_bytes(&e2ee::random()));
     let hex = |k: &ed25519_dalek::SigningKey| k.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    // B still has the key (removed, the keys not yet rotated); A's list says it was removed.
+    // A's list says B was removed, and A has the key of the epoch since; B still writes in epoch 1
+    // (it is given the newer key here only to read the tree it writes over: a real one names it blind).
     let removed = [(hex(&sa), true), (hex(&sb), false)];
-    let v = |s: &ed25519_dalek::SigningKey| Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32])], s.clone()).unwrap().with_signer_keys(&removed));
-    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &v(&sa)), Dev::sealed(&cloud, &token, &lib, "PC", &v(&sb)));
+    let va = Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32]), (2, [8; 32])], sa.clone()).unwrap().with_signer_keys(&removed));
+    let mut vb = e2ee::vault::Vault::new(&lib, &[(1, [7; 32]), (2, [8; 32])], sb.clone()).unwrap().with_signer_keys(&removed);
+    vb.current = 1;
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &va), Dev::sealed(&cloud, &token, &lib, "PC", &Arc::new(vb)));
     a.write("x.md", "1");
     a.sync().unwrap();
-    // B pushes straight through its remote (its own sync would refuse the head too).
+    // B pushes straight through its remote (its own sync would set the head aside too).
     let base = State::load(&a.state).unwrap().commit;
-    b.remote.commit("main", base.as_deref(), &[("y.md".into(), Some(b"from the removed device".to_vec()))], "x").unwrap();
-    let e = format!("{:?}", a.sync().unwrap_err());
-    assert!(e.contains("removed device"), "{e}");
+    let late = b.remote.commit("main", base.as_deref(), &[("y.md".into(), Some(b"from the removed device".to_vec()))], "x").unwrap();
+    // A sets it aside: a commit of its own over it, with the tree from before it; nothing of B's comes in.
+    a.write("z.md", "mine");
+    a.sync().unwrap();
     assert!(!a.files().contains_key("y.md"));
+    assert_eq!(a.files()["z.md"], "mine");
+    let head = State::load(&a.state).unwrap().commit.unwrap();
+    assert!(a.remote.descends(&head, &late, None).unwrap(), "the head only moved forward, over B's commit");
+    // Another device on the list takes the set-aside head as it is.
+    let c = Dev::sealed(&cloud, &token, &lib, "Phone", &va);
+    c.sync().unwrap();
+    assert!(!c.files().contains_key("y.md") && c.files()["z.md"] == "mine");
+}
+
+#[test]
+fn a_removed_devices_last_commit_from_before_stays() {
+    // B wrote, then was removed before anyone wrote again: its commit is in the epoch it had then
+    // (no older than any under it), so it may be from before its removal, and is the head still.
+    let (cloud, token, lib) = setup_sealed();
+    let (sa, sb) = (ed25519_dalek::SigningKey::from_bytes(&e2ee::random()), ed25519_dalek::SigningKey::from_bytes(&e2ee::random()));
+    let hex = |k: &ed25519_dalek::SigningKey| k.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let both = [(hex(&sa), true), (hex(&sb), true)];
+    let vb = Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32])], sb.clone()).unwrap().with_signer_keys(&both));
+    let a0 = Dev::sealed(&cloud, &token, &lib, "Mac", &Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32])], sa.clone()).unwrap().with_signer_keys(&both)));
+    a0.write("x.md", "1");
+    a0.sync().unwrap();
+    let b = Dev::sealed(&cloud, &token, &lib, "PC", &vb);
+    b.sync().unwrap();
+    b.write("y.md", "B, before it was removed");
+    b.sync().unwrap();
+    // Removed now: A has epoch 2 and B is off its list.
+    let removed = [(hex(&sa), true), (hex(&sb), false)];
+    let va = Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32]), (2, [8; 32])], sa.clone()).unwrap().with_signer_keys(&removed));
+    let a = Dev { root: vfs::TestDir::alias(a0.root.to_path_buf()), state: vfs::TestDir::alias(a0.state.to_path_buf()), remote: device(&cloud, &token, &lib, "Mac").with_vault(va) };
+    a.sync().unwrap();
+    assert_eq!(a.files()["y.md"], "B, before it was removed");
+    a.write("x.md", "2");
+    a.sync().unwrap();
+    assert_eq!(a.files()["x.md"], "2");
 }
 
 /// An encrypted library as a device writes it, for the service's tests (cloud/test/e2ee.test.ts):
@@ -1116,8 +1155,8 @@ fn keys_set_up_pair_recover_and_remove() {
     dev_c.sync().unwrap();
     assert_eq!(dev_c.files()["x.md"], "from A");
 
-    // The 24 words on a fresh device.
-    let words = rk.words(false).join(" ");
+    // The recovery code on a fresh device, typed loosely (lower case, no dashes, O for 0, l for 1).
+    let words = rk.code().unwrap().to_lowercase().replace('-', " ").replace('0', "o").replace('1', "l");
     let d = recover(&api, &e2ee::recovery::RecoveryKey::parse(&words).unwrap(), DeviceKeys::generate("dev-Restored"), "Restored").unwrap();
     let dev_d = Dev::sealed(&cloud, &token, &lib.id, "Restored", &Arc::new(d.vault(&api, &lib.id).unwrap()));
     dev_d.sync().unwrap();

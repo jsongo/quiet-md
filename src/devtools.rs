@@ -4,6 +4,7 @@
 //!   wait <ms> | key <keystroke> | type <text> | type @<file> | move x y | click x y |
 //!   dclick x y | rclick x y | drag x1 y1 x2 y2 | shot <name> | burst <name> n |
 //!   nav back | nav forward (a mouse's back / forward side button) |
+//!   rdown x y | rdragto x y | rup x y (the right button pressed, dragged, released) |
 //!   mods shift|cmd|alt|ctrl… (held for the mouse steps after it; `mods none` lets go) |
 //!   mark <text> (IME composition) | commit <text> | nkey <keystroke> (a native
 //!   key press through AppKit, so the active input method sees it) |
@@ -25,6 +26,8 @@
 //!   url <quietmd://…> | url @<file> (a link handed over as `quiet open` hands one, or the one in that file; logs the block selected after it) |
 //!   origin board | origin window (the points of the mouse and file steps after it count from the open
 //!   画板's top-left corner, or again from the window's; no board open ends the run with exit code 3)
+//!   board-state <label> (logs the open 画板's tool, viewport, selection, line editor and menu, and its canvas aids) |
+//!   board-focus (logs the open 画板's tool, popup, dialogs and where the keys are) |
 //!   filedrag x y <path>[|<path>...] / filedrop x y / fileleave (files dragged in from the Finder) |
 //!   downat / dragat / upat / moveat <name> [fx fy] (down, dragto, up or move at `fx fy` of a tracked
 //!   control's or sidebar row's size from its top-left; default its middle)
@@ -41,6 +44,7 @@
 
 mod priority;
 mod board_reload;
+mod board_state;
 
 use gpui::*;
 use std::sync::Mutex;
@@ -433,6 +437,57 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                     continue
                 }
+                // `update`: 检查更新 at once, waits up to a minute for the package to be staged, logs
+                // `update-restart epoch-ms <ms>` and restarts into it as the 重启 button does
+                // (tools/perf/update_restart.py times what follows from outside).
+                "update" => {
+                    cx.update(|cx| if matches!(crate::update::state(cx), crate::update::State::Idle | crate::update::State::Failed(_)) { crate::update::check(true, cx) });
+                    let end = Instant::now() + Duration::from_secs(60);
+                    while Instant::now() < end && !cx.update(|cx| matches!(crate::update::state(cx), crate::update::State::Ready(..))) {
+                        cx.background_executor().timer(Duration::from_millis(20)).await;
+                    }
+                    eprintln!("devtools: update-restart epoch-ms {:.1}", epoch_ms());
+                    cx.update(crate::update::install);
+                    continue
+                }
+                // `trace <ms> <label> [<lines> <count> <gap ms>]`: draws a frame every 8 ms for that
+                // long, as a 120 Hz display asks while something moves, running what waits for the
+                // next frame first (a mouse wheel's glide), and logs where the page in front is
+                // scrolled after each: `trace <label> <ms since start> <y>`, the settings page's or the
+                // document's offset. With the numbers, `count` notches of `lines` (as `notch`, at the
+                // window's middle) go in from the start, `gap` ms apart.
+                "trace" => {
+                    let mut it = rest.split_whitespace();
+                    let ms: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(300);
+                    let label = it.next().unwrap_or("").to_string();
+                    let n: Vec<f32> = it.filter_map(|v| v.parse().ok()).collect();
+                    let (lines, count, gap) = (n.first().copied().unwrap_or(0.), n.get(1).copied().unwrap_or(0.) as u32, n.get(2).copied().unwrap_or(50.));
+                    let start = Instant::now();
+                    let end = start + Duration::from_millis(ms);
+                    let mut sent = 0;
+                    loop {
+                        if sent < count && start.elapsed().as_secs_f32() * 1e3 >= sent as f32 * gap {
+                            sent += 1;
+                            let _ = handle.update(cx, |_, window, cx| {
+                                let s = window.viewport_size();
+                                let event = ScrollEvent { position: point(s.width / 2., s.height / 2.), delta: ScrollDelta::Lines(point(0., -lines)), modifiers: held(), ..Default::default() };
+                                window.dispatch_event(PlatformInput::Scroll(event), cx);
+                            });
+                        }
+                        if Instant::now() >= end { break }
+                        cx.background_executor().timer(Duration::from_millis(8)).await;
+                        let y = handle.update(cx, |root, window, cx| {
+                            window.run_next_frame_callbacks(cx);
+                            if window.needs_draw() { window.draw(cx).clear(cx); }
+                            let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                            let w = ws.read(cx);
+                            Some(if w.view == crate::app::View::Settings { -f32::from(w.settings_scroll.offset().y) }
+                                 else { f32::from(w.editor.as_ref()?.read(cx).list.scroll_px_offset_for_scrollbar().y).abs() })
+                        }).ok().flatten();
+                        eprintln!("devtools: trace {label} {:.1} {}", start.elapsed().as_secs_f64() * 1e3, y.map_or("none".into(), |y| format!("{y:.1}")));
+                    }
+                    continue
+                }
                 "caret" => {
                     let at = handle.update(cx, |root, _, cx| {
                         let ws = root.downcast::<crate::app::Workspace>().ok()?;
@@ -697,9 +752,26 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 ws.update(cx, |ws, window, cx| priority::step(rest, ws, window, cx)).unwrap();
                 continue;
             }
+            // `board-focus`: the open board's tool, popup, dialogs and where the keys are (for keyboard checks)
+            if cmd == "board-focus" {
+                let ws = handle.downcast::<crate::app::Workspace>().unwrap();
+                ws.update(cx, |ws, window, cx| {
+                    if window.needs_draw() { window.draw(cx).clear(cx); }
+                    match ws.editor.as_ref().and_then(|e| e.read(cx).board_view()) {
+                        Some(b) => eprintln!("devtools: board-focus {}", crate::board::chrome::devtools_state(&b, window, cx)),
+                        None => eprintln!("devtools: board-focus none"),
+                    }
+                }).unwrap();
+                continue;
+            }
             if cmd == "check-board-reload" {
                 let ws = handle.downcast::<crate::app::Workspace>().unwrap();
                 ws.update(cx, |ws, window, cx| board_reload::step(rest, ws, window, cx)).unwrap();
+                continue;
+            }
+            if cmd == "board-state" {
+                let ws = handle.downcast::<crate::app::Workspace>().unwrap();
+                ws.update(cx, |ws, _, cx| board_state::step(rest.trim(), ws, cx)).unwrap();
                 continue;
             }
             if cmd == "check-save-safety" {
@@ -807,6 +879,27 @@ fn flush_frames() {
 /// A click or key just sent (`FDL_FRAMES`): the next frame logs how long after it it was
 /// painted (`devtools: step <step> to frame <ms>`), the handler's work included.
 static STEP: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// The wall clock in ms since 1970, for lining up what several processes log.
+pub fn epoch_ms() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64() * 1e3) }
+
+/// With `FDL_FRAMES`: `<what> epoch-ms <ms>`, for timing what happens across processes.
+pub fn mark(what: &str) { if frames_on() { eprintln!("devtools: {what} epoch-ms {:.1}", epoch_ms()) } }
+
+/// When the kernel started this process (macOS; 0 elsewhere), on [`epoch_ms`]'s clock.
+fn exec_epoch_ms() -> f64 {
+    #[cfg(target_os = "macos")]
+    {
+        // proc_bsdinfo (sys/proc_info.h, 136 bytes): pbi_start_tvsec and _tvusec end it.
+        unsafe extern "C" { fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut u8, size: i32) -> i32; }
+        let mut info = [0u8; 136];
+        if unsafe { proc_pidinfo(std::process::id() as i32, 3, 0, info.as_mut_ptr(), 136) } == 136 {
+            let at = |o: usize| u64::from_ne_bytes(info[o..o + 8].try_into().unwrap_or_default()) as f64;
+            return at(120) * 1e3 + at(128) / 1e3;
+        }
+    }
+    0.
+}
+
 static FIRST_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Called first thing in the root's render.
@@ -823,8 +916,7 @@ pub fn frame_probe() -> Option<AnyElement> {
         let instr = instructions().saturating_sub(FRAME_INSTR.with(|i| i.get())) as f64 / 1e6;
         // The first frame at once, with the wall clock, for timing a launch from outside.
         if FIRST_FRAME.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64() * 1e3);
-            eprintln!("devtools: first-frame epoch-ms {epoch:.1} draw {:.2}", t0.elapsed().as_secs_f64() * 1e3);
+            eprintln!("devtools: first-frame epoch-ms {:.1} draw {:.2} exec epoch-ms {:.1}", epoch_ms(), t0.elapsed().as_secs_f64() * 1e3, exec_epoch_ms());
         }
         if let Some((step, at)) = STEP.lock().unwrap().take() { frame_log(format!("devtools: step {step} to frame {:.2}", at.elapsed().as_secs_f64() * 1e3)); }
         frame_log(format!("devtools: frame-time {:.4} draw {:.2} gap {gap:.2} minstr {instr:.2}", since_launch(t0), t0.elapsed().as_secs_f64() * 1e3));
@@ -872,7 +964,7 @@ fn shifted(cmd: &str, rest: &str) -> String {
     let (ox, oy) = *ORIGIN.lock().unwrap();
     if (ox, oy) == (0., 0.) { return rest.to_string() }
     let points = match cmd {
-        "move" | "click" | "dclick" | "rclick" | "down" | "dragto" | "up" | "mdown" | "mdragto" | "mup" | "wheel" | "pinch" | "glide" | "scroll" | "filedrag" | "filedrop" => 1,
+        "move" | "click" | "dclick" | "rclick" | "down" | "dragto" | "up" | "mdown" | "mdragto" | "mup" | "rdown" | "rdragto" | "rup" | "wheel" | "pinch" | "glide" | "scroll" | "filedrag" | "filedrop" => 1,
         "drag" => 2,
         "bench" => {
             let (n, step) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
@@ -945,6 +1037,7 @@ mod native {
     pub const RIGHT_DOWN: u64 = 3;
     pub const RIGHT_UP: u64 = 4;
     pub const LEFT_DRAGGED: u64 = 6;
+    pub const RIGHT_DRAGGED: u64 = 7;
     pub const OTHER_DOWN: u64 = 25;
     pub const OTHER_UP: u64 = 26;
     pub const OTHER_DRAGGED: u64 = 27;
@@ -1202,12 +1295,13 @@ mod native {
                 eventNumber: 0isize
                 clickCount: clicks
                 pressure: 1.0f32];
-            // the middle button: `mouseEventWithType` leaves the button
+            // the middle and right buttons: `mouseEventWithType` leaves the button
             // number 0 (left); set it on the CGEvent and rebuild the NSEvent
-            let ev: *mut Object = if matches!(kind, OTHER_DOWN | OTHER_UP | OTHER_DRAGGED) {
+            let button = match kind { OTHER_DOWN | OTHER_UP | OTHER_DRAGGED => 2, RIGHT_DOWN | RIGHT_UP | RIGHT_DRAGGED => 1, _ => 0 };
+            let ev: *mut Object = if button != 0 {
                 unsafe extern "C" { fn CGEventSetIntegerValueField(event: *mut std::ffi::c_void, field: u32, value: i64); }
                 let cg: *mut std::ffi::c_void = msg_send![ev, CGEvent];
-                CGEventSetIntegerValueField(cg, 3, 2); // kCGMouseEventButtonNumber
+                CGEventSetIntegerValueField(cg, 3, button); // kCGMouseEventButtonNumber
                 msg_send![class!(NSEvent), eventWithCGEvent: cg]
             } else { ev };
             // Deliver straight to the view: going through `-[NSWindow sendEvent:]`
@@ -1218,6 +1312,7 @@ mod native {
                 RIGHT_DOWN => msg_send![view, rightMouseDown: ev],
                 RIGHT_UP => msg_send![view, rightMouseUp: ev],
                 LEFT_DRAGGED => msg_send![view, mouseDragged: ev],
+                RIGHT_DRAGGED => msg_send![view, rightMouseDragged: ev],
                 OTHER_DOWN => msg_send![view, otherMouseDown: ev],
                 OTHER_UP => msg_send![view, otherMouseUp: ev],
                 OTHER_DRAGGED => msg_send![view, otherMouseDragged: ev],
@@ -1286,6 +1381,10 @@ fn mouse_step(view: usize, cmd: &str, n: &[f32]) -> bool {
         "mdown" if n.len() >= 2 => { send(view, MOVED, n[0], n[1], 0); send(view, OTHER_DOWN, n[0], n[1], 1) }
         "mdragto" if n.len() >= 2 => send(view, OTHER_DRAGGED, n[0], n[1], 1),
         "mup" if n.len() >= 2 => send(view, OTHER_UP, n[0], n[1], 1),
+        // the right button held down: `rdown`, `rdragto`, `rup`
+        "rdown" if n.len() >= 2 => { send(view, MOVED, n[0], n[1], 0); send(view, RIGHT_DOWN, n[0], n[1], 1) }
+        "rdragto" if n.len() >= 2 => send(view, RIGHT_DRAGGED, n[0], n[1], 1),
+        "rup" if n.len() >= 2 => send(view, RIGHT_UP, n[0], n[1], 1),
         _ => return false,
     }
     true
@@ -1450,6 +1549,16 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                 window.dispatch_event(PlatformInput::Scroll(event), cx);
             }
         }
+        // `notch x y n`: a mouse wheel's notch, n lines (positive reveals what is below), as a
+        // wheel without precise deltas sends them; `wheelglide on|off`: whether notches glide in.
+        "notch" => {
+            let n = nums(rest);
+            if n.len() >= 3 {
+                let event = ScrollEvent { position: point(px(n[0]), px(n[1])), delta: ScrollDelta::Lines(point(0., -n[2])), modifiers: held(), ..Default::default() };
+                window.dispatch_event(PlatformInput::Scroll(event), cx);
+            }
+        }
+        "wheelglide" => gpui::set_wheel_glide(rest.trim() != "off"),
         "pinch" => {
             let n = nums(rest);
             if n.len() >= 3 {

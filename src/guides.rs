@@ -77,7 +77,7 @@ fn put_away_now(root: &Path) -> std::io::Result<()> {
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
-    { move_into(root, &dirs::data_local_dir().unwrap_or_else(fs::temp_dir).join("quiet-md").join("removed")) }
+    { move_into(root, &fdl_core::app_dirs::data_local().unwrap_or_else(fs::temp_dir).join("quiet-md").join("removed")) }
     #[cfg(target_family = "wasm")]
     { let _ = root; Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no Trash to put it in")) }
 }
@@ -113,6 +113,7 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("show the file in the Finder,", "show the file in File Explorer,"),
     ("what you see in the Finder is what the sidebar shows.", "what you see in File Explorer is what the sidebar shows."),
     ("you put into the folder in the Finder show up", "you put into the folder in File Explorer show up"),
+    ("a file in its app and a folder in the Finder;", "a file in its app and a folder in File Explorer;"),
     ("a project banner from your Mac.", "a project banner from your computer."),
     ("<h2>Move to another Mac</h2><ol><li>Quit Quiet on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet on the old computer with"),
     ("Copy the complete documents folder into Documents on the new Mac.", "Copy the complete documents folder into Documents on the new computer."),
@@ -123,6 +124,10 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("<code>⌃ ⌘ T</code>", "<code>Alt+Shift+T</code>"),
     // 专注模式 is Ctrl+Shift+Enter off the Mac (focus.rs: Ctrl+. is the input method's); for the Chinese guides too
     ("<code>⌘ .</code>", "<code>Ctrl+Shift+Enter</code>"),
+    // 上层文件夹 is Alt+↑ off the Mac, in a document too (Ctrl+↑ stays the editor's)
+    ("Press <code>⌘ ↑</code> (Go › Enclosing Folder) to go up to the folder a document is in, or from a folder page to the folder above it, as in the Finder; while you type in a document, <code>⌘ ↑</code> moves to its start instead.",
+     "Press <code>Alt+↑</code> (Go › Enclosing Folder) to go up to the folder a document is in, or from a folder page to the folder above it, as in File Explorer."),
+    ("<code>⌘ ↑</code></p></td><td><p>Enclosing folder", "<code>Alt+↑</code></p></td><td><p>Enclosing folder"),
     // The system-wide quick-note shortcut exists on macOS only.
     ("<p>A global shortcut can open a small note window while you are using another app. Write the thought down, then close the window; it is saved with your documents.</p><ul><li>The global shortcut is on from the start: <code>⌥ Space</code>. If another app already uses it, choose another combination in Settings › Shortcuts, such as <code>⌥ ⇧ Space</code>, or clear it there to turn it off. Registration failures are shown in settings.</li>",
      "<p>A note window is a small window of its own for writing a thought down. Close it when you are done; the note is saved with your documents.</p><ul>"),
@@ -137,6 +142,7 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("在访达中，也可以用“打开方式 › Quiet”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet”打开。"),
     ("在访达中显示该文件，", "在文件资源管理器中显示该文件，"),
     ("你在访达里看到的，就是侧栏里显示的。", "你在文件资源管理器里看到的，就是侧栏里显示的。"),
+    ("文件夹在访达里打开；", "文件夹在文件资源管理器里打开；"),
     ("在访达中放进这个文件夹", "在文件资源管理器中放进这个文件夹"),
     ("可以使用 Mac 里的照片、插画或项目横幅。", "可以使用电脑里的照片、插画或项目横幅。"),
     ("<h2>迁移到另一台 Mac</h2><ol><li>在旧 Mac 上按", "<h2>迁移到另一台电脑</h2><ol><li>在旧电脑上按"),
@@ -144,6 +150,9 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("只要“文稿”文件夹在时间机器的备份范围内，它也会一并受到保护。", "只要“文档”文件夹在你的备份范围内，它也会一并受到保护。"),
     ("按下新的组合键，需包含 Command、Control 或 Option。", "按下新的组合键，需包含 Ctrl 或 Alt。"),
     ("按住 <code>⌥</code> 点击，可以一并展开或收起里面的所有文件夹。", "按住 <code>Alt</code> 点击，可以一并展开或收起里面的所有文件夹。"),
+    ("按 <code>⌘ ↑</code>（前往 › 上层文件夹）回到文档所在的文件夹，在文件夹页里按就回到上一层，和访达一样；在文档里打字时，<code>⌘ ↑</code> 仍是移到文首。",
+     "按 <code>Alt+↑</code>（前往 › 上层文件夹）回到文档所在的文件夹，在文件夹页里按就回到上一层，和文件资源管理器一样。"),
+    ("<code>⌘ ↑</code></p></td><td><p>上层文件夹", "<code>Alt+↑</code></p></td><td><p>上层文件夹"),
     // The system-wide quick-note shortcut exists on macOS only.
     ("<p>使用全局快捷键，即使正在用别的应用，也能随时打开一个小笔记窗口。记下想法后关闭窗口即可，笔记会和你的文档保存在一起。</p><ul><li>全局快捷键默认就开着：<code>⌥ Space</code>。如果已被其他应用占用，可以在 设置 › 快捷键 中换一个组合，比如 <code>⌥ ⇧ Space</code>；不需要时也可以在那里清除。注册失败时，设置中会显示提示。</li>", "<p>笔记窗口是一个独立的小窗口，用来随手记下想法。写完关闭即可，笔记会和你的文档保存在一起。</p><ul>"),
 ];
@@ -265,7 +274,7 @@ mod tests {
     #[test]
     fn only_the_guides_as_seeded_are_pristine() {
         for chinese in [false, true] {
-            let root = fdl_core::vfs::temp_dir().join(format!("qmd-pristine-{}", uuid::Uuid::new_v4()));
+            let root = fdl_core::vfs::TestDir::new("qmd-pristine");
             super::initialize(&root, chinese).unwrap();
             assert!(super::pristine(&root), "seeded");
             // The app's caches don't count.
@@ -290,7 +299,7 @@ mod tests {
             assert!(!super::pristine(&root), "trash");
             fdl_core::vfs::remove_dir_all(&root).unwrap();
         }
-        let empty = fdl_core::vfs::temp_dir().join(format!("qmd-pristine-{}", uuid::Uuid::new_v4()));
+        let empty = fdl_core::vfs::TestDir::new("qmd-pristine");
         fdl_core::vfs::create_dir_all(&empty).unwrap();
         assert!(!super::pristine(&empty), "an empty folder isn't the guides");
         fdl_core::vfs::remove_dir_all(&empty).unwrap();
@@ -298,7 +307,7 @@ mod tests {
 
     #[test]
     fn existing_library_is_never_reseeded() {
-        let root = fdl_core::vfs::temp_dir().join(format!("qmd-guides-{}", uuid::Uuid::new_v4()));
+        let root = fdl_core::vfs::TestDir::new("qmd-guides");
         super::initialize(&root, false).unwrap();
         let all = docs(&root);
         let first = all[0].clone();
@@ -340,14 +349,14 @@ mod tests {
     }
 
     fn seeded_library_opens(chinese: bool) {
-        let root = fdl_core::vfs::temp_dir().join(format!("qmd-guides-open-{}", uuid::Uuid::new_v4()));
+        let root = fdl_core::vfs::TestDir::new("qmd-guides-open");
         super::seed(&root, chinese).unwrap();
         let quiet = root.join(crate::store::INTERNAL);
         let me = crate::store::device().id;
         assert_eq!(fdl_core::vfs::read_dir(quiet.join("meta")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>(), std::slice::from_ref(&me));
         let shared = || (tree(&quiet.join("meta")), fdl_core::vfs::read(quiet.join("format.json")).unwrap());
         let before = shared();
-        let mut store = crate::store::Store::open_at(root.clone()).unwrap();
+        let mut store = crate::store::Store::open_at(root.to_path_buf()).unwrap();
         let list = store.list();
         assert!(store.warnings.is_empty(), "{:?}", store.warnings);
         // This computer's caches (`.quiet/local/`) aside.
@@ -459,8 +468,8 @@ mod tests {
     /// Copies launched together on a new library: one seeds it, none fails.
     #[test]
     fn simultaneous_first_launches() {
-        let root = fdl_core::vfs::temp_dir().join(format!("fdl-guides-{}", uuid::Uuid::new_v4()));
-        let runs: Vec<_> = (0..4).map(|_| { let root = root.clone(); std::thread::spawn(move || super::initialize(&root, false)) }).collect();
+        let root = fdl_core::vfs::TestDir::new("fdl-guides");
+        let runs: Vec<_> = (0..4).map(|_| { let root = root.to_path_buf(); std::thread::spawn(move || super::initialize(&root, false)) }).collect();
         for r in runs { r.join().unwrap().unwrap(); }
         let count = super::FILES.iter().filter(|(n, _)| super::is_doc(n)).count();
         assert!(count > 0);

@@ -38,7 +38,7 @@ const LIFE_ACTION: f32 = 6.;
 /// `lasting`: until a button closes it (Sonner's `duration: Infinity`), an hour in effect.
 const LIFE_LASTING: f32 = 3600.;
 const FADE: f32 = 0.3;
-/// A phone's: below the window's header, clear of the path in it (a toast over the breadcrumbs hid
+/// A phone's: below the window's header (and the status bar above it), clear of the path in it (a toast over the breadcrumbs hid
 /// where a move went), above the keyboard.
 const TOP: f32 = crate::app::HEADER_H + 8.;
 /// Elsewhere at the bottom, Sonner's `bottom-center` and its offset: under the header a toast
@@ -65,7 +65,8 @@ impl Toast {
     /// A ✕ on the top-left corner (Sonner's `closeButton`).
     pub fn close_button(mut self) -> Self { self.close = true; self }
     fn same(&self, o: &Toast) -> bool { self.tone == o.tone && self.title == o.title && self.description == o.description && self.action.as_ref().map(|a| &a.0) == o.action.as_ref().map(|a| &a.0) }
-    fn life(&self) -> f32 { if self.lasting { LIFE_LASTING } else if self.action.is_some() { LIFE_ACTION } else { LIFE } }
+    /// A phone's are shorter (3 s, 4 s with an action) and go on a tap (#644: an undo bar stayed over the page).
+    fn life(&self) -> f32 { if self.lasting { LIFE_LASTING } else if self.action.is_some() { LIFE_ACTION - if super::touch() { 2. } else { 0. } } else { LIFE - if super::touch() { 1. } else { 0. } } }
 
     /// The card. `close` closes it (the ✕, and after the action); `id` keeps its buttons apart.
     fn card(&self, id: u64, close: Option<Run>, window: &Window) -> Stateful<Div> {
@@ -79,6 +80,7 @@ impl Toast {
         div().id(("toast", id as usize)).relative().w(px(WIDTH)).flex().items_center().gap(px(6.)).px(px(g.toast_px)).py(px(g.toast_py)).rounded(px(g.toast_r))
             .bg(color::popover()).shadow(shadow::toast())
             .font_family(crate::theme::ui_family()).text_size(px(13.)).line_height(px(super::text::SM_LINE)).text_color(color::foreground())
+            .when(super::touch(), |d| { let close = close.clone(); d.on_click(move |_, window, cx| if let Some(c) = &close { c(window, cx) }) })
             .child(icon(mark, 16., color::foreground()).flex_none())
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(text(&self.title))
@@ -241,7 +243,10 @@ fn close(window: &mut Window, id: u64, cx: &mut App) {
 }
 
 /// The pointer came onto the stack or left it: spread it out and stop every clock, or go on.
+/// Not on a touch screen: a finger that tapped the stack leaves no pointer to come off it, and the
+/// clocks stopped for good (#644).
 fn hover(window: AnyWindowHandle, on: bool, cx: &mut App) {
+    if super::touch() { return }
     let Some(s) = cx.default_global::<Toaster>().stacks.get_mut(&window.window_id()) else { return };
     s.over = on;
     for l in s.live.iter_mut().filter(|l| !l.clock.closing) { if on { l.clock.stop() } else { l.clock.go() } }
@@ -301,7 +306,7 @@ pub fn toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .capture_any_mouse_down(|_, window, cx| take_focus(window, cx))
         .on_key_down(|e, window, cx| if e.keystroke.key == "escape" && dismiss_front(window, cx) { cx.stop_propagation() })
         .child(stack_el);
-    let at = match BOTTOM { Some(b) => anchored().anchor(Anchor::BottomLeft).position(point(px(0.), window.viewport_size().height - px(b))), None => anchored().position(point(px(0.), px(TOP))) };
+    let at = match BOTTOM { Some(b) => anchored().anchor(Anchor::BottomLeft).position(point(px(0.), window.viewport_size().height - px(b))), None => anchored().position(point(px(0.), px(TOP) + window.insets().safe_area.top)) };
     Some(deferred(at.position_mode(AnchoredPositionMode::Window)
         .child(div().w(vw).flex().justify_center().child(area))).with_priority(20).into_any_element())
 }

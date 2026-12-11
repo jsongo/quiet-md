@@ -69,7 +69,7 @@ pub enum E2eeAct {
     Remove(String),
     /// 导出恢复码's reminder waved away.
     Dismiss,
-    /// 用恢复码找回: this device gets the keys with the account's recovery words.
+    /// 用恢复码找回: this device gets the keys with the account's recovery code.
     Recover(String),
     /// 忽略 a request to join that isn't the person's.
     Ignore(String),
@@ -124,6 +124,24 @@ pub fn init(cx: &mut App) {
 /// the account's folders (`ui::mobile`), and holds only folders from the cloud.
 pub fn sync_first() -> bool { cfg!(mobile) }
 
+/// Whether the ways to start using a server of one's own show (cloud-self-host.md): deploying, connecting,
+/// a scanned 添加设备 code or `quietmd://` link, 添加设备 itself. On since 0.2.8; `QUIET_SELFHOST=0` hides
+/// them (in the web client `?selfhost=0` once, kept in localStorage; `?selfhost=1` shows them again).
+/// A device already on its own server keeps it, and can go back to Quiet's.
+pub fn selfhost_entries() -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var("QUIET_SELFHOST").map_or(true, |v| v != "0")) }
+    #[cfg(target_family = "wasm")]
+    {
+        let Some(w) = web_sys::window() else { return true };
+        let Some(s) = w.local_storage().ok().flatten() else { return true };
+        let q = w.location().search().unwrap_or_default();
+        if q.contains("selfhost=0") { let _ = s.set_item("quiet.selfhost", "0"); }
+        if q.contains("selfhost=1") { let _ = s.remove_item("quiet.selfhost"); }
+        s.get_item("quiet.selfhost").ok().flatten().as_deref() != Some("0")
+    }
+}
+
 /// The page is app.quiet.md's web client (always false on the desktop).
 pub fn web_client() -> bool {
     #[cfg(target_family = "wasm")]
@@ -151,6 +169,23 @@ impl Cloud {
 
     /// The folder's sync, if sync is on for it.
     pub fn folder<'a>(key: &str, cx: &'a App) -> Option<&'a FolderSync> { Self::status(cx).folders.iter().find(|f| f.key == key && f.library.is_some()) }
+
+    /// A made-up status (`QUIET_CLOUD_FAKE`) lends its folders' states to the sidebar's top-level
+    /// folders `tops` (key, name), in order, as 设置 › 同步 does, so a harness run shows each mark.
+    pub fn is_fake(cx: &App) -> bool { cx.global::<Cloud>().fake }
+    pub fn lend_fake(tops: &[(String, String, PathBuf, Option<String>)], cx: &mut App) {
+        let c = cx.global::<Cloud>();
+        if !c.fake || c.status.folders.iter().zip(tops).all(|(f, t)| f.key == t.0) { return }
+        let tops: Vec<(String, String)> = tops.iter().map(|t| (t.0.clone(), t.1.clone())).collect();
+        Self::set(cx, |s| for (f, t) in s.folders.iter_mut().zip(&tops) {
+            let old = f.library.take();
+            (f.key, f.name) = t.clone();
+            // keep encryption on the folder that had it: its library id follows the key
+            let enc = old.as_ref().is_some_and(|l| s.e2ee.encrypted.contains(l));
+            f.library = old.map(|_| format!("lib-{}", f.key));
+            if enc { s.e2ee.encrypted.push(format!("lib-{}", f.key)) }
+        });
+    }
 
     fn set(cx: &mut App, f: impl FnOnce(&mut CloudStatus)) { cx.update_global::<Cloud, _>(|c, _| f(&mut c.status)) }
 
@@ -262,20 +297,19 @@ impl Cloud {
         if cx.global::<Cloud>().off { return Task::ready(Err(String::new())) }
         backend::set_recovery_password(password, cx)
     }
-    /// 导出恢复码, once asked (each export makes a new code; the one before stops working): the words in a dialog to
-    /// copy, in the first window, when the service has made them.
+    /// 导出恢复码, once asked (each export makes a new code; the one before stops working): the code in a dialog to
+    /// copy, in the first window, when the service has made it.
     pub fn export_recovery(cx: &mut App) {
-        let chinese = matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw);
-        let show = |words: String, cx: &mut App| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-            let _ = h.update(cx, |w, _, cx| { w.confirm = Some(crate::app::Confirm::Space(ui::space::Ask::Recovery { words })); cx.notify() });
+        let show = |code: String, cx: &mut App| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let _ = h.update(cx, |w, _, cx| { w.confirm = Some(crate::app::Confirm::Space(ui::space::Ask::Recovery { code })); cx.notify() });
         };
-        if cx.global::<Cloud>().fake { return show(if chinese { "安 静 笔 记 云 端 加 密 恢 复 码 示 例 文 字 二 十 四 个 字 词 用 来 演 示" } else { "quiet notes cloud end to end recovery words sample shown here only for the panel twenty four words in all" }.into(), cx) }
+        if cx.global::<Cloud>().fake { return show("Q7T2-9KXM-4HDR-PZ8C-W3NB-6FJV-E5AG".into(), cx) }
         if cx.global::<Cloud>().off { return }
-        let task = backend::new_recovery_words(chinese, cx);
+        let task = backend::new_recovery_code(cx);
         cx.spawn(async move |cx| {
             let r = task.await;
             cx.update(|cx| match r {
-                Ok(words) => show(words, cx),
+                Ok(code) => show(code, cx),
                 Err(e) => backend::failed(crate::localized_format!("没能导出恢复码：{}", "Couldn’t export a recovery code: {}", e), cx),
             })
         }).detach();
@@ -412,13 +446,71 @@ impl Cloud {
         cx.background_spawn(async { Ok(vec![]) })
     }
 
+    // ---- a server of one's own (docs/design/cloud-self-host.md); the desktop's (the web client and phones connect with a link)
+
+    /// Shows connecting to or deploying a server of one's own (Settings › Sync › 自己的服务器); one connected before is gone back to.
+    pub fn use_own(cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Choose)); return }
+        real!(cx, backend::use_own(cx));
+    }
+    /// Back to Quiet's service (its sign-in and folders as they were).
+    pub fn use_official(cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| { s.setup = None; s.server = None }); return }
+        real!(cx, backend::use_server(None, cx));
+    }
+    /// A connection link from outside (a scanned QR code, a `quietmd://` link): the Sync page (a phone's
+    /// sign-in screen) asks whether to connect to its server.
+    pub fn offer(link: &str, cx: &mut App) {
+        if !selfhost_entries() { return }
+        let link = link.to_string();
+        Self::set(cx, |s| s.setup = Some(Setup::Offer { link: link.clone() }));
+        real!(cx, backend::offer(link, cx));
+    }
+    /// Cloudflare's token page opened: the Sync page waits for the token (`Setup::Token`).
+    pub fn await_token(cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Token { china: false })); return }
+        real!(cx, backend::await_token(cx));
+    }
+    /// Connects with a connection link (or address and key), as pasted.
+    pub fn connect(text: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Connecting)); return }
+        real!(cx, backend::connect(text, cx));
+    }
+    /// Deploys the server to the Cloudflare account of `token` (on `domain` too, when given), then connects.
+    pub fn deploy(token: &str, domain: Option<String>, cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Deploying { step: 2, of: 6 })); return }
+        #[cfg(not(target_family = "wasm"))]
+        real!(cx, backend::deploy(token, domain, cx));
+        #[cfg(target_family = "wasm")]
+        let _ = (token, domain);
+    }
+    /// A one-time link (and its QR code) to add another device.
+    pub fn pair_device(cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Link { link: "https://quiet-sync.han.workers.dev/pair#qp_fake000000000000000000000".into(), app_link: "quietmd://open?view=sync&connect=https%3A%2F%2Fquiet-sync.han.workers.dev%2Fpair%23qp_fake000000000000000000000".into(), expires: Some(fdl_core::remote::cloud::now() + 600_000), key: false })); return }
+        real!(cx, backend::pair_device(cx));
+    }
+    /// A new server key; the old link stops working.
+    pub fn rotate_key(cx: &mut App) { real!(cx, backend::rotate_key(cx)); }
+    /// Brings the server to this version of Quiet.
+    pub fn upgrade_server(cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))]
+        real!(cx, backend::upgrade_server(cx));
+        #[cfg(target_family = "wasm")]
+        let _ = cx;
+    }
+    /// Closes a link shown or a failure.
+    pub fn dismiss_setup(cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = None); return }
+        real!(cx, backend::dismiss_setup(cx));
+    }
+
     /// One of `QUIET_CLOUD_FAKE`'s made-up states, for the 组件库 panel.
     pub fn sample(state: &str) -> CloudStatus { fake_status(state) }
 }
 
 fn fake_status(state: &str) -> CloudStatus {
     let account = AccountState::SignedIn { email: "han.meimei@example.com".into(), name: "Han Meimei".into(), picture: None };
-    let usage = Some(Usage { current: 312 << 20, history: 41 << 20, quota: 2 << 30 });
+    let usage = Some(Usage { current: 312 << 20, history: 41 << 20, quota: 2 << 30, pending: 0 });
     let folder = |key: &str, name: &str, state: SyncState, on: bool| FolderSync { key: key.into(), name: name.into(), library: on.then(|| format!("lib-{key}")), state, conflicts: 0 };
     let now = fdl_core::remote::cloud::now();
     let device = |id: &str, kind: &str, name: &str, version: &str, last_seen: u64, current: bool| fdl_core::remote::cloud::api::Session { id: id.into(), kind: kind.into(), device_name: name.into(), platform: String::new(), app_version: version.into(), created: last_seen, last_seen, current };
@@ -460,6 +552,8 @@ fn fake_status(state: &str) -> CloudStatus {
         "e2ee-waiting" | "e2ee-asking" => {
             let mut s = fake_status("synced");
             s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], pairing: Some(Pairing::Asking { digits: (state == "e2ee-asking").then(|| "4729".into()) }), ..Default::default() };
+            // two encrypted folders this device can't name yet: locked, not downloaded
+            s.elsewhere = ["lib-x1", "lib-x2"].map(|id| fdl_core::remote::cloud::api::Library { id: id.into(), enc: Some(fdl_core::remote::cloud::api::ENC_E2EE.into()), meta: Some("sealed".into()), files: 12, bytes: 3 << 20, ..Default::default() }).to_vec();
             s
         }
         "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![], ..Default::default() },
@@ -476,7 +570,7 @@ fn fake_status(state: &str) -> CloudStatus {
                 history_deleted: am(97, 3), history_internal: Amount { bytes: 12 << 10, files: 9 }, history_age: Ages { d7: 140 << 20, d30: 112 << 20, d90: 20 << 20 },
                 duplicates: Duplicates { groups: 2, files: 5, bytes: 24 << 20 } };
             let old = LibrarySpace { id: "lib-old".into(), name: "Old drafts".into(), deleted: Some(now - 2 * 86_400_000), current: am(3, 214), ..Default::default() };
-            let usage = Usage { current: 1900 << 20, history: 148 << 20, quota: 2 << 30 };
+            let usage = Usage { current: 1100 << 20, history: 660 << 20, quota: 2 << 30, pending: 650 << 20 };
             let file = |path: &str, mb: f64, versions: u64, history: u64| SpaceFile { path: path.into(), size: (mb * 1048576.) as u64, sha: Some("s".into()), time: now - 3 * 86_400_000, versions, history_bytes: history, deleted: false, copies: 1, group: None };
             let open = fdl_core::remote::cloud::status::SpaceOpen { library: "lib-k1".into(), total: 655,
                 items: vec![file(".assets/9a1c04e2-旅行视频.mov", 210., 1, 0), file(".assets/IMG_2041.HEIC", 18.4, 2, 16 << 20), file(".assets/files/7c21e9/扫描件.pdf", 12.3, 1, 0), file(".assets/6191bdf9-研究地图.png", 4.3, 3, 9 << 20)],
@@ -500,10 +594,15 @@ fn fake_status(state: &str) -> CloudStatus {
             export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }),
             sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }],
             e2ee: fdl_core::remote::cloud::status::E2ee { on: true, encrypted: vec!["lib-k1".into()], recovery: true,
-                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true, via: String::new() }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), here: false, via: "recovery".into() }], ..Default::default() },
+                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true, since: 1_765_000_000_000, ..Default::default() }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), via: "recovery".into(), since: 1_765_100_000_000, ..Default::default() },
+                    E2eeDevice { id: "e3".into(), name: "Han’s MacBook Pro".into(), since: 1_765_200_000_000, ..Default::default() }], ..Default::default() },
             ..Default::default() },
     }
 }
+
+/// An end-to-end encrypted cloud folder this device can't name yet (no keys here): shown locked, never
+/// downloaded (under a made-up name it would come down as an empty 「Quiet」, then 「Quiet (2)」…).
+pub fn locked(l: &fdl_core::remote::cloud::api::Library) -> bool { l.encrypted() && l.name.is_empty() }
 
 /// Where a cloud folder named `name` goes by default: 文稿/<name>, or `<name> (2)`… when that is taken.
 /// A folder of that name holding only the guides as seeded (`guides::pristine`), synced with

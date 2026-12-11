@@ -3,7 +3,8 @@
 //! editor so the engine keeps its blocking shape. HTTP is the worker's
 //! synchronous XMLHttpRequest to the page's own origin, which carries the
 //! session cookie (`fetch` can't be waited on without SharedArrayBuffer and
-//! cross-origin isolation); the folders are kept in memory (`fdl_core::vfs`)
+//! cross-origin isolation), or across origins to a server of the person's
+//! own with a bearer token (docs/design/cloud-self-host.md §1.3); the folders are kept in memory (`fdl_core::vfs`)
 //! and, by the script, in the origin private file system. [`core`] is the
 //! logic; the rest is the binding the script calls.
 
@@ -101,17 +102,20 @@ mod bind {
 
     #[wasm_bindgen]
     impl QuietSync {
-        /// `base`: the page's origin (its `/v1` reaches the service with the session cookie);
-        /// `device`: this browser's name in commits (`Chrome on macOS`); `tab`: this tab's own mark,
-        /// added to the browser's id in its requests and its live feeds, so that another tab of the
-        /// same browser hears of this one's commits (the service echoes nothing to the device that
-        /// made one).
+        /// `origin`: the page's origin (its `/v1` reaches Quiet's service with the session cookie),
+        /// unless a server of the person's own is connected (`connect`): then that server, across
+        /// origins, with the token kept here; `device`: this browser's name in commits (`Chrome on
+        /// macOS`); `tab`: this tab's own mark, added to the browser's id in its requests and its live
+        /// feeds, so that another tab of the same browser hears of this one's commits (the service
+        /// echoes nothing to the device that made one).
         #[wasm_bindgen(constructor)]
-        pub fn new(base: &str, device: &str, tab: &str) -> Result<QuietSync, JsValue> {
+        pub fn new(origin: &str, device: &str, tab: &str) -> Result<QuietSync, JsValue> {
             console_panics();
             vfs::set_loader(load);
             keep_keys();
             let data = fdl_core::store::local_data_dir();
+            let base = super::core::server_base(&data, origin);
+            let base = base.as_str();
             // Noted from here on: this browser's id, made once, goes into OPFS with the rest (and
             // so is the same after a reload, until signing out clears the copies).
             vfs::journal(true);
@@ -121,6 +125,35 @@ mod bind {
             Ok(QuietSync { w, requester })
         }
 
+        /// Where the worker syncs: the page's origin, or a server of the person's own.
+        #[wasm_bindgen(getter)]
+        pub fn base(&self) -> String { self.w.home.base.clone() }
+        /// A server of the person's own is connected (cloud-self-host.md §1.3).
+        #[wasm_bindgen(getter)]
+        pub fn own(&self) -> bool { fdl_core::remote::cloud::local::selected(&self.w.home.data).is_some() }
+        /// The session's token on a server of one's own (the live feed offers it as a subprotocol,
+        /// the page sends it with its own calls); none for Quiet's service, whose cookie the browser keeps.
+        #[wasm_bindgen(getter)]
+        pub fn token(&self) -> Option<String> { if self.own() { self.w.home.token() } else { None } }
+
+        /// Connects this browser to a server of the person's own with a connection link: `{base}` or
+        /// `{error}`. Not over an account's copies (signed in, or a session that ended with them
+        /// here): those go first, by signing out.
+        pub fn connect(&self, link: &str) -> String {
+            if self.had_account() { return json!({ "error": { "kind": "signed_in", "message": "sign out first" } }).to_string() }
+            // Listed on the server (已连接的设备) by this browser's name, as in its commits.
+            fdl_core::store::set_device_name(&self.w.device.name);
+            match super::core::connect(&self.w.home.data, Arc::new(Xhr { device: String::new() }), link) { Ok(base) => json!({ "base": base }).to_string(), Err(e) => err(&e).to_string() }
+        }
+
+        /// The protocol this engine speaks (`api::PROTOCOL`): the live feed's `?protocol=`, as a
+        /// browser's WebSocket can't send the header; an encrypted library's feed needs 3.
+        #[wasm_bindgen(getter)]
+        pub fn protocol(&self) -> u32 { fdl_core::remote::cloud::api::PROTOCOL }
+        /// This browser holds device keys: false again once another device removed it (the
+        /// engine let them go), and the script asks `keys` to ask to be let in again.
+        #[wasm_bindgen(getter)]
+        pub fn has_keys(&self) -> bool { self.w.home.device_keys().is_some() }
         #[wasm_bindgen(getter)]
         pub fn device_id(&self) -> String { self.w.device.id.clone() }
         #[wasm_bindgen(getter)]
@@ -247,6 +280,8 @@ mod bind {
         pub fn keys(&mut self) -> String { match self.w.keys() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         pub fn ask_step(&mut self) -> String { match self.w.ask_step() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         pub fn stop_asking(&mut self) { self.w.stop_asking() }
+        /// 用恢复码找回: the recovery code, or the recovery password. As `keys`.
+        pub fn recover(&mut self, text: &str, password: bool) -> String { match self.w.recover(text, password) { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         /// Let in: the encrypted libraries that waited for it open (`Worker::open_waiting`), with the
         /// account's list as `account` has it. `[opened]`.
         pub fn open_waiting(&mut self, libraries: &str) -> String {

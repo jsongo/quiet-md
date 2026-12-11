@@ -4,6 +4,33 @@
 use std::fmt::Write;
 use std::path::Path;
 
+// The interface's other languages (src/l10n/): compiled in everywhere but the web, where each is a
+// file of its own beside the page, fetched for the language in use (src/l10n.rs `load`).
+#[allow(dead_code)]
+#[path = "src/l10n/zh_tw.rs"]
+mod zh_tw;
+#[allow(dead_code)]
+#[path = "src/l10n/ja.rs"]
+mod ja;
+#[allow(dead_code)]
+#[path = "src/l10n/ko.rs"]
+mod ko;
+#[allow(dead_code)]
+#[path = "src/l10n/fr.rs"]
+mod fr;
+#[allow(dead_code)]
+#[path = "src/l10n/es.rs"]
+mod es;
+#[allow(dead_code)]
+#[path = "src/l10n/ar.rs"]
+mod ar;
+#[allow(dead_code)]
+#[path = "src/l10n/tr.rs"]
+mod tr;
+#[allow(dead_code)]
+#[path = "src/l10n/vi.rs"]
+mod vi;
+
 fn main() {
     // `cfg(mobile)`: a phone or tablet build (iOS, Android), for what both have in common.
     println!("cargo::rustc-check-cfg=cfg(mobile)");
@@ -22,7 +49,8 @@ fn main() {
     // cover pictures, the large app icon) come after it, in assets-late.bin beside the page
     // (src/assets.rs; web/build.sh copies it from beside the binary).
     let late: &[&str] = if web { LATE } else { &[] };
-    // …and so do the guides, which core embeds everywhere else (crates/core/build.rs).
+    // …and so do the guides' pictures, which core embeds everywhere else (crates/core/build.rs);
+    // their words come in guides.bin, all a first visit waits for (`guides`).
     let guides: Vec<(String, String)> = if web { [("shared-mock/library", "guides/"), ("shared-mock/library-zh", "guides-zh/")].iter().flat_map(|(dir, prefix)| {
         let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join(dir);
         println!("cargo:rerun-if-changed={}", root.display());
@@ -30,7 +58,13 @@ fn main() {
         collect(&root, &root, &mut files);
         files.into_iter().map(move |(rel, abs)| (format!("{prefix}{rel}"), abs))
     }).collect() } else { vec![] };
-    embed("assets", "assets.rs", &skip, late, guides);
+    // Only pictures wait: attachments (a table's SQLite, a PDF, notes) are small and read as soon as shown.
+    let picture = |rel: &str| rel.starts_with("guides/.assets/") && [".jpg", ".jpeg", ".png", ".gif", ".webp"].iter().any(|e| rel.to_ascii_lowercase().ends_with(e));
+    let (pictures, words): (Vec<_>, Vec<_>) = guides.into_iter().partition(|(rel, _)| picture(rel));
+    if web { guides_bundle(words, &pictures); }
+    embed("assets", "assets.rs", &skip, late, pictures);
+    println!("cargo:rerun-if-changed=src/l10n");
+    if web { languages(&[("zh-TW", zh_tw::STRINGS), ("ja", ja::STRINGS), ("ko", ko::STRINGS), ("fr", fr::STRINGS), ("es", es::STRINGS), ("ar", ar::STRINGS), ("tr", tr::STRINGS), ("vi", vi::STRINGS)]); }
     // rc.exe comes with the MSVC toolchain; the windows-gnu target is only type-checked (CI's quick job), never shipped.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") { windows_resources(); }
 }
@@ -82,7 +116,9 @@ END
 /// from it; the app reads app-icon-352.png), the Windows icon (linked as a resource below and
 /// used by the installer), themes (`include_str!` in src/themes.rs) and notes.
 /// What the web build loads after its first screen (prefixes ending in `/`, or whole paths).
-const LATE: &[&str] = &["fonts/excalidraw/", "fonts/katex/", "covers/", "branding/app-icon-352.png"];
+/// Boards' own icons come with boards' fonts (an icon not here yet draws once it is: GPUI's atlas keeps
+/// no misses); 设置 › 更新日志 reads the notes at each frame, so it fills in as they come.
+const LATE: &[&str] = &["fonts/excalidraw/", "fonts/katex/", "covers/", "branding/app-icon-352.png", "icons/excalidraw/", "releases/", "icons/LICENSE-lucide", "editor-icons/LICENSE-lucide"];
 
 const SKIP: &[&str] = &["branding/hamster-source.png", "branding/quiet-q/", "branding/app-icon-dev.png", "branding/app-icon.png", "branding/app-icon.ico", "themes/"];
 
@@ -117,6 +153,52 @@ fn embed(source: &str, output: &str, skip: &[&str], late: &[&str], extra_late: V
     out.push_str("];\n");
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join(output);
     std::fs::write(dest, out).unwrap();
+}
+
+/// `guides.bin` beside the binary (web/build.sh copies it): the guides' words, as assets-late.bin is laid
+/// out, and `guides/.late`, a line per picture that comes in assets-late.bin, `<path>\t<width>\t<height>`
+/// (sizes empty for one not a PNG or JPEG), so a guide shows each at its size before it is here.
+fn guides_bundle(words: Vec<(String, String)>, pictures: &[(String, String)]) {
+    let Some(dir) = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).ancestors().nth(3).map(Path::to_path_buf) else { return };
+    let mut late = String::new();
+    for (rel, abs) in pictures {
+        let (w, h) = pixel_size(&std::fs::read(abs).unwrap()).map_or((String::new(), String::new()), |(w, h)| (w.to_string(), h.to_string()));
+        writeln!(late, "{}\t{w}\t{h}", rel.trim_start_matches("guides/")).unwrap();
+    }
+    let mut files: Vec<(String, Vec<u8>)> = words.into_iter().map(|(rel, abs)| (rel, std::fs::read(abs).unwrap())).collect();
+    files.push(("guides/.late".into(), late.into_bytes()));
+    files.sort();
+    let mut b = vec![];
+    for (rel, bytes) in files { b.extend((rel.len() as u32).to_le_bytes()); b.extend(rel.as_bytes()); b.extend((bytes.len() as u32).to_le_bytes()); b.extend(bytes); }
+    std::fs::write(dir.join("guides.bin"), b).unwrap();
+}
+
+/// A PNG's or a baseline/progressive JPEG's pixel size, from its header.
+fn pixel_size(b: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |i: usize| b.get(i..i + 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as u32);
+    if b.starts_with(b"\x89PNG") { let be32 = |i: usize| b.get(i..i + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap())); return Some((be32(16)?, be32(20)?)) }
+    if !b.starts_with(&[0xFF, 0xD8]) { return None }
+    let mut i = 2;
+    while i + 4 <= b.len() {
+        if b[i] != 0xFF { return None }
+        let marker = b[i + 1];
+        if marker == 0xFF { i += 1; continue }
+        let len = be16(i + 2)? as usize;
+        // SOF0–SOF15 but DHT (C4), JPG (C8) and DAC (CC): height, then width
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) { return Some((be16(i + 7)?, be16(i + 5)?)) }
+        i += 2 + len;
+    }
+    None
+}
+
+/// `l10n-<code>.bin` beside the binary (web/build.sh copies them), as src/l10n.rs reads them.
+fn languages(tables: &[(&str, &[(&str, &str)])]) {
+    let Some(dir) = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).ancestors().nth(3).map(Path::to_path_buf) else { return };
+    for (code, strings) in tables {
+        let mut b = vec![];
+        for s in strings.iter().flat_map(|(k, v)| [k, v]) { b.extend((s.len() as u32).to_le_bytes()); b.extend(s.as_bytes()); }
+        std::fs::write(dir.join(format!("l10n-{code}.bin")), b).unwrap();
+    }
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {

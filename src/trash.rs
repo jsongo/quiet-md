@@ -268,7 +268,7 @@ impl Workspace {
                 cx.notify();
             })));
         Some(
-            deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(pos, corner))))
+            deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner))))
                 .with_priority(2)
                 .into_any_element(),
         )
@@ -300,7 +300,7 @@ impl Workspace {
             .child(step("trash-days-plus", "plus", (days + 1).min(TRASH_DAYS), days < TRASH_DAYS));
         menu = menu.child(MenuSeparator::new()).child(custom);
         let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
-        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element())
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner)))).with_priority(2).into_any_element())
     }
 
     pub(crate) fn restore_doc(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -467,6 +467,8 @@ impl Workspace {
             Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
             Confirm::Space(a) => a.run(cx),
             Confirm::HistoryOff => self.set_keeps_history(false, window, cx),
+            Confirm::RunFile(path) => self.run_file(&path, cx),
+            Confirm::OpenApp { url, scheme, always } => self.allow_app_link(&url, &scheme, always, cx),
             Confirm::ClearHistory(..) => self.clear_history(cx),
             Confirm::Rollback(v) => crate::update::rollback(v, cx),
             #[cfg(not(target_family = "wasm"))]
@@ -492,10 +494,12 @@ impl Workspace {
             Confirm::RemoveFromCloud(key, _) => self.remove_from_cloud(&key, cx),
             Confirm::ClearBrowser(_) => crate::cloud::Cloud::sign_in(cx),
             Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
+            Confirm::RotateKey => crate::cloud::Cloud::rotate_key(cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
             Confirm::NewFolder(f) => { let name = f.read(cx).text.clone(); self.make_top_folder(&name) }
+            Confirm::LibraryFailed { .. } => self.pick_library(window, cx),
         }
         cx.notify();
     }
@@ -726,6 +730,12 @@ impl Workspace {
                 crate::settings::tr("注销账号", "Delete Account"),
                 true,
             ),
+            Confirm::RotateKey => (
+                crate::settings::tr("更换服务器密钥？", "Change the server key?").to_string(),
+                crate::settings::tr("旧的连接链接会立即失效，已经连接的设备不受影响。新的链接只显示一次。", "The old connection link stops working at once; devices already connected stay connected. The new link is shown only once.").to_string(),
+                crate::settings::tr("更换密钥", "Change Key"),
+                false,
+            ),
             Confirm::Convert { markdown, losses, .. } => (
                 if *markdown { crate::settings::tr("转换为 Markdown？", "Convert to Markdown?") } else { crate::settings::tr("转换为 Quiet 文档？", "Convert to a Quiet document?") }.to_string(),
                 crate::localized_format!("转换后会丢失：{}。原文件会移到回收站，可以从那里恢复。", "Converting drops {}. The original file goes to the Trash, where you can restore it.",
@@ -764,6 +774,30 @@ impl Workspace {
                 crate::settings::text("新建"),
                 false,
             ),
+            Confirm::LibraryFailed { at, why, denied } => (
+                crate::settings::tr("无法创建文档库", "Couldn't create your library").to_string(),
+                crate::localized_format!("Quiet 无法在 {} 创建文件夹（{}）。", "Quiet couldn't create a folder at {} ({}). ", at.display(), why)
+                    + if *denied && cfg!(target_os = "windows") { crate::settings::tr(
+                        "Windows 拒绝了写入，常见原因是 Windows 安全中心的「受控文件夹访问」（病毒和威胁防护 › 勒索软件防护）或杀毒软件。可以在那里允许 Quiet 后重新打开它，或者把文档库放到别的位置。",
+                        "Windows refused the write. This is usually Controlled folder access (Windows Security › Virus & threat protection › Ransomware protection) or an antivirus. Allow Quiet there and open it again, or keep your library somewhere else.") }
+                    else if *denied { crate::settings::tr("没有写入权限。可以把文档库放到别的位置。", "There's no permission to write there. You can keep your library somewhere else.") }
+                    else { crate::settings::tr("可以把文档库放到别的位置。", "You can keep your library somewhere else.") },
+                crate::settings::tr("选择其他位置…", "Choose Another Location…"),
+                false,
+            ),
+            Confirm::RunFile(path) => (
+                crate::localized_format!("运行「{}」？", "Run “{}”?", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                format!("{}\n{}", crate::settings::tr("这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。",
+                    "This is a program, script or installer: opening it runs it on this computer. Only open files from a source you trust."), crate::external_link::shown(&path.to_string_lossy())),
+                crate::settings::tr("运行", "Run"),
+                true,
+            ),
+            Confirm::OpenApp { url, scheme, .. } => (
+                crate::settings::tr("用其他应用打开链接？", "Open the link in another app?").to_string(),
+                crate::localized_format!("这个链接会交给这台电脑上处理 {}: 链接的应用：{}", "The link goes to the app on this computer that handles {}: links: {}", scheme, url),
+                crate::settings::tr("打开", "Open"),
+                false,
+            ),
             Confirm::SaveFailed => (
                 crate::settings::text("文档保存失败").to_string(),
                 crate::localized_format!("{}。可以重试或另存副本；重新载入将放弃未保存的修改并载入磁盘内容。", "{}. Retry or save a copy. Reload discards unsaved changes and loads the document from disk.", self.save_error()),
@@ -773,6 +807,7 @@ impl Workspace {
         };
         let no_ask = match c {
             Confirm::Refs { show: false, no_ask } => Some(*no_ask),
+            Confirm::OpenApp { always, .. } => Some(*always),
             _ => None,
         };
         // A phone confirms a destructive step it started as iOS does: an action sheet up from the bottom.
@@ -792,7 +827,7 @@ impl Workspace {
             .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
             .w(px({
-                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_)) { 520. } else { 400. };
+                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_) | Confirm::LibraryFailed { .. }) { 520. } else { 400. };
                 // A phone keeps 16pt clear on each side.
                 let vw = f32::from(window.viewport_size().width);
                 if theme::compact(vw) { w.min(vw - 32.) } else { w }
@@ -814,15 +849,17 @@ impl Workspace {
                             .gap(px(8.))
                             .cursor_control()
                             .on_click(cx.listener(|w, _, _, cx| {
-                                if let Some(Confirm::Refs { no_ask, .. }) = &mut w.confirm {
-                                    *no_ask = !*no_ask;
+                                match &mut w.confirm {
+                                    Some(Confirm::Refs { no_ask, .. }) => *no_ask = !*no_ask,
+                                    Some(Confirm::OpenApp { always, .. }) => *always = !*always,
+                                    _ => {}
                                 }
                                 cx.notify();
                             }))
                             .child(Checkbox::new(on))
-                            .child(ui_text(crate::settings::text("不再提示"))), 6.)
+                            .child(ui_text(match c { Confirm::OpenApp { scheme, .. } => crate::localized_format!("始终允许 {}: 链接", "Always allow {}: links", scheme).into(), _ => SharedString::from(crate::settings::text("不再提示")) })), 6.)
                     })))
-                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
+                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_) | Confirm::LibraryFailed { .. }) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
                         // 稍后 asks again in a week, not at every launch.
                         if matches!(w.confirm, Some(Confirm::Migrate(_))) { crate::settings::migrate_later(); }
                         w.dismiss_confirm(cx);
@@ -832,6 +869,13 @@ impl Workspace {
                         .child(Button::destructive("confirm-clear").label(crate::settings::tr("清除", "Clear")).on_click(cx.listener(|w, _, _, cx| {
                             w.confirm = None;
                             crate::cloud::Cloud::forget_browser(cx);
+                            cx.notify();
+                        })))
+                    })
+                    .when_some(match c { Confirm::RunFile(p) if crate::local_folders::can_reveal() => Some(p.clone()), _ => None }, |d, p| {
+                        d.child(Button::outline("confirm-reveal").label(crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| {
+                            w.confirm = None;
+                            if crate::devtools::scripted() { eprintln!("devtools: reveal {}", p.display()) } else { cx.reveal_path(&p) }
                             cx.notify();
                         })))
                     })

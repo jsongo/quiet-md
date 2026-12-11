@@ -16,6 +16,8 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet check                            broken links, unreadable files, unused assets
 
   quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--open]
+  quiet new [TITLE] --template NAME [--in FOLDER]   从模板新建 ({{date}} {{title}}… filled)
+  quiet templates [--in FOLDER]          the templates; `quiet template save ITEM` makes one
   quiet mkdir NAME [--in FOLDER]
   quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
   quiet replace DOC#REF [--section] --md TEXT|-
@@ -56,12 +58,14 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
   quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
   quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|mirror [URL]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
+  quiet sync deploy|connect LINK|server [official|ADDR]|pair|rotate-key|upgrade-server
                                          Quiet's cloud sync (`quiet help sync`)
 
   quiet run [FILE|-] [-e CODE]           a JavaScript script, as one transaction
   quiet call OP [JSON]                   any operation by name (what run's lib calls)
   quiet batch [JSON|-]                   several operations as one commit
   quiet mcp                              serve these as MCP tools on stdio
+  quiet mcp --app [--web DIR]            the same, and Quiet itself in an agent's side panel
   quiet guide                            the full guide for agents (script API included)
   quiet guide import [--in FOLDER] [--lang zh|en]   the 开始指南 as a new folder
   quiet help COMMAND                     one command in detail
@@ -155,7 +159,23 @@ or from CSV text whose first row names them (types guessed from the values).
 
   quiet new 会议纪要 --in 会议 --md '# 议题\\n- [ ] 预算'
   quiet new 书单 --kind table --fields 书名,作者,状态
-  quiet new 架构图 --kind board"),
+  quiet new 架构图 --kind board
+
+quiet new [TITLE] --template NAME [--in FOLDER]: 从模板新建, a copy of template
+NAME (`quiet templates`) with {{date}} {{time}} {{weekday}} {{title}}
+({{date:YYYY/MM/DD}}, {{time:HH:mm}}; 日期 时间 星期 标题 too) filled in; a
+folder template comes with everything in it. TITLE renames the copy.
+
+  quiet new --template 周报 --in 工作"),
+    (&["templates"], "quiet templates [--in FOLDER]
+
+The templates of FOLDER's top-level folder (else of each): what is in its
+模板 / Templates folder at the top, documents, Markdown, boards, 数据库 or whole
+folders. `quiet new --template NAME` makes a page from one."),
+    (&["template"], "quiet template save ITEM
+
+存为模板: a copy of ITEM (a document or a folder) in its top-level folder's
+模板 folder (made if missing; Templates in English), for 新建 › 从模板新建."),
     (&["mkdir"], "quiet mkdir NAME [--in FOLDER]"),
     (&["insert", "add"], "quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
 
@@ -541,7 +561,21 @@ app; that is `quiet open`).
 
 An MCP server on stdin/stdout with two tools: `quiet` (a command line) and
 `quiet_run` (a script). For agents that speak MCP but have no shell. E.g. in
-an MCP client's settings: {\"command\": \"quiet\", \"args\": [\"mcp\"]}"),
+an MCP client's settings: {\"command\": \"quiet\", \"args\": [\"mcp\"]}
+
+  quiet mcp --app [--web DIR] [--library DIR]
+
+Also Quiet itself in the agent's side panel (Codex's MCP Apps): the tools
+`open_quiet`, `open_in_quiet` and `search_notes` (the composer's @-mentions),
+the page `ui://quiet/panel` and each document as `quiet://doc/PATH`. The page
+edits the real files through a server on 127.0.0.1 (a random port, a token of
+its own), which takes the same write lock as the app. DIR: the web build
+(else QUIET_WEB_DIR, else ../Resources/web beside this program, else the copy
+fetched once per version from download.quiet.md, ~11 MB).
+
+  quiet mcp --fetch-web
+
+Fetches that copy now, if it isn't here yet, and prints its folder."),
     (&["folders"], "quiet folders [ls] | quiet folders add PATH [--force] | quiet folders remove NAME|PATH|KEY
 quiet folders rename NAME|PATH|KEY NEW | quiet folders order NAME|KEY…
 
@@ -562,13 +596,15 @@ Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
   quiet folders remove Notes"),
     (&["sync"], "quiet sync login [--device | --email [ADDRESS] [--code CODE]] | logout [--everywhere] | status [--json] | check [--json]
 quiet sync devices [--json] | devices sign-out ID
-quiet sync on FOLDER [--join LIBRARY] | off FOLDER | now [FOLDER] [--merge]
+quiet sync on FOLDER [--join LIBRARY [--merge]] | off FOLDER | now [FOLDER] [--merge]
 quiet sync conflicts [FOLDER] [--json] | resolve DOC --keep mine|theirs|both
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
+quiet sync deploy [--wrangler | --token-stdin] [--name N] [--domain HOST] [--storage auto|do|r2] [--region R] [--quota-gb N]
+quiet sync connect LINK | connect ADDR KEY | connect - | server [official|ADDR] | pair | rotate-key | upgrade-server [--name N] [--wrangler | --token-stdin]
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
 quiet sync mirror [URL --in FOLDER [--branch B] [--token -]] [--now] [--off] [--force]
-quiet sync e2ee [status] | setup [--chinese] | recover [--words W] | recovery-code [--chinese] | pair [--qr] | join [CODE] | allow [ID] [--wait S] | request | remove DEVICE | encrypt FOLDER
+quiet sync e2ee [status] | setup | recover [--code CODE] | recovery-code | pair [--qr] | join [CODE] | allow [ID] [--wait S] | request | remove DEVICE | encrypt FOLDER
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
@@ -579,7 +615,10 @@ now and given with --code afterwards);
 lists where the account is signed in; `devices sign-out ID` signs one out
 (its folders stay on it).
 `on` uploads a top-level folder (resumable) and keeps it synced; --join links
-it to a library already in the cloud instead of making one. `off` stops; the
+it to a library already in the cloud instead of making one; with --merge the
+two are put together at once (a file both have, differently, keeps this one
+and gets the cloud's as a conflict copy), a copy of the folder kept first,
+and a folder syncing with another library moves over to this one. `off` stops; the
 files stay. `now` syncs one folder, or every synced one (one that can't says
 why on its line, the rest still sync); when both the folder and the
 cloud already had files, --merge puts them together. `conflicts` lists the
@@ -613,14 +652,15 @@ stays); --force overwrites a branch something else pushed to, or starts over
 when the folder's history changed (a folder synced with another library).
 `e2ee` is end-to-end encryption: contents, names and history encrypted on
 the devices, the service holding only what it can't read. `setup` makes the
-account's keys on the first device and prints the 24-word recovery key, once
-(--chinese: Chinese words); `pair` on a device with the keys shows a code,
+account's keys on the first device and prints the recovery code, once (28
+letters and digits in groups of four, XXXX-XXXX-…); `pair` on a device with the keys shows a code,
 `join CODE` on the new one takes it (both show four digits to compare;
 --qr: a quietmd://pair link for a phone to scan); `request` on a new device
 asks to be let in and `allow` on one with the keys lets it in, as the app's
 允许 does (the oldest asking, or ID; --wait S waits that long for one);
-`recover` gets the keys back on this device with the words; `recovery-code`
-makes a new recovery key and prints it once (the one before stops working; no
+`recover` gets the keys back on this device with the code (any case, dashes
+and spaces as you like; an older code's 24 words work too); `recovery-code`
+makes a new recovery code and prints it once (the one before stops working; no
 device keeps one); `remove DEVICE` takes a device off the list (what is
 written from then on it can't read);
 `encrypt FOLDER` encrypts a synced folder's cloud copy with its whole history
@@ -632,6 +672,25 @@ set, else the system's (Windows's and macOS's proxy settings, an automatic
 PAC setup too); each proxy is tried in turn, then a direct connection.
 QUIET_CLOUD_API picks the service (default https://api.quiet.md).
 
+A server of your own: `deploy` puts Quiet's sync server on your Cloudflare
+account (the free plan is enough; no Quiet account, no Google sign-in) and
+connects this computer to it. It needs a Cloudflare API token, piped in with
+--token-stdin or in CLOUDFLARE_API_TOKEN; with neither it prints the page that
+makes one with the right permissions. --wrangler takes wrangler's sign-in instead
+(`npx wrangler login`, one Allow in the browser; needs Node.js). --domain HOST also serves it on a
+hostname of a domain in the account (workers.dev isn't reachable from
+mainland China); --region picks where the data lives (enam, wnam, sam, weur,
+eeur, apac, oc, afr, me; default: near this computer). It prints a link that
+connects any device: `connect LINK` on another computer (`connect -` reads it
+from stdin), or `pair` for a one-time code and a QR code to scan with a phone.
+`rotate-key` makes a new key (the old link stops working; connected devices
+stay). `upgrade-server` brings the server to this version. `server` says which
+server this computer syncs with; `server official` goes back to Quiet's, and
+`server ADDR` to an own one connected before. Each keeps its own sign-in and
+folders. `devices` lists and signs out devices of your server too.
+
+  quiet sync deploy --token-stdin < token.txt
+  npx wrangler login && quiet sync deploy --wrangler
   quiet sync on Notes
   QUIET_MIRROR_TOKEN=github_pat_… quiet sync mirror https://github.com/me/notes --in Notes
   quiet sync history Notes/周报.xml && quiet sync restore Notes/周报.xml 2"),

@@ -323,6 +323,19 @@ function webToken(env: Env, req: Request): string | null {
   return null;
 }
 
+/**
+ * A self-hosted server's web client (on app.quiet.md, another origin) can't set headers on a
+ * WebSocket: it offers the subprotocols `quiet` and `bearer.<token>`, and the server answers `quiet`.
+ */
+function socketBearer(req: Request): string | undefined {
+  if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return undefined;
+  for (const p of (req.headers.get("Sec-WebSocket-Protocol") ?? "").split(",")) {
+    const m = p.trim().match(/^bearer\.(qs_[a-z2-7]{20,80})$/);
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
 /** Which browser a web session's request comes from: one web session may sync in several tabs over time, each browser a device of its own. */
 function webDevice(req: Request): string {
   const d = req.headers.get("Quiet-Device") ?? new URL(req.url).searchParams.get("device") ?? "";
@@ -338,7 +351,7 @@ const SEEN_EVERY = 60_000;
 
 /** The session behind `Authorization: Bearer` (or the web client's cookie), its expiry slid forward (at most once a minute, `SEEN_EVERY`). */
 export async function authenticate(env: Env, req: Request, ctx: ExecutionContext): Promise<Who> {
-  const bearer = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1];
+  const bearer = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1] ?? (env.MODE === "selfhost" ? socketBearer(req) : undefined);
   const web = bearer ? null : webToken(env, req);
   const token = bearer ?? web;
   if (!token) return fail("unauthorized", "sign in");
@@ -349,5 +362,9 @@ export async function authenticate(env: Env, req: Request, ctx: ExecutionContext
   if (t - s.last_seen > SEEN_EVERY) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], hash).run());
   }
-  return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "", web: !!web };
+  const device = web ? webDevice(req) : s.device_id;
+  // A browser signs in before its worker has a device id: the first request that names one keeps
+  // it on the session, so removing that device from end-to-end encryption can sign it out (§6.6).
+  if (web && !s.device_id && device !== "web") ctx.waitUntil(env.DB.prepare("UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id = ''").bind(device, hash).run());
+  return { user: s.user_id, session: hash, device, device_name: s.device_name ?? "", web: !!web };
 }

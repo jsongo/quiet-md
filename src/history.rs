@@ -388,24 +388,46 @@ impl Workspace {
     pub fn restore_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, name)) = self.history.as_ref().and_then(|h| h.selected.clone().map(|n| (h.id.clone(), n))) else { return };
         if cloud_commit(&name).is_some() { return self.restore_cloud(window, cx) }
+        self.restore_to(&id, &name, window, cx);
+    }
+
+    /// In an agent's panel: another program (the agent, through the `quiet` CLI) changed the open
+    /// document and the editor took it in. 撤销 writes back what the editor held before, as
+    /// 版本历史 › 恢复 would (versions are kept only every so often, so not the newest of them).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn offer_undo_external(&mut self, id: &str, before: crate::model::Document, cx: &mut Context<Self>) {
+        if !fdl_core::vfs::mirrored() { return }
+        let (id, ws) = (id.to_string(), cx.entity().downgrade());
+        self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Info, crate::settings::tr("这篇在别处改过，已载入", "Changed elsewhere, reloaded"))
+            .action(crate::settings::tr("撤销", "Undo"), move |window, cx| { let _ = ws.update(cx, |w, cx| if w.current.as_deref() == Some(id.as_str()) {
+                w.put_back(&id, before.clone(), crate::settings::tr("已撤销那次改动", "Undid that change"), window, cx) }); }), cx);
+    }
+
+    fn restore_to(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         // a 数据库 writes as it is edited: nothing of the present may be pending when its file is replaced
-        let table = self.is_table(&id);
+        let table = self.is_table(id);
         // a build without 数据库 leaves its file as it is
         if table { if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); } crate::table::flush_all(cx); }
-        let doc = match self.store.restore_version(&id, &name) {
+        let doc = match self.store.restore_version(id, name) {
             Ok(d) => d,
             Err(e) => return self.set_history_error(e.to_string(), cx),
         };
+        self.put_back(id, doc, crate::settings::tr("已恢复到所选版本", "Restored that version"), window, cx);
+    }
+
+    /// `doc` as `id`'s text, saved and shown.
+    fn put_back(&mut self, id: &str, doc: crate::model::Document, done: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let table = self.is_table(id);
         // Leave the preview first: from here on the editor holds the live
         // document again, and `flush` must work.
         self.exit_preview(cx);
         self.history = None;
-        if self.store.save(&id, &doc).is_err() {
+        if self.store.save(id, &doc).is_err() {
             self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Error, crate::settings::tr("恢复失败", "Restore failed"))
                 .description(crate::settings::tr("当前版本保持原样", "The current version stays as it was")), cx);
             return;
         }
-        if table && let Some(p) = self.store.file_path(&id) { crate::table::reload(&p, cx); }
+        if table && let Some(p) = self.store.file_path(id) { crate::table::reload(&p, cx); }
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| { if e.table_file { e.reset_tables(); } e.receive_document(&Core::new(doc), cx) });
         }
@@ -414,7 +436,7 @@ impl Workspace {
         self.sync_document(window, cx);
         self.entries.set(self.store.list());
         self.sort();
-        self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::tr("已恢复到所选版本", "Restored that version"), cx);
+        self.show_toast_kind(crate::editor_ui::ToastKind::Success, done, cx);
     }
 
     pub fn version_as_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -548,10 +570,10 @@ impl Workspace {
     /// The 版本历史 drawer: a floating card like the app's other panels (popover surface, 13pt text,
     /// rows as menu rows). Header: title, count, 全部 / 已命名; then the versions by day; at the foot,
     /// 保存当前版本 and, for the version being previewed, 另存副本 and 删除.
-    pub(crate) fn render_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_history(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let h = self.history.as_ref()?;
         #[cfg(not(target_family = "wasm"))]
-        if h.folder.is_some() { return self.render_folder_history(cx) }
+        if h.folder.is_some() { return self.render_folder_history(window, cx) }
         let selected = h.selected.clone();
         let renaming = self.version_rename.as_ref().map(|r| (r.name.clone(), r.field.clone()));
         let (locals, clouds) = merged(&h.versions, &h.cloud);
@@ -683,7 +705,10 @@ impl Workspace {
                 .child(Button::destructive("history-delete").sized(ButtonSize::Tool).label(crate::settings::tr("删除", "Delete"))
                     .on_click(cx.listener(|w, _, window, cx| w.delete_selected_version(window, cx)))));
         Some(
-            Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
+            // Under the header and clear of the bars: the note pads its content by the status bar, which
+            // an absolute child doesn't get (it covered half a phone's header, its foot on the home indicator).
+            Popover::new("history-drawer").absolute().top(px(HEADER_H + 8. + f32::from(window.insets().safe_area.top))).right(px(8.))
+                .bottom(px(8. + f32::from(window.insets().safe_area.bottom))).w(px(DRAWER_W))
                 .flex().flex_col().overflow_hidden()
                 .child(header)
                 // A round edited again since is no failure: a notice (amber dot) with 仍然撤回; anything else, red.

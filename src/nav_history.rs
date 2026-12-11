@@ -8,7 +8,7 @@
 use crate::app::Workspace;
 use gpui::*;
 
-actions!(nav_history, [GoBack, GoForward]);
+actions!(nav_history, [GoBack, GoForward, GoUp]);
 
 /// Entries kept behind the current document.
 const MAX: usize = 100;
@@ -82,11 +82,14 @@ impl NavHistory {
 /// ⌘[ / ⌘] (Ctrl+[ / Ctrl+] on Windows and Linux, where Alt+← / Alt+→ work
 /// too, kept as written by `shortcuts::pc_binding`). In a board ⌘[ / ⌘] stay
 /// 下移一层 / 上移一层: its context is deeper.
+/// 上层文件夹: ⌘↑ as in the Finder, Alt+↑ as in Explorer (#641). Typing in a page, ⌘↑ stays the
+/// editor's 移到文首 (its context is deeper); the 前往 menu's item works there too.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-[", GoBack, None), KeyBinding::new("cmd-]", GoForward, None)]);
     #[cfg(target_family = "wasm")]
-    web::listen(cx);
-    if !crate::shortcuts::mac() { cx.bind_keys([KeyBinding::new("alt-left", GoBack, None), KeyBinding::new("alt-right", GoForward, None)]); }
+    { web::listen(cx); crate::web_parts::init(cx); }
+    if crate::shortcuts::mac() { cx.bind_keys([KeyBinding::new("cmd-up", GoUp, None)]); }
+    else { cx.bind_keys([KeyBinding::new("alt-left", GoBack, None), KeyBinding::new("alt-right", GoForward, None), KeyBinding::new("alt-up", GoUp, None)]); }
 }
 
 /// The 前往 menu.
@@ -94,7 +97,7 @@ pub fn menu() -> Menu {
     use crate::settings::tr;
     Menu {
         name: tr("前往", "Go").into(),
-        items: vec![MenuItem::action(tr("后退", "Back"), GoBack), MenuItem::action(tr("前进", "Forward"), GoForward)],
+        items: vec![MenuItem::action(tr("后退", "Back"), GoBack), MenuItem::action(tr("前进", "Forward"), GoForward), MenuItem::action(tr("上层文件夹", "Enclosing Folder"), GoUp)],
         disabled: false,
     }
 }
@@ -114,6 +117,19 @@ impl Workspace {
         #[cfg(target_family = "wasm")]
         if web::step(dir) { return }
         self.go_now(dir, window, cx);
+    }
+
+    /// 上层文件夹: a page's folder, a folder's own folder; a top-level folder (or a file opened from
+    /// outside) has none above it.
+    pub(crate) fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layer_open(window) { return }
+        let at = match self.view {
+            crate::app::View::Doc => self.current.clone(),
+            crate::app::View::Folder => self.folder_current.clone(),
+            _ => None,
+        };
+        let Some(up) = at.and_then(|id| self.ancestors(&id).last().map(|e| e.id.clone())) else { return };
+        self.open_folder(&up, window, cx);
     }
 
     pub(crate) fn go_now(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
@@ -148,15 +164,32 @@ mod web {
         match dir { Dir::Back if AT.get() > 0. => h.back().is_ok(), Dir::Back => true, Dir::Forward => h.forward().is_ok() }
     }
 
+    /// A phone's browser (`theme::compact`): its back is the native app's (`phone_back`).
+    fn phone() -> bool { web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()).is_some_and(|w| crate::theme::compact(w as f32)) }
+
     pub fn listen(cx: &mut gpui::App) {
         if LISTENING.replace(true) { return }
         let (Some(w), Some(h)) = (web_sys::window(), history()) else { return };
         let _ = h.replace_state(&state(0.), "");
+        // On a phone an entry of the app's own is always there to take the first back (Android's
+        // button, Safari's edge swipe), so it shuts the drawer or goes up rather than leaving.
+        if phone() { push() }
         let app = cx.to_async();
         let on = Closure::<dyn FnMut(web_sys::PopStateEvent)>::new(move |e: web_sys::PopStateEvent| {
             let n = js_sys::Reflect::get(&e.state(), &"quiet".into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.);
             let dir = if n < AT.get() { Dir::Back } else if n > AT.get() { Dir::Forward } else { return };
             AT.set(n);
+            if phone() {
+                if dir == Dir::Forward { return }
+                let mut took = false;
+                app.update(|cx| for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+                    let _ = h.update(cx, |ws, window, cx| took |= ws.phone_back(window, cx));
+                });
+                // Gone back here: the next back finds the app's entry again. Nothing to go back to
+                // at the first entry: the browser leaves, as Android's back leaves an app at its root.
+                if took { if AT.get() == 0. { push() } } else if AT.get() == 0. && let Some(h) = history() { let _ = h.back(); }
+                return
+            }
             app.update(|cx| for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
                 let _ = h.update(cx, |ws, window, cx| ws.go_now(dir, window, cx));
             });
