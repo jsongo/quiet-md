@@ -131,13 +131,14 @@ pub fn mirror(home: &Home, a: &Args, out: &mut String) -> R<()> {
         if a.get("repo").is_some() && a.get("create").is_some() { return Err(fail("usage", "say one of --repo and --create").hint("--repo takes one you have, --create makes a new private one")) }
         let (full, url) = own_repo(&login, asked)?;
         if a.get("create").is_some() { gh.create_private(asked).map_err(gh_err)?; }
-        let token = gh.token().map_err(gh_err)?;
-        p.set_token(&url, &token).map_err(io)?;
+        // gh can give a token now; each push asks it again, so none is copied (a kept one for this address goes).
+        gh.token().map_err(gh_err)?;
+        p.forget_token(&url);
         let branch = a.get("branch").unwrap_or("main").to_string();
         let old = p.get(key);
         let keep = old.as_ref().is_some_and(|o| o.url == url && o.branch == branch);
         if !keep { let _ = std::fs::remove_dir_all(home.dir().join("mirrors").join(key).join("repo.git")); }
-        p.save(key, &mirror::Mirror { url: url.clone(), branch, ..old.filter(|_| keep).unwrap_or_default() }).map_err(io)?;
+        p.save(key, &mirror::Mirror { url: url.clone(), branch, gh: true, ..old.filter(|_| keep).unwrap_or_default() }).map_err(io)?;
         let v = mirror_one(home, key, path, a.has("force"))?;
         *out += &if json_out { format!("{}\n", json!({ "gh": login, "repo": full, "mirror": v })) } else { format!("gh: {full} (as {login})\n") + &mirror_line(&v) };
         return Ok(())
@@ -158,7 +159,7 @@ pub fn mirror(home: &Home, a: &Args, out: &mut String) -> R<()> {
         let old = p.get(key);
         let keep = old.as_ref().is_some_and(|o| o.url == url && o.branch == branch);
         if !keep { let _ = std::fs::remove_dir_all(home.dir().join("mirrors").join(key).join("repo.git")); }
-        p.save(key, &mirror::Mirror { url: url.clone(), branch, ..old.filter(|_| keep).unwrap_or_default() }).map_err(io)?;
+        p.save(key, &mirror::Mirror { url: url.clone(), branch, gh: false, ..old.filter(|_| keep).unwrap_or_default() }).map_err(io)?;
         let v = mirror_one(home, key, path, a.has("force"))?;
         *out += &if json_out { format!("{v}\n") } else { mirror_line(&v) };
         return Ok(())
