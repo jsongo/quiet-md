@@ -179,6 +179,8 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         if !self.owned { return }
         if std::env::var_os("QUIET_KEEP_TEST_DIRS").is_some_and(|v| v == "1") { eprintln!("kept test folder {}", self.root.display()); return }
+        // A library in it starts its history in the background: done first, or it puts the folder back.
+        #[cfg(not(target_family = "wasm"))] crate::objects::settle(&self.root);
         #[cfg(not(target_family = "wasm"))] let _ = std::fs::remove_dir_all(&self.root);  // not `writers`' copy: nobody watches a test's end
         #[cfg(target_family = "wasm")] let _ = remove_dir_all(&self.root);
     }

@@ -212,6 +212,8 @@ impl Objects {
             f.lock()?;
             f
         };
+        // The folder was removed, or its disk ejected, while this waited its turn: writing would make an empty one in its place.
+        anyhow::ensure!(crate::vfs::PathExt::fs_is_dir(self.root.as_path()), "{} is gone", self.root.display());
         f()
     }
 
@@ -670,12 +672,13 @@ mod live {
     }
 
     fn on(root: &Path) -> bool { ON.lock().unwrap().iter().any(|r| r.0 == root) }
-    /// Each folder's background start (`enable`), for `settle`.
+    /// Each folder's background work (`enable`'s start, a `close` that took longer than it waits), for `settle`.
     static RUNNING: Mutex<Vec<(PathBuf, std::thread::JoinHandle<()>)>> = Mutex::new(Vec::new());
 
-    /// Wait for the folder's background start to finish (a test removing its folder after).
+    /// Wait for the background work of the folder at `root`, and of any inside it, to finish: a test removing it
+    /// after. Still going, it writes into what is being removed, or makes the folder again (`vfs::TestDir` asks).
     pub fn settle(root: &Path) {
-        let mine: Vec<_> = { let mut r = RUNNING.lock().unwrap(); let (m, rest): (Vec<_>, Vec<_>) = r.drain(..).partition(|(p, _)| p == root); *r = rest; m };
+        let mine: Vec<_> = { let mut r = RUNNING.lock().unwrap(); let (m, rest): (Vec<_>, Vec<_>) = r.drain(..).partition(|(p, _)| p.starts_with(root)); *r = rest; m };
         for (_, h) in mine { let _ = h.join(); }
     }
 
@@ -749,7 +752,7 @@ mod live {
             reclaim(&root);
         };
         // Tests see it done when the store opens.
-        if cfg!(test) { start() } else if let Ok(h) = std::thread::Builder::new().name("objects-baseline".into()).spawn(start) { RUNNING.lock().unwrap().push((root_key, h)); }
+        if cfg!(test) { start() } else if let Ok(h) = std::thread::Builder::new().name("objects-baseline".into()).spawn(start) { let mut r = RUNNING.lock().unwrap(); r.retain(|(_, h)| !h.is_finished()); r.push((root_key, h)); }
     }
 
     /// The old snapshots of the folder's pages (`.quiet/history/<id>/`), at each page's path now.
@@ -854,10 +857,12 @@ mod live {
     pub fn close(root: &Path) {
         if !on(root) { return }
         let root = root.to_path_buf();
+        let key = root.clone();
         let run = move || { let _ = store(&root).commit_pending(&|ps| crate::writers::trailer_for(&root, ps), crate::time::now_ms()); };
         if cfg!(test) { return run() }
         let (tx, rx) = std::sync::mpsc::channel();
-        if std::thread::Builder::new().name("objects-close".into()).spawn(move || { run(); let _ = tx.send(()); }).is_ok() { let _ = rx.recv_timeout(CLOSE_WAIT); }
+        let Ok(h) = std::thread::Builder::new().name("objects-close".into()).spawn(move || { run(); let _ = tx.send(()); }) else { return };
+        if rx.recv_timeout(CLOSE_WAIT).is_err() { RUNNING.lock().unwrap().push((key, h)); }
     }
 
     /// Sync is about to write over `path` (in the folder), whose contents here are `here`: they're a

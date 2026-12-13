@@ -749,6 +749,8 @@ fn new_documents_land_in_one_folder() {
 #[test]
 fn a_missing_folder_is_listed_and_the_rest_work() {
     let (work, personal, file, _base) = two_folders(&[("Plan", PLAN)], &[("Recipes", "Bread.")]);
+    // Its history starts in the background (`Store::open_at` in `two_folders`): still going, it would put the folder back.
+    fdl_core::objects::settle(&work);
     std::fs::remove_dir_all(&work).unwrap();
     let list_json = folders_json(&file, &["ls"]);
     let list = list_json.as_array().unwrap();

@@ -34,8 +34,10 @@ writes on disk, and a check that nothing changed behind the panel's back.
   `unlock` releases it. A lock the panel forgets is released after 30 s.
 - **Changes.** The server watches the mounts (FSEvents, inotify, ReadDirectoryChangesW) and every
   second looks where the watcher saw changes: a file's `stat`, a new folder whole, a known folder's
-  list of names. Each lock also looks at its library's `.quiet` whole (what its owner wrote just before
-  letting go may not have been told yet). The whole of the mounts is scanned every 30 s, outside the
+  list of names. A lock first waits until the watcher has told everything written before it: it writes a
+  mark in the local data's `locks/` and waits for that to be told (changes are told in order; not told in
+  1 s, it looks at the whole disk). On Windows, or with folders on more than one disk, there is no one order:
+  25 ms there. Each lock also looks at its library's `.quiet` whole. The whole of the mounts is scanned every 30 s, outside the
   state lock (taken in only if nothing changed meanwhile), and every second when there is no watcher or
   it lost track (a whole scan of 17,000 files takes ~60 ms, which every write and lock used to wait for);
   `QUIET_PANEL_TRACE=1` prints each request and each look on stderr. The panel

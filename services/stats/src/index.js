@@ -232,6 +232,42 @@ async function retention(env, day, upto) {
   return replace(env, day, 'retention', res[0] ? after.map((n, i) => ['app.retained', key({ after: n }), res[i]]) : []);
 }
 
+/// The day's cli_reports as cli.* metrics.
+async function cli(env, day) {
+  const q = (sql) => env.DB.prepare(sql).bind(day);
+  const [byOs, fresh, versions, commands, wau, mau] = (await env.DB.batch([
+    q('SELECT os, COUNT(*) AS users, SUM(runs) AS runs, SUM(errors) AS errors FROM cli_reports WHERE day = ? GROUP BY os'),
+    q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM cli_reports GROUP BY install) WHERE first = ?'),
+    q('SELECT version, COUNT(*) AS n FROM cli_reports WHERE day = ? GROUP BY version'),
+    q('SELECT j.key AS command, SUM(j.value) AS n FROM cli_reports, json_each(cli_reports.commands) AS j WHERE day = ? GROUP BY j.key'),
+    ...rolling(env, 'cli_reports', day),
+  ])).map((r) => r.results);
+  const rows = [];
+  for (const r of byOs) rows.push(['cli.users', key({ os: r.os }), r.users], ['cli.runs', key({ os: r.os }), r.runs]);
+  if (byOs.length) rows.push(['cli.errors', '{}', byOs.reduce((a, r) => a + r.errors, 0)], ['cli.new', '{}', fresh[0]?.n || 0]);
+  for (const r of versions) rows.push(['cli.versions', key({ version: r.version }), r.n]);
+  for (const r of commands) rows.push(['cli.commands', key({ command: r.command }), r.n]);
+  if (byOs.length) rows.push(['cli.wau', '{}', wau[0]?.n || 0], ['cli.mau', '{}', mau[0]?.n || 0]);
+  return replace(env, day, 'cli', rows);
+}
+
+/// The day's app_reports as app.* metrics.
+async function app(env, day) {
+  const q = (sql) => env.DB.prepare(sql).bind(day);
+  const [byOs, fresh, versions, wau, mau] = (await env.DB.batch([
+    q('SELECT os, COUNT(*) AS users, SUM(opens) AS opens FROM app_reports WHERE day = ? GROUP BY os'),
+    q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM app_reports GROUP BY install) WHERE first = ?'),
+    q('SELECT version, COUNT(*) AS n FROM app_reports WHERE day = ? GROUP BY version'),
+    ...rolling(env, 'app_reports', day),
+  ])).map((r) => r.results);
+  const rows = [];
+  for (const r of byOs) rows.push(['app.users', key({ os: r.os }), r.users], ['app.opens', key({ os: r.os }), r.opens]);
+  if (byOs.length) rows.push(['app.new', '{}', fresh[0]?.n || 0]);
+  for (const r of versions) rows.push(['app.versions', key({ version: r.version }), r.n]);
+  if (byOs.length) rows.push(['app.wau', '{}', wau[0]?.n || 0], ['app.mau', '{}', mau[0]?.n || 0]);
+  return replace(env, day, 'app', rows);
+}
+
 /// Distinct installs in the 7 and 30 days ending `day`: weekly and monthly active.
 /// Reports arrive days late, so the cron recomputes the last week of these too.
 function rolling(env, table, day) {
