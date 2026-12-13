@@ -1,7 +1,6 @@
 //! 한국어. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing ko` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
-    ("浏览笔记", "노트 탐색"),
     ("返回文档树", "문서 트리로 돌아가기"),
     ("只看属性标签", "속성 태그만 표시"),
     ("摘要", "요약"),

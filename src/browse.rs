@@ -12,11 +12,9 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct Browse {
-    folders: bool,
     search_open: bool,
     properties_only: bool,
     tags: Pane,
-    dirs: Pane,
     search: Option<(Entity<TextField>, Subscription)>,
     generation: Option<u64>,
     index: BrowseIndex,
@@ -35,7 +33,7 @@ struct Pane {
 }
 
 impl Browse {
-    fn pane(&mut self, tags: bool) -> &mut Pane { if tags { &mut self.tags } else { &mut self.dirs } }
+    pub(crate) fn show_tree(&mut self) { self.tags.selected = None; }
 
     fn refresh(&mut self, entries: &crate::entries::Entries) {
         if self.generation == Some(entries.generation()) { return }
@@ -46,7 +44,6 @@ impl Browse {
             self.positions.entry(e.id.clone()).or_insert(i);
         }
         self.tags.rows = None;
-        self.dirs.rows = None;
     }
 }
 
@@ -54,26 +51,16 @@ impl Workspace {
     pub(crate) fn render_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let b = &mut self.browse;
         b.refresh(&self.entries);
-        let tags = !b.folders;
-        let mut modes = div().flex_none().mx(px(SB_X)).flex().items_center().gap(px(2.));
-        for (is_tag, label) in [(true, tr("标签", "Tags")), (false, tr("文件夹", "Folders"))] {
-            modes = modes.child(tab(("browse-mode", usize::from(is_tag)), label, tags == is_tag)
-                .on_click(cx.listener(move |w, _, window, cx| {
-                    w.browse.folders = !is_tag;
-                    window.focus(&w.focus, cx);
-                    cx.notify();
-                })));
-        }
         let panel = div().flex_1().min_h_0().flex().flex_col().overflow_hidden().gap(px(4.)).text_size(px(13.)).text_color(Theme::sidebar_text());
-        let pane = if tags { &mut b.tags } else { &mut b.dirs };
-        if let Some((id, path)) = pane.selected.as_ref().and_then(|id| b.index.path(tags, id).map(|path| (id, path))) {
-            let count = b.index.notes(tags, id).len();
+        let pane = &mut b.tags;
+        if let Some((id, path)) = pane.selected.as_ref().and_then(|id| b.index.path(id).map(|path| (id, path))) {
+            let count = b.index.notes(id).len();
             let summary = pane.summary;
             let mut style = div().flex().gap(px(2.));
             for (show, label) in [(false, tr("紧凑", "Compact")), (true, tr("摘要", "Summary"))] {
                 style = style.child(tab(("browse-style", usize::from(show)), label, show == summary)
                     .on_click(cx.listener(move |w, _, _, cx| {
-                        let pane = w.browse.pane(tags);
+                        let pane = &mut w.browse.tags;
                         if pane.summary == show { return }
                         let y = -f32::from(pane.notes.0.borrow().base_handle.offset().y);
                         let first = (y / (note_height(pane.summary) + ROW_GAP)) as usize;
@@ -85,14 +72,14 @@ impl Workspace {
             let header = div().flex_none().mx(px(SB_X)).flex().flex_col().gap(px(4.))
                 .child(div().flex().items_center().gap(px(4.))
                     .child(action("browse-back", "arrow-left", false).tip(tr("返回", "Back"), None)
-                        .on_click(cx.listener(move |w, _, _, cx| { w.browse.pane(tags).selected = None; cx.notify(); })))
+                        .on_click(cx.listener(move |w, _, _, cx| { w.browse.tags.selected = None; cx.notify(); })))
                     .child(div().id("browse-path").flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).tip(path, None).child(ui_text(path.to_owned())))
                     .child(counter(count))).child(style);
-            return panel.child(modes).child(header).child(list("browse-notes", count, &pane.notes, cx.processor(move |w, range: std::ops::Range<usize>, _, cx| {
+            return panel.child(header).child(list("browse-notes", count, &pane.notes, cx.processor(move |w, range: std::ops::Range<usize>, _, cx| {
                 let b = &w.browse;
-                let pane = if tags { &b.tags } else { &b.dirs };
+                let pane = &b.tags;
                 let Some(id) = &pane.selected else { return Vec::new() };
-                let ids = b.index.notes(tags, id);
+                let ids = b.index.notes(id);
                 range.filter_map(|i| {
                     let e = w.entries.get(*b.positions.get(ids.get(i)?)?)?;
                     let active = w.view == View::Doc && w.current.as_ref() == Some(&e.id);
@@ -102,69 +89,66 @@ impl Workspace {
         }
         pane.selected = None;
         let mut search_row = None;
-        let mut searching = false;
-        let mut query = String::new();
-        if tags {
-            let (field, _) = b.search.get_or_insert_with(|| {
-                let field = cx.new(|cx| TextField::new("搜索", cx));
-                let sub = cx.subscribe_in(&field, window, |w, field, event: &TextFieldEvent, window, cx| {
-                    match event {
-                        TextFieldEvent::Changed => (),
-                        TextFieldEvent::Cancel if field.read(cx).text.is_empty() => { w.browse.search_open = false; window.focus(&w.focus, cx); cx.notify(); return }
-                        TextFieldEvent::Cancel => field.update(cx, |f, cx| f.set_text("", cx)),
-                        _ => return,
-                    }
-                    w.browse.tags.rows = None;
-                    w.browse.tags.results = UniformListScrollHandle::new();
-                    cx.notify();
-                });
-                (field, sub)
+        let (field, _) = b.search.get_or_insert_with(|| {
+            let field = cx.new(|cx| TextField::new("搜索", cx));
+            let sub = cx.subscribe_in(&field, window, |w, field, event: &TextFieldEvent, window, cx| {
+                match event {
+                    TextFieldEvent::Changed => (),
+                    TextFieldEvent::Cancel if field.read(cx).text.is_empty() => { w.browse.search_open = false; window.focus(&w.focus, cx); cx.notify(); return }
+                    TextFieldEvent::Cancel => field.update(cx, |f, cx| f.set_text("", cx)),
+                    _ => return,
+                }
+                w.browse.tags.rows = None;
+                w.browse.tags.results = UniformListScrollHandle::new();
+                cx.notify();
             });
-            query = field.read(cx).query().trim().trim_start_matches('#').to_owned();
-            searching = !query.is_empty();
-            modes = modes.child(div().flex_1())
-                .child(action("browse-search", "search", b.search_open).tip(tr("搜索", "Search"), None)
-                    .on_click(cx.listener(|w, _, window, cx| {
-                        let b = &mut w.browse;
-                        b.search_open = !b.search_open;
-                        if let Some((field, _)) = &b.search {
-                            if b.search_open { window.focus(&field.focus_handle(cx), cx); }
-                            else {
-                                field.update(cx, |f, cx| f.set_text("", cx));
-                                b.tags.rows = None;
-                                window.focus(&w.focus, cx);
-                            }
-                        }
-                        cx.notify();
-                    })))
-                .child(action("browse-properties", "view-settings", b.properties_only).tip(tr("只看属性标签", "Property tags only"), None)
-                    .on_click(cx.listener(|w, _, _, cx| {
-                        w.browse.properties_only = !w.browse.properties_only;
-                        w.browse.generation = None;
-                        cx.notify();
-                    })));
-            if b.search_open {
-                search_row = Some(div().flex_none().mx(px(SB_X)).h(px(ROW_H)).rounded(px(ROW_R)).bg(Theme::sidebar_selected())
-                    .flex().items_center().pl(px(8.)).child(div().flex_1().min_w_0().flex().child(field.clone()))
-                    .child(action("browse-clear", "x", false).tip(tr("清除", "Clear"), None)
-                        .on_click(cx.listener(|w, _, window, cx| {
-                            if let Some((field, _)) = &w.browse.search {
-                                field.update(cx, |f, cx| f.set_text("", cx));
-                            }
-                            w.browse.search_open = false;
-                            w.browse.tags.rows = None;
+            (field, sub)
+        });
+        let query = field.read(cx).query().trim().trim_start_matches('#').to_owned();
+        let searching = !query.is_empty();
+        let tools = div().flex_none().mx(px(SB_X)).flex().items_center().gap(px(2.))
+                .child(div().flex_1().pl(px(8.)).font_weight(FontWeight::SEMIBOLD).child(ui_text(tr("标签", "Tags"))))
+            .child(action("browse-search", "search", b.search_open).tip(tr("搜索", "Search"), None)
+                .on_click(cx.listener(|w, _, window, cx| {
+                    let b = &mut w.browse;
+                    b.search_open = !b.search_open;
+                    if let Some((field, _)) = &b.search {
+                        if b.search_open { window.focus(&field.focus_handle(cx), cx); }
+                        else {
+                            field.update(cx, |f, cx| f.set_text("", cx));
+                            b.tags.rows = None;
                             window.focus(&w.focus, cx);
-                            cx.notify();
-                        }))));
-            }
+                        }
+                    }
+                    cx.notify();
+                })))
+            .child(action("browse-properties", "view-settings", b.properties_only).tip(tr("只看属性标签", "Property tags only"), None)
+                .on_click(cx.listener(|w, _, _, cx| {
+                    w.browse.properties_only = !w.browse.properties_only;
+                    w.browse.generation = None;
+                    cx.notify();
+                })));
+        if b.search_open {
+            search_row = Some(div().flex_none().mx(px(SB_X)).h(px(ROW_H)).rounded(px(ROW_R)).bg(Theme::sidebar_selected())
+                .flex().items_center().pl(px(8.)).child(div().flex_1().min_w_0().flex().child(field.clone()))
+                .child(action("browse-clear", "x", false).tip(tr("清除", "Clear"), None)
+                    .on_click(cx.listener(|w, _, window, cx| {
+                        if let Some((field, _)) = &w.browse.search {
+                            field.update(cx, |f, cx| f.set_text("", cx));
+                        }
+                        w.browse.search_open = false;
+                        w.browse.tags.rows = None;
+                        window.focus(&w.focus, cx);
+                        cx.notify();
+                    }))));
         }
-        let panel = panel.child(modes).children(search_row);
-        let count = pane.rows.get_or_insert_with(|| b.index.rows(tags, &query, &pane.expanded)).len();
+        let panel = panel.child(tools).children(search_row);
+        let count = pane.rows.get_or_insert_with(|| b.index.rows(&query, &pane.expanded)).len();
         let scroll = if searching { &pane.results } else { &pane.tree };
         panel.child(list("browse-tree", count, scroll, cx.processor(move |w, range: std::ops::Range<usize>, _, cx| {
-            let pane = w.browse.pane(tags);
+            let pane = &mut w.browse.tags;
             let Some(rows) = &pane.rows else { return Vec::new() };
-            range.filter_map(|i| rows.get(i)).map(|row| node(row, tags, searching, pane.expanded.contains(&row.id), cx)).collect()
+            range.filter_map(|i| rows.get(i)).map(|row| node(row, searching, pane.expanded.contains(&row.id), cx)).collect()
         }))).into_any_element()
     }
 }
@@ -196,7 +180,7 @@ fn slot(row: Stateful<Div>, h: f32) -> Div {
     div().w_full().h(px(h + ROW_GAP)).px(px(SB_X)).child(row.h(px(h)).w_full().flex().items_center().rounded(px(ROW_R)).pr(px(8.)))
 }
 
-fn node(row: &BrowseRow, tags: bool, searching: bool, expanded: bool, cx: &mut Context<Workspace>) -> Div {
+fn node(row: &BrowseRow, searching: bool, expanded: bool, cx: &mut Context<Workspace>) -> Div {
     let id = row.id.clone();
     let mut line = div().id(SharedString::from(format!("browse-node-{id}"))).pl(px(row.depth.min(5) as f32 * 12.))
         .hover(|s| s.bg(Theme::sidebar_hover()));
@@ -205,7 +189,7 @@ fn node(row: &BrowseRow, tags: bool, searching: bool, expanded: bool, cx: &mut C
         line = line.child(div().id("browse-expand").flex_none().w(px(24.)).h_full().flex().items_center().justify_center().cursor_control()
             .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, 12., Theme::sidebar_chevron()))
             .on_click(cx.listener(move |w, _, _, cx| {
-                let pane = w.browse.pane(tags);
+                let pane = &mut w.browse.tags;
                 if !pane.expanded.remove(&key) { pane.expanded.insert(key.clone()); }
                 pane.rows = None;
                 cx.notify();
@@ -213,11 +197,10 @@ fn node(row: &BrowseRow, tags: bool, searching: bool, expanded: bool, cx: &mut C
     } else if !searching { line = line.child(div().flex_none().w(px(24.))); }
     let name = if searching { &row.path } else { &row.title };
     let open = div().id("browse-select").flex_1().min_w_0().h_full().flex().items_center().gap(px(6.)).cursor_control().tip(&row.path, None)
-        .when(tags, |d| d.child(div().flex_none().text_color(color::muted_foreground()).child("#")))
-        .when(!tags, |d| d.child(icon("folder", ROW_ICON, color::muted_foreground()).flex_none()))
+        .child(div().flex_none().text_color(color::muted_foreground()).child("#"))
         .child(div().flex_1().min_w_0().truncate().child(ui_text(name.clone()))).child(counter(row.count))
         .on_click(cx.listener(move |w, _, window, cx| {
-            let pane = w.browse.pane(tags);
+            let pane = &mut w.browse.tags;
             pane.selected = Some(id.clone());
             pane.notes = UniformListScrollHandle::new();
             window.focus(&w.focus, cx);

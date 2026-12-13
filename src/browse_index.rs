@@ -1,6 +1,5 @@
 //! Navigation for one generation of Workspace.entries. Only the IDs and paths survive the build.
 use crate::entries::{Entries, newest_first};
-use crate::store::Entry;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
@@ -14,10 +13,7 @@ pub(crate) struct BrowseRow {
 }
 
 #[derive(Default)]
-pub(crate) struct BrowseIndex { folders: Tree, tags: Tree }
-
-#[derive(Default)]
-struct Tree { by_id: HashMap<String, usize>, nodes: Vec<Node>, roots: Vec<usize> }
+pub(crate) struct BrowseIndex { by_id: HashMap<String, usize>, nodes: Vec<Node>, roots: Vec<usize> }
 
 struct Node {
     id: String, title: String, path: String, folded: String,
@@ -27,54 +23,36 @@ struct Node {
 impl BrowseIndex {
     pub(crate) fn new(entries: &Entries, properties_only: bool) -> Self {
         let mut index = Self::default();
-        let mut by = HashMap::with_capacity(entries.len());
-        let mut pages = Vec::new();
-        let mut folders = Vec::new();
-        for e in entries.iter().filter(|e| !e.meta.local()) {
-            let std::collections::hash_map::Entry::Vacant(slot) = by.entry(e.id.as_str()) else { continue };
-            slot.insert(e);
-            if e.meta.folder.is_some() { folders.push(e); }
-            else if e.meta.kind.is_doc() { pages.push(e); }
-        }
-        let mut parents = HashMap::new();
-        for e in folders { index.folders.folder(e, &by, &mut parents); }
+        let mut seen = HashSet::new();
+        let mut pages: Vec<_> = entries.iter().filter(|e| !e.meta.local() && e.meta.folder.is_none()
+            && e.meta.kind.is_doc() && seen.insert(e.id.as_str())).collect();
         pages.sort_unstable_by(|a, b| newest_first(a, b));
         for e in pages {
-            let folder = e.meta.parent.as_deref().and_then(|p| by.get(p))
-                .and_then(|p| index.folders.folder(p, &by, &mut parents))
-                .unwrap_or_else(|| index.folders.insert("", "/", None));
-            index.folders.add_note(folder, &e.id);
             if properties_only {
-                if let Some(src) = &e.props { for tag in fdl_core::props::tags(src) { index.tags.tag(&tag, &e.id); } }
+                if let Some(src) = &e.props { for tag in fdl_core::props::tags(src) { index.tag(&tag, &e.id); } }
             } else {
-                for tag in &e.tags { index.tags.tag(tag, &e.id); }
+                for tag in &e.tags { index.tag(tag, &e.id); }
             }
         }
-        index.folders.sort();
-        index.tags.sort();
+        index.sort();
         index
     }
 
-    fn tree(&self, tags: bool) -> &Tree { if tags { &self.tags } else { &self.folders } }
-
-    pub(crate) fn path(&self, tags: bool, id: &str) -> Option<&str> {
-        let tree = self.tree(tags);
-        tree.by_id.get(id).map(|&i| tree.nodes[i].path.as_str())
+    pub(crate) fn path(&self, id: &str) -> Option<&str> {
+        self.by_id.get(id).map(|&i| self.nodes[i].path.as_str())
     }
 
-    pub(crate) fn notes(&self, tags: bool, id: &str) -> &[String] {
-        let tree = self.tree(tags);
-        tree.by_id.get(id).map_or(&[], |&i| tree.nodes[i].notes.as_slice())
+    pub(crate) fn notes(&self, id: &str) -> &[String] {
+        self.by_id.get(id).map_or(&[], |&i| self.nodes[i].notes.as_slice())
     }
 
-    pub(crate) fn rows(&self, tags: bool, query: &str, expanded: &HashSet<String>) -> Vec<BrowseRow> {
-        let tree = self.tree(tags);
-        let query = query.trim().trim_start_matches(if tags { '#' } else { '/' }).to_lowercase();
+    pub(crate) fn rows(&self, query: &str, expanded: &HashSet<String>) -> Vec<BrowseRow> {
+        let query = query.trim().trim_start_matches('#').to_lowercase();
         let searching = !query.is_empty();
         let mut rows = Vec::new();
-        let mut stack: Vec<_> = tree.roots.iter().rev().map(|&i| (i, 0)).collect();
+        let mut stack: Vec<_> = self.roots.iter().rev().map(|&i| (i, 0)).collect();
         while let Some((i, depth)) = stack.pop() {
-            let n = &tree.nodes[i];
+            let n = &self.nodes[i];
             if searching || expanded.contains(&n.id) {
                 stack.extend(n.children.iter().rev().map(|&c| (c, depth + 1)));
             }
@@ -84,9 +62,6 @@ impl BrowseIndex {
         }
         rows
     }
-}
-
-impl Tree {
     fn insert(&mut self, id: &str, title: &str, parent: Option<usize>) -> usize {
         if let Some(&i) = self.by_id.get(id) { return i }
         let i = self.nodes.len();
@@ -98,24 +73,6 @@ impl Tree {
         self.nodes.push(Node { id: id.to_owned(), title: title.to_owned(), folded: path.to_lowercase(), path,
             parent, children: vec![], notes: vec![] });
         i
-    }
-
-    // A page can itself have children. Cache its nearest folder too. A provisional None
-    // breaks a cycle in a partially refreshed list; missing parents likewise start a new root.
-    fn folder<'a>(&mut self, mut e: &'a Entry, by: &HashMap<&str, &'a Entry>, cache: &mut HashMap<&'a str, Option<usize>>) -> Option<usize> {
-        let mut trail = Vec::new();
-        let mut parent = loop {
-            if let Some(&p) = cache.get(e.id.as_str()) { break p }
-            cache.insert(&e.id, None);
-            trail.push(e);
-            let Some(p) = e.meta.parent.as_deref().and_then(|id| by.get(id)) else { break None };
-            e = p;
-        };
-        for item in trail.into_iter().rev() {
-            if item.meta.folder.is_some() { parent = Some(self.insert(&item.id, &crate::settings::display_title(&item.title), parent)); }
-            cache.insert(&item.id, parent);
-        }
-        parent
     }
 
     fn tag(&mut self, tag: &str, note: &str) {
@@ -157,7 +114,7 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Meta;
+    use crate::store::{Entry, Meta};
 
     fn entry(id: &str, parent: Option<&str>, folder: bool, modified: u64) -> Entry {
         let meta = Meta { folder: folder.then(|| id.to_owned()), parent: parent.map(str::to_owned), modified, ..Default::default() };
@@ -174,38 +131,17 @@ mod tests {
         other.tags.push("work/ui".into());
         let entries = Entries::from(vec![page, other]);
         let all = BrowseIndex::new(&entries, false);
-        assert_eq!(all.notes(true, "work"), ["b", "a"]);
-        assert_eq!(all.notes(true, "work/ui"), ["b", "a"]);
-        assert_eq!(all.notes(true, "body"), ["a"]);
+        assert_eq!(all.notes("work"), ["b", "a"]);
+        assert_eq!(all.notes("work/ui"), ["b", "a"]);
+        assert_eq!(all.notes("body"), ["a"]);
         let props = BrowseIndex::new(&entries, true);
-        assert_eq!(props.notes(true, "work"), ["a"]);
-        assert!(props.notes(true, "body").is_empty());
-        assert_eq!(props.notes(false, ""), ["b", "a"]);
-        let rows = props.rows(true, "#ORK/rU", &HashSet::new());
+        assert_eq!(props.notes("work"), ["a"]);
+        assert!(props.notes("body").is_empty());
+        let rows = props.rows("#ORK/rU", &HashSet::new());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].path, "Work/Rust");
-        assert_eq!(props.path(true, "work/rust"), Some("Work/Rust"));
-        assert_eq!(props.path(true, "body"), None);
-    }
-
-    #[test]
-    fn folders_expand_and_search_across_a_collapsed_boundary() {
-        let entries = Entries::from(vec![entry("old", Some("A"), false, 1), entry("new", Some("Sub"), false, 3),
-            entry("Sub", Some("A"), true, 0), entry("A", None, true, 0), entry("Empty", None, true, 0)]);
-        let index = BrowseIndex::new(&entries, false);
-        assert_eq!(index.notes(false, "A"), ["new", "old"]);
-        assert_eq!(index.notes(false, "Sub"), ["new"]);
-        let rows = index.rows(false, "", &HashSet::new());
-        assert_eq!(rows.len(), 2);
-        assert!(rows[0].has_children);
-        assert_eq!(rows[0].count, 2);
-        assert_eq!(rows[1].count, 0);
-        let expanded = index.rows(false, "", &HashSet::from(["A".into()]));
-        assert_eq!(expanded[1].depth, 1);
-        let found = index.rows(false, "a/sU", &HashSet::new());
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].title, "Sub");
-        assert_eq!(found[0].depth, 0);
+        assert_eq!(props.path("work/rust"), Some("Work/Rust"));
+        assert_eq!(props.path("body"), None);
     }
 
     #[test]
@@ -217,16 +153,18 @@ mod tests {
             entries.push(page);
         }
         let index = BrowseIndex::new(&Entries::from(entries), false);
-        assert_eq!(index.notes(true, "topic").len(), 10_000);
-        assert_eq!(index.notes(true, "topic"), index.notes(false, "folder"));
-        assert_eq!(index.notes(true, "topic/0")[0], "9900");
+        assert_eq!(index.notes("topic").len(), 10_000);
+        assert_eq!(index.notes("topic/0")[0], "9900");
     }
 
     #[test]
-    fn cyclic_parents_do_not_loop_or_double_count() {
-        let entries = Entries::from(vec![entry("A", Some("B"), true, 0), entry("B", Some("A"), true, 0), entry("p", Some("A"), false, 0)]);
-        let index = BrowseIndex::new(&entries, false);
-        assert_eq!(index.rows(false, "", &HashSet::from(["A".into(), "B".into()])).len(), 2);
-        assert_eq!(index.notes(false, "A"), ["p"]);
+    fn collapsed_tags_are_searchable_but_folders_are_not_tags() {
+        let mut page = entry("page", Some("root"), false, 1);
+        page.tags.push("Music/Live".into());
+        let index = BrowseIndex::new(&Entries::from(vec![entry("root", None, true, 0), page]), false);
+        assert_eq!(index.rows("", &HashSet::new()).len(), 1);
+        assert_eq!(index.rows("", &HashSet::from(["music".to_owned()])).len(), 2);
+        assert_eq!(index.rows("live", &HashSet::new())[0].path, "Music/Live");
+        assert!(index.rows("root", &HashSet::new()).is_empty());
     }
 }

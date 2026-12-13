@@ -2763,7 +2763,10 @@ impl Editor {
             let reference = window.modifiers().alt;
             let paths = paths.to_vec();
             cx.notify();
-            return cx.defer_in(window, move |e, window, cx| e.drop_markdown_files(paths, target, reference, window, cx));
+            let doc_id = self.doc_id.clone();
+            return cx.defer_in(window, move |e, window, cx| {
+                if e.doc_id == doc_id { e.drop_markdown_files(paths, target, reference, window, cx); }
+            });
         }
         self.insert_files(paths, target, side, window, cx);
     }

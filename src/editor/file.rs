@@ -1097,7 +1097,8 @@ impl Editor {
         let failed = crate::settings::tr("无法插入文件", "Could not insert file");
         let Some(ws) = window.root::<crate::app::Workspace>().flatten() else { return self.toast(failed, cx) };
         let store = ws.read(cx).store.clone();
-        let Some(dir) = store.file_path(&self.doc_id).and_then(|p| p.parent().map(Path::to_owned)) else { return self.toast(failed, cx) };
+        let doc_id = self.doc_id.clone();
+        let Some(dir) = store.file_path(&doc_id).and_then(|p| p.parent().map(Path::to_owned)) else { return self.toast(failed, cx) };
         if self.read_only || !self.markdown { return self.toast(failed, cx) }
         let roots = store.top_dirs();
         let assets = Store::assets_dir();
@@ -1118,7 +1119,7 @@ impl Editor {
         cx.spawn_in(window, async move |this, cx| {
             let (dir, blocks, error) = task.await;
             let _ = this.update_in(cx, |e, window, cx| {
-                if e.read_only || !e.markdown || store.file_path(&e.doc_id).is_none_or(|p| p.parent() != Some(dir.as_path())) {
+                if e.doc_id != doc_id || e.read_only || !e.markdown || store.file_path(&doc_id).is_none_or(|p| p.parent() != Some(dir.as_path())) {
                     return e.toast(failed, cx)
                 }
                 if let Some(msg) = error { e.toast(&msg, cx); }

@@ -1,7 +1,6 @@
 //! Español. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing es` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
-    ("浏览笔记", "Explorar notas"),
     ("返回文档树", "Volver al árbol de documentos"),
     ("只看属性标签", "Solo etiquetas de propiedades"),
     ("摘要", "Resumen"),
