@@ -1,7 +1,7 @@
 //! Optional sidebar browser. The file tree, its selection and its scroll handle stay untouched.
 use crate::app::{View, Workspace};
 use crate::browse_index::{BrowseIndex, BrowseRow};
-use crate::design::{Button, ButtonSize, Checkbox, Field, FieldSize, Pointer, Segment, Segmented, color, icon, scroll};
+use crate::design::{Pointer, color, icon, scroll};
 use crate::input::{TextField, TextFieldEvent};
 use crate::settings::{display_title, tr};
 use crate::sidebar::{ROW_GAP, ROW_H, ROW_ICON, ROW_R, SB_X};
@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(crate) struct Browse {
     folders: bool,
+    search_open: bool,
     properties_only: bool,
     tags: Pane,
     dirs: Pane,
@@ -54,20 +55,23 @@ impl Workspace {
         let b = &mut self.browse;
         b.refresh(&self.entries);
         let tags = !b.folders;
-        let mut modes = Segmented::new().named("browse-modes");
+        let mut modes = div().flex_none().mx(px(SB_X)).flex().items_center().gap(px(2.));
         for (is_tag, label) in [(true, tr("标签", "Tags")), (false, tr("文件夹", "Folders"))] {
-            modes = modes.child(Segment::new(("browse-mode", usize::from(is_tag)), label).selected(tags == is_tag)
-                .on_click(cx.listener(move |w, _, _, cx| { w.browse.folders = !is_tag; cx.notify(); })));
+            modes = modes.child(tab(("browse-mode", usize::from(is_tag)), label, tags == is_tag)
+                .on_click(cx.listener(move |w, _, window, cx| {
+                    w.browse.folders = !is_tag;
+                    window.focus(&w.focus, cx);
+                    cx.notify();
+                })));
         }
-        let mut panel = div().flex_1().min_h_0().flex().flex_col().overflow_hidden().gap(px(6.)).text_size(px(13.)).text_color(Theme::sidebar_text())
-            .child(div().flex_none().mx(px(SB_X)).flex().flex_col().child(modes));
+        let panel = div().flex_1().min_h_0().flex().flex_col().overflow_hidden().gap(px(4.)).text_size(px(13.)).text_color(Theme::sidebar_text());
         let pane = if tags { &mut b.tags } else { &mut b.dirs };
         if let Some((id, path)) = pane.selected.as_ref().and_then(|id| b.index.path(tags, id).map(|path| (id, path))) {
             let count = b.index.notes(tags, id).len();
             let summary = pane.summary;
-            let mut style = Segmented::new().named("browse-styles");
+            let mut style = div().flex().gap(px(2.));
             for (show, label) in [(false, tr("紧凑", "Compact")), (true, tr("摘要", "Summary"))] {
-                style = style.child(Segment::new(("browse-style", usize::from(show)), label).selected(show == summary)
+                style = style.child(tab(("browse-style", usize::from(show)), label, show == summary)
                     .on_click(cx.listener(move |w, _, _, cx| {
                         let pane = w.browse.pane(tags);
                         if pane.summary == show { return }
@@ -80,11 +84,11 @@ impl Workspace {
             }
             let header = div().flex_none().mx(px(SB_X)).flex().flex_col().gap(px(4.))
                 .child(div().flex().items_center().gap(px(4.))
-                    .child(Button::ghost("browse-back").icon("arrow-left").tip(tr("返回", "Back"), None)
+                    .child(action("browse-back", "arrow-left", false).tip(tr("返回", "Back"), None)
                         .on_click(cx.listener(move |w, _, _, cx| { w.browse.pane(tags).selected = None; cx.notify(); })))
                     .child(div().id("browse-path").flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).tip(path, None).child(ui_text(path.to_owned())))
                     .child(counter(count))).child(style);
-            return panel.child(header).child(list("browse-notes", count, &pane.notes, cx.processor(move |w, range: std::ops::Range<usize>, _, cx| {
+            return panel.child(modes).child(header).child(list("browse-notes", count, &pane.notes, cx.processor(move |w, range: std::ops::Range<usize>, _, cx| {
                 let b = &w.browse;
                 let pane = if tags { &b.tags } else { &b.dirs };
                 let Some(id) = &pane.selected else { return Vec::new() };
@@ -97,6 +101,7 @@ impl Workspace {
             }))).into_any_element();
         }
         pane.selected = None;
+        let mut search_row = None;
         let mut searching = false;
         let mut query = String::new();
         if tags {
@@ -105,7 +110,7 @@ impl Workspace {
                 let sub = cx.subscribe_in(&field, window, |w, field, event: &TextFieldEvent, window, cx| {
                     match event {
                         TextFieldEvent::Changed => (),
-                        TextFieldEvent::Cancel if field.read(cx).text.is_empty() => { window.focus(&w.focus, cx); return }
+                        TextFieldEvent::Cancel if field.read(cx).text.is_empty() => { w.browse.search_open = false; window.focus(&w.focus, cx); cx.notify(); return }
                         TextFieldEvent::Cancel => field.update(cx, |f, cx| f.set_text("", cx)),
                         _ => return,
                     }
@@ -117,27 +122,43 @@ impl Workspace {
             });
             query = field.read(cx).query().trim().trim_start_matches('#').to_owned();
             searching = !query.is_empty();
-            let search = Field::new("browse-filter").sized(FieldSize::Sm)
-                .child(icon("search", 16., color::muted_foreground()))
-                .child(div().flex_1().min_w_0().flex().child(field.clone()))
-                .when(!field.read(cx).text.is_empty(), |d| d.child(Button::ghost("browse-clear").sized(ButtonSize::Xs).icon("x").tip(tr("清除", "Clear"), None)
+            modes = modes.child(div().flex_1())
+                .child(action("browse-search", "search", b.search_open).tip(tr("搜索", "Search"), None)
                     .on_click(cx.listener(|w, _, window, cx| {
-                        if let Some((field, _)) = &w.browse.search {
-                            field.update(cx, |f, cx| f.set_text("", cx));
-                            window.focus(&field.focus_handle(cx), cx);
+                        let b = &mut w.browse;
+                        b.search_open = !b.search_open;
+                        if let Some((field, _)) = &b.search {
+                            if b.search_open { window.focus(&field.focus_handle(cx), cx); }
+                            else {
+                                field.update(cx, |f, cx| f.set_text("", cx));
+                                b.tags.rows = None;
+                                window.focus(&w.focus, cx);
+                            }
                         }
-                        w.browse.tags.rows = None;
                         cx.notify();
-                    }))));
-            let filter = div().id("browse-properties").flex().items_center().gap(px(6.)).h(px(ROW_H)).cursor_control()
-                .child(Checkbox::new(b.properties_only)).child(div().flex_1().min_w_0().truncate().child(ui_text(tr("只看属性标签", "Property tags only"))))
-                .on_click(cx.listener(|w, _, _, cx| {
-                    w.browse.properties_only = !w.browse.properties_only;
-                    w.browse.generation = None;
-                    cx.notify();
-                }));
-            panel = panel.child(div().flex_none().mx(px(SB_X)).flex().flex_col().child(search).child(filter));
+                    })))
+                .child(action("browse-properties", "view-settings", b.properties_only).tip(tr("只看属性标签", "Property tags only"), None)
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        w.browse.properties_only = !w.browse.properties_only;
+                        w.browse.generation = None;
+                        cx.notify();
+                    })));
+            if b.search_open {
+                search_row = Some(div().flex_none().mx(px(SB_X)).h(px(ROW_H)).rounded(px(ROW_R)).bg(Theme::sidebar_selected())
+                    .flex().items_center().pl(px(8.)).child(div().flex_1().min_w_0().flex().child(field.clone()))
+                    .child(action("browse-clear", "x", false).tip(tr("清除", "Clear"), None)
+                        .on_click(cx.listener(|w, _, window, cx| {
+                            if let Some((field, _)) = &w.browse.search {
+                                field.update(cx, |f, cx| f.set_text("", cx));
+                            }
+                            w.browse.search_open = false;
+                            w.browse.tags.rows = None;
+                            window.focus(&w.focus, cx);
+                            cx.notify();
+                        }))));
+            }
         }
+        let panel = panel.child(modes).children(search_row);
         let count = pane.rows.get_or_insert_with(|| b.index.rows(tags, &query, &pane.expanded)).len();
         let scroll = if searching { &pane.results } else { &pane.tree };
         panel.child(list("browse-tree", count, scroll, cx.processor(move |w, range: std::ops::Range<usize>, _, cx| {
@@ -146,6 +167,19 @@ impl Workspace {
             range.filter_map(|i| rows.get(i)).map(|row| node(row, tags, searching, pane.expanded.contains(&row.id), cx)).collect()
         }))).into_any_element()
     }
+}
+
+fn tab(id: (&'static str, usize), label: &'static str, active: bool) -> Stateful<Div> {
+    div().id(id).flex().min_w_0().items_center().h(px(ROW_H)).px(px(8.)).rounded(px(ROW_R)).cursor_control()
+        .text_color(Theme::text_caption()).hover(|s| s.bg(Theme::sidebar_hover()))
+        .when(active, |d| d.text_color(Theme::sidebar_text_on()).font_weight(FontWeight::SEMIBOLD).bg(Theme::sidebar_selected()))
+        .child(div().truncate().child(ui_text(label)))
+}
+
+fn action(id: &'static str, glyph: &'static str, active: bool) -> Stateful<Div> {
+    div().id(id).flex_none().size(px(ROW_H)).flex().items_center().justify_center().rounded(px(ROW_R)).cursor_control()
+        .hover(|s| s.bg(Theme::sidebar_hover())).when(active, |d| d.bg(Theme::sidebar_selected()))
+        .child(icon(glyph, 15., if active { Theme::link() } else { Theme::sidebar_text() }))
 }
 
 fn list(key: &'static str, count: usize, handle: &UniformListScrollHandle,
@@ -168,7 +202,8 @@ fn node(row: &BrowseRow, tags: bool, searching: bool, expanded: bool, cx: &mut C
         .hover(|s| s.bg(Theme::sidebar_hover()));
     if row.has_children && !searching {
         let key = id.clone();
-        line = line.child(Button::ghost("browse-expand").sized(ButtonSize::Xs).icon(if expanded { "chevron-down" } else { "chevron-right" })
+        line = line.child(div().id("browse-expand").flex_none().w(px(24.)).h_full().flex().items_center().justify_center().cursor_control()
+            .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, 12., Theme::sidebar_chevron()))
             .on_click(cx.listener(move |w, _, _, cx| {
                 let pane = w.browse.pane(tags);
                 if !pane.expanded.remove(&key) { pane.expanded.insert(key.clone()); }

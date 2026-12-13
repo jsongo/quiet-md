@@ -160,6 +160,8 @@ const ACCOUNT_AVATAR: f32 = 28.;
 /// The account menu's label: a 32 avatar, py-1.5 round it.
 const ACCOUNT_LABEL_H: f32 = 44.;
 const ACCOUNT_SLOT: &str = "account-row";
+/// The sidebar header's 排序 button's slot in `more_bounds` (`root_sort_button`).
+const SORT_SLOT: &str = "sidebar-sort";
 
 /// The avatar (the picture, else the initial), and the name over the email (one line when they're
 /// the same, or no name): NavUser's `grid text-sm leading-tight`, the email in text-xs.
@@ -261,6 +263,23 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The sidebar header's 排序 button, and its menu when open: the order of 我的文档 — the
+    /// top-level folders' rows and the loose documents at the root, which the folder pages' 显示
+    /// menu's 排序 sets too (`sort_by`), so both lists always agree.
+    fn root_sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.sort_menu.is_some();
+        let (record, lookup) = (self.more_bounds.clone(), self.more_bounds.clone());
+        crate::ui::header_icon("sidebar-sort", "sort-down").relative().selected(open)
+            .tip(crate::settings::tr("排序", "Sort by"), None)
+            .children(crate::devtools::anchor_probe(SORT_SLOT))
+            .child(canvas(move |b, _, _| { record.borrow_mut().insert(SORT_SLOT.into(), b); }, |_, _, _, _| {}).absolute().inset_0())
+            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                w.sort_menu = if open { None } else { lookup.borrow().get(SORT_SLOT).copied() };
+                cx.notify();
+            }))
+    }
+
     /// The window's header over the sidebar (macOS Notes): clear of the traffic lights, then
     /// room to drag the window by, and at the sidebar's right end `first` (添加文件夹; 设置's and
     /// 回收站's 返回) and the toggle that hides the sidebar, HEADER_ACTIONS_GAP apart like a folder
@@ -306,11 +325,23 @@ impl Workspace {
         // Not in a phone's drawer: folders aren't added there.
         let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::settings::tr("新建文件夹", "New Folder") } else { crate::settings::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
-        // 排序 has no button here: the top-level folders follow the folder pages' 显示 › 排序 (one setting).
-        let header = self.sidebar_header(add, cx);
-
         let desktop = !self.drawer(window) && !crate::cloud::web_client() && !crate::cloud::sync_first();
         let browsing = desktop && self.browse_open && self.batch.is_none();
+        let browse = (desktop && self.batch.is_none()).then(|| {
+            let tip = if browsing { crate::settings::tr("返回文档树", "Back to document tree") } else { crate::settings::tr("浏览笔记", "Browse notes") };
+            div().id("browse-toggle").size(px(crate::app::HEADER_ACTIONS_H)).flex().items_center().justify_center()
+                .no_drag().cursor_control().rounded(px(ROW_R)).hover(|s| s.bg(Theme::sidebar_hover())).tip(tip, None)
+                .child(icon("view-list", 16., if browsing { Theme::link() } else { Theme::icon() }))
+                .on_click(cx.listener(|w, _, window, cx| {
+                    w.browse_open = !w.browse_open;
+                    window.focus(&w.focus, cx);
+                    cx.notify();
+                }))
+        });
+        let sort = (desktop && !browsing).then(|| self.root_sort_button(cx));
+        let actions = add.map(|add| div().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).children(browse).child(add).children(sort));
+        let header = self.sidebar_header(actions, cx);
+
         // The footer holds one row: 设置 (存储管理 and 回收站 live in 设置).
         // The 批量操作 toolbar: ghost icon buttons.
         let footer_btn = |id: &'static str, name: &'static str, tip: &'static str, enabled: bool, on: bool| {
@@ -328,15 +359,7 @@ impl Workspace {
             .when(self.batch.is_none() && (!nav_user || cfg!(mobile)), |d| {
                 let settings = footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
                     .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx)));
-                d.child(footer_slot(div().flex().items_center().child(div().flex_1().child(settings)).when(desktop, |d| {
-                    let tip = if browsing { crate::settings::tr("返回文档树", "Back to document tree") } else { crate::settings::tr("浏览笔记", "Browse notes") };
-                    d.child(Button::ghost("browse-toggle").icon("view-list").selected(browsing).w(px(32.)).h(px(ROW_H)).tip(tip, None)
-                        .on_click(cx.listener(|w, _, window, cx| {
-                            w.browse_open = !w.browse_open;
-                            window.focus(&w.focus, cx);
-                            cx.notify();
-                        })))
-                })))
+                d.child(footer_slot(settings))
             })
             // The web client and iOS: who is signed in (设置 is in their menu), or 登录.
             .when(self.batch.is_none() && nav_user, |d| d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx)))
@@ -357,6 +380,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.root_sort_menu(cx))
             .when(browsing, |d| d.child(self.render_browse(window, cx)))
             .when(!browsing, |d| self.sidebar_tree(d, window, cx))
             // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
