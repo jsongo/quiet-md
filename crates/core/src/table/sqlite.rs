@@ -1066,6 +1066,25 @@ mod tests {
         sync(&mut doc, &path);
     }
 
+    /// 过去 / 未来 N 天内 (#610): the number is kept in the file beside the choice an older version knows.
+    #[test]
+    fn a_span_of_days_is_kept_in_the_file() {
+        let dir = Tmp::new("days");
+        let path = dir.file("a.sqlite");
+        let mut base = library();
+        let f = base.tables[0].fields.iter().find(|f| f.ty == FieldType::Date).unwrap().id;
+        let cond = |date: DateRef, value: &str| Cond { field: f, op: FilterOp::Is, value: value.into(), date };
+        base.tables[0].views[0].opts.filter.conds = vec![cond(DateRef::Past7, "14"), cond(DateRef::Next7, ""), cond(DateRef::Next7, Cond::NO_DAYS)];
+        create(&path, &base).unwrap();
+        let got = load(&path).unwrap();
+        let conds = &got.tables[0].views[0].opts.filter.conds;
+        assert_eq!(*conds, base.tables[0].views[0].opts.filter.conds);
+        assert_eq!(conds.iter().map(Cond::days).collect::<Vec<_>>(), [Some("14"), None, Some("-")]);
+        let conn = Connection::open(&path).unwrap();
+        let config = text(&grid(&conn, &format!("SELECT config FROM _views WHERE id = {}", base.tables[0].views[0].id))[0][0]);
+        assert!(config.contains("past7") && !config.contains("past14"), "{config}");
+    }
+
     #[test]
     fn writing_is_stable() {
         let dir = Tmp::new("stable");

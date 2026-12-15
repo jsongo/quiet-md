@@ -104,6 +104,8 @@ fn dates_filter_by_days_relative_to_today() {
     assert_eq!(rows("日期 = today"), ["今天的"]);
     assert_eq!(rows("日期 = 昨天"), ["昨天的"]);
     assert_eq!(rows("日期 = past_7"), ["今天的", "昨天的"]);
+    assert_eq!(rows("日期 = past_1"), ["今天的", "昨天的"]);
+    assert_eq!(rows("日期 = 过去 0 天内"), ["今天的"]);
     assert_eq!(rows("日期 = 过去 30 天内"), ["今天的", "昨天的"]);
     assert_eq!(rows("日期 before today"), ["昨天的", "上月的"]);
     assert_eq!(rows("日期 < yesterday"), ["上月的"]);

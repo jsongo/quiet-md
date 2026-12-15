@@ -89,8 +89,17 @@ pub fn note(e: &E2ee) -> (Option<AnyElement>, String) {
 /// Why a browser waits for the account's first app: its folders already encrypted, or (synced in the clear so far,
 /// they go on syncing) the next ones will be once an app has made the keys.
 fn needs_app_text(e: &E2ee) -> &'static str {
-    if e.encrypted.is_empty() { tr("这个账号开启了端到端加密，但还没有设备生成密钥。现在的文件夹照常同步；在电脑或手机上打开 Quiet 之后，就能在那里允许这个浏览器。", "End-to-end encryption is on for this account, but no device has made the keys yet. Your folders keep syncing as they are. Once you open Quiet on a computer or phone, you can allow this browser from there.") }
-    else { tr("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "This account’s folders are end-to-end encrypted. Once you sign in to Quiet on a computer or phone, you can allow this browser from there.") }
+    match (e.encrypted.is_empty(), crate::cloud::phones_shown()) {
+        (true, true) => tr("这个账号开启了端到端加密，但还没有设备生成密钥。现在的文件夹照常同步；在电脑或手机上打开 Quiet 之后，就能在那里允许这个浏览器。", "End-to-end encryption is on for this account, but no device has made the keys yet. Your folders keep syncing as they are. Once you open Quiet on a computer or phone, you can allow this browser from there."),
+        (true, false) => tr("这个账号开启了端到端加密，但还没有设备生成密钥。现在的文件夹照常同步；在电脑上打开 Quiet 之后，就能在那里允许这个浏览器。", "End-to-end encryption is on for this account, but no device has made the keys yet. Your folders keep syncing as they are. Once you open Quiet on a computer, you can allow this browser from there."),
+        (false, true) => tr("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "This account’s folders are end-to-end encrypted. Once you sign in to Quiet on a computer or phone, you can allow this browser from there."),
+        (false, false) => tr("这个账号的文件夹是端到端加密的。在电脑上登录 Quiet 之后，就能在那里允许这个浏览器。", "This account’s folders are end-to-end encrypted. Once you sign in to Quiet on a computer, you can allow this browser from there."),
+    }
+}
+
+/// 「先在电脑或手机上打开 Quiet」, phones left out while they aren't offered ([`crate::cloud::MOBILE_PUBLIC`]).
+fn open_app_first() -> &'static str {
+    if crate::cloud::phones_shown() { tr("先在电脑或手机上打开 Quiet", "Open Quiet on a computer or phone first") } else { tr("先在电脑上打开 Quiet", "Open Quiet on a computer first") }
 }
 
 /// The main area's note while this device (a browser above all) waits to be let in and no folder is open: what
@@ -99,13 +108,14 @@ pub fn waiting_note(e: &E2ee) -> Option<Notice> {
     if !e.on || !e.waiting { return None }
     if e.needs_app {
         return Some(Notice::new(needs_app_text(e))
-            .title(tr("先在电脑或手机上打开 Quiet", "Open Quiet on a computer or phone first")))
+            .title(open_app_first()))
     }
     Some(match &e.pairing {
         Some(Pairing::Asking { digits: Some(d) }) => Notice::new(tr("在另一台设备上核对这四位数，一样就点「允许」。", "Check these four digits on the other device, then tap Allow there.")).action(digits(d))
             .title(if crate::cloud::web_client() { tr("让这个浏览器加入", "Let this browser in") } else { join_title() }),
         _ if crate::cloud::web_client() => Notice::new(tr("这个浏览器还没加入，加入后才能打开加密的文件夹。", "This browser hasn’t joined yet. Once it has, it can open your encrypted folders.")),
-        _ => Notice::new(tr("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Your folders are end-to-end encrypted. Open Settings › Sync on a computer or phone that’s signed in and choose Allow, and they’ll open here.")).title(join_title()),
+        _ if crate::cloud::phones_shown() => Notice::new(tr("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Your folders are end-to-end encrypted. Open Settings › Sync on a computer or phone that’s signed in and choose Allow, and they’ll open here.")).title(join_title()),
+        _ => Notice::new(tr("你的文件夹是端到端加密的。在已登录的另一台电脑上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Your folders are end-to-end encrypted. Open Settings › Sync on another computer that’s signed in and choose Allow, and they’ll open here.")).title(join_title()),
     })
 }
 
@@ -116,9 +126,11 @@ pub fn home_alerts(e: &E2ee, locked: usize, on: &OnAct) -> Vec<AnyElement> {
     if !e.on || crate::cloud::web_client() { return vec![] }
     let asked = matches!(e.pairing, Some(Pairing::Asking { digits: Some(_) }) | Some(Pairing::Stopped(_)));
     if e.waiting && !asked && !e.needs_app {
-        let title = if locked > 0 { crate::localized_count!(locked, "{} 个加密的文件夹还打不开", "{} encrypted folder can’t be opened yet", "{} encrypted folders can’t be opened yet", locked) } else { join_title().to_string() };
-        return vec![Notice::new(tr("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Allow it on another device, or enter your recovery code: open Settings › Sync on a computer or phone that’s signed in and choose Allow."))
+        let title = if locked > 0 { crate::localized_count!(locked, "这台设备还不能同步 {} 个加密文件夹", "This device can’t sync {} encrypted folder yet", "This device can’t sync {} encrypted folders yet", locked) } else { tr("正在等待另一台设备允许", "Waiting for another device to allow").to_string() };
+        return vec![Notice::new(if crate::cloud::phones_shown() { tr("本机文件都完好，只是这台设备还不能同步。正在等待另一台设备允许：在已登录的电脑或手机上打开 设置 › 同步，点「允许」，或输入恢复码。", "Your local files are safe; this device just can’t sync yet. Waiting for another device to allow it: open Settings › Sync on a computer or phone that’s signed in and choose Allow, or enter your recovery code.") }
+            else { tr("本机文件都完好，只是这台设备还不能同步。正在等待另一台设备允许：在已登录的另一台电脑上打开 设置 › 同步，点「允许」，或输入恢复码。", "Your local files are safe; this device just can’t sync yet. Waiting for another device to allow it: open Settings › Sync on another computer that’s signed in and choose Allow, or enter your recovery code.") })
             .title(title)
+            .action(Button::outline("home-e2ee-retry").sized(ButtonSize::Sm).label(tr("重新请求", "Request Again")).on_click(act(on, E2eeAct::Retry)))
             .action(Button::outline("home-e2ee-recover").sized(ButtonSize::Sm).label(tr("输入恢复码…", "Enter Recovery Code…")).on_click(send(on, Act::RecoverWords)).relative().children(crate::devtools::anchor_probe("home-e2ee-recover")))
             .when(MOBILE, |n| n.action(Button::outline("home-e2ee-scan").sized(ButtonSize::Sm).label(tr("扫码加入", "Scan to Join")).on_click(send(on, Act::ScanPair))))
             .into_any_element()];
@@ -149,26 +161,30 @@ pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
     match (&e.pairing, e.waiting) {
         // this device asking to be let in (it does so by itself)
         (Some(Pairing::Asking { digits: Some(d) }), true) => out.push(Notice::new(tr("在另一台设备上核对这四位数，一样就点「允许」。", "Check these four digits on the other device, then tap Allow there."))
-            .title(join_title()).action(digits(d)).action(recover_link(on)).into_any_element()),
+            .title(tr("正在等待另一台设备允许", "Waiting for another device to allow")).action(digits(d)).action(recover_link(on)).into_any_element()),
         (Some(Pairing::Stopped(why)), true) => out.push(Notice::new(why.clone()).title(join_title())
-            .action(sm("sync-e2ee-retry", tr("再试一次", "Try Again")).on_click(act(on, E2eeAct::Retry))).action(recover_link(on)).into_any_element()),
+            .action(sm("sync-e2ee-retry", tr("重新请求", "Request Again")).on_click(act(on, E2eeAct::Retry))).action(recover_link(on)).into_any_element()),
         // the account's first device is an app, never a browser (cloud-e2ee.md §9.3)
         (_, true) if e.needs_app => out.push(Notice::new(needs_app_text(e))
-            .title(tr("先在电脑或手机上打开 Quiet", "Open Quiet on a computer or phone first")).into_any_element()),
+            .title(open_app_first()).into_any_element()),
         // the browser (the one that says which request is its own): 允许 on a signed-in device, or a phone scans it
         (_, true) if e.request.is_some() => {
             out.push(Notice::new(tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这个浏览器：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this browser on a device that’s already signed in: open Settings › Sync there and choose Allow."))
                 .title(join_title()).into_any_element());
-            if let Some(id) = &e.request {
+            if let Some(id) = e.request.as_ref().filter(|_| crate::cloud::phones_shown()) {
                 out.push(Card::new("sync-e2ee-request").w_full().items_center().py(px(24.)).child(div().flex().flex_col().items_center().gap(px(12.))
                     .child(qr(&format!("quietmd://allow?p={id}")))
                     .child(div().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).text_color(color::muted_foreground()).child(tr("也可以用已登录 Quiet 的手机扫这个码。", "Or scan this code with a phone that’s signed in to Quiet."))))
                     .into_any_element());
             }
         }
-        (_, true) => out.push(Notice::new(if crate::cloud::sync_first() { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台设备：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this device on one that’s already signed in: open Settings › Sync there and choose Allow.") }
-                else { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台电脑：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this computer on a device that’s already signed in: open Settings › Sync there and choose Allow.") })
-            .title(join_title()).action(recover_link(on)).when(MOBILE, |n| n.action(sm("sync-e2ee-scan", tr("扫码加入", "Scan to Join")).on_click(send(on, Act::ScanPair)))).into_any_element()),
+        (_, true) => out.push(Notice::new(if crate::cloud::phones_shown() { tr("本机文件都完好，只是这台设备还不能同步。在已登录的电脑或手机上打开 设置 › 同步，点「允许」即可。", "Your local files are safe; this device just can’t sync yet. Open Settings › Sync on a computer or phone that’s signed in and choose Allow.") }
+            else { tr("本机文件都完好，只是这台设备还不能同步。在已登录的另一台电脑上打开 设置 › 同步，点「允许」即可。", "Your local files are safe; this device just can’t sync yet. Open Settings › Sync on another computer that’s signed in and choose Allow.") })
+            .title(tr("正在等待另一台设备允许", "Waiting for another device to allow"))
+            .action(Spinner::new(14.).id("sync-e2ee-waiting"))
+            .action(sm("sync-e2ee-retry", tr("重新请求", "Request Again")).on_click(act(on, E2eeAct::Retry)))
+            .action(recover_link(on))
+            .when(MOBILE, |n| n.action(sm("sync-e2ee-scan", tr("扫码加入", "Scan to Join")).on_click(send(on, Act::ScanPair)))).into_any_element()),
         // a new device asking, here
         (Some(Pairing::Allowing { digits: Some(d) }), false) => out.push(Notice::new(tr("新设备上显示的也是这四位数吗？一样就允许，它就能打开你同步的文件夹。", "Does the new device show the same four digits? If so, allow it, and it can open your synced folders."))
             .title(tr("核对数字", "Check the digits")).action(digits(d))
@@ -229,9 +245,11 @@ pub fn page(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
     }
     if !e.waiting {
         let showing = matches!(e.pairing, Some(Pairing::Showing { .. }));
+        // the QR code is for a phone's camera: not while the phone apps aren't offered (a computer asks by itself)
+        let phones = crate::cloud::phones_shown();
         out.push(group("sync-e2ee-add", None, vec![div().w_full().child(Item::new(tr("添加设备", "Add a device").to_string())
-            .description(Some(tr("新设备登录后会自己请求接入，在这里允许就好；手机也可以扫码加入。", "A new device asks to join once it’s signed in; allow it here. A phone can also scan a code.").to_string()))
-            .child(Button::outline("sync-e2ee-qr").sized(ButtonSize::Sm).label(tr("显示二维码", "Show QR Code")).disabled(showing).on_click(act(on, E2eeAct::ShowQr)))).into_any_element()]).into_any_element());
+            .description(Some(if phones { tr("新设备登录后会自己请求接入，在这里允许就好；手机也可以扫码加入。", "A new device asks to join once it’s signed in; allow it here. A phone can also scan a code.") } else { tr("另一台电脑登录后会自己请求接入，在这里允许就好。", "Another computer asks to join once it’s signed in; allow it here.") }.to_string()))
+            .when(phones, |i| i.child(Button::outline("sync-e2ee-qr").sized(ButtonSize::Sm).label(tr("显示二维码", "Show QR Code")).disabled(showing).on_click(act(on, E2eeAct::ShowQr))))).into_any_element()]).into_any_element());
     }
     if e.recovery {
         out.push(group("sync-e2ee-recovery", None, vec![div().w_full().child(Item::new(tr("恢复码（可选）", "Recovery code (optional)").to_string())

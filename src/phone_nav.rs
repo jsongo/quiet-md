@@ -131,6 +131,7 @@ impl Workspace {
         if self.search_open { self.close_search(window, cx); return true }
         if self.move_dlg.is_some() { self.close_move(window, cx); return true }
         if self.confirm.is_some() { self.dismiss_confirm(cx); return true }
+        if self.folder_page.sort_sheet.is_some() { return self.close_list_menus(window, cx) }
         if self.layer_open(window) { return true }
         if self.sidebar_open { self.slide_drawer(false, window, cx); return true }
         if matches!(self.view, View::Settings | View::Trash) { self.close_settings(cx); return true }

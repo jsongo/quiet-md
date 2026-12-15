@@ -104,14 +104,14 @@ impl Workspace {
             _ => None,
         };
         let open = self.account_menu.is_some();
-        let row = div().id("ft-account").pl(px(6.)).pr(px(4.)).flex().items_center().rounded(px(ROW_R)).cursor_default()
+        let row = div().id("ft-account").pl(px(ACCOUNT_LEFT)).pr(px(4.)).flex().items_center().rounded(px(ROW_R)).cursor_default()
             .text_size(px(theme::ui_font())).text_color(Theme::sidebar_text()).hover(|s| s.bg(Theme::sidebar_hover()))
             .when(open, |d| d.bg(Theme::sidebar_hover()));
         match who {
             Some((name, email, picture)) => {
                 let (record, lookup) = (self.more_bounds.clone(), self.more_bounds.clone());
                 row.h(px(ACCOUNT_H)).relative()
-                    .child(account_who(&name, &email, picture, ACCOUNT_AVATAR))
+                    .child(account_who(&name, &email, picture, ACCOUNT_AVATAR, ACCOUNT_GAP))
                     .child(icon("chevrons-up-down", 16., Theme::icon()).flex_none().ml(px(8.)))
                     .child(canvas(move |b, _, _| { record.borrow_mut().insert(ACCOUNT_SLOT.into(), b); }, |_, _, _, _| {}).absolute().inset_0())
                     // The menu's outside-press has closed it on this press already: a press on the row
@@ -120,7 +120,7 @@ impl Workspace {
             }
             // One action, as ChatGPT's or Linear's signed-out sidebars: the whole row is 登录, the
             // person in the avatar's place, so nothing moves when it turns into the account.
-            None => row.h(px(ACCOUNT_H)).gap(px(8.)).line_height(px(18.))
+            None => row.h(px(ACCOUNT_H)).gap(px(ACCOUNT_GAP)).line_height(px(18.))
                 .child(div().size(px(ACCOUNT_AVATAR)).flex_none().flex().items_center().justify_center().child(icon("ft-person", ROW_ICON, Theme::icon())))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(crate::settings::tr("登录", "Sign in")))
                 // In a browser, the ways to sign in (设置 › 同步) rather than Google at once: where
@@ -141,7 +141,7 @@ impl Workspace {
         let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
         let menu = Popover::new("account-menu").menu().w(px(f32::from(b.size.width).max(224.)))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.account_menu = None; cx.notify(); }))
-            .child(div().h(px(ACCOUNT_LABEL_H)).px(px(4.)).flex().items_center().child(account_who(&name, &email, picture, 32.)))
+            .child(div().h(px(ACCOUNT_LABEL_H)).px(px(4.)).flex().items_center().child(account_who(&name, &email, picture, 32., 8.)))
             .child(MenuSeparator::new())
             .child(item("am-settings", crate::settings::tr("设置", "Settings")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; w.show_view(View::Settings, cx); })))
             .child(item("am-account", crate::settings::tr("账号", "Account")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; w.open_settings(crate::settings::Page::Sync, cx); cx.notify(); })))
@@ -159,13 +159,17 @@ const SNAP_FOOT: f32 = 6. + ACCOUNT_H + 10.;
 const ACCOUNT_AVATAR: f32 = 28.;
 /// The account menu's label: a 32 avatar, py-1.5 round it.
 const ACCOUNT_LABEL_H: f32 = 44.;
+/// Where the avatar starts and the room after it. Touch: centred on the rows' icon column (16 in)
+/// and the name on their label column (35 in), as 设置 sits right above it there.
+const ACCOUNT_LEFT: f32 = if crate::design::touch() { 16. - ACCOUNT_AVATAR / 2. } else { 6. };
+const ACCOUNT_GAP: f32 = if crate::design::touch() { 35. - ACCOUNT_LEFT - ACCOUNT_AVATAR } else { 8. };
 const ACCOUNT_SLOT: &str = "account-row";
 
 /// The avatar (the picture, else the initial), and the name over the email (one line when they're
 /// the same, or no name): NavUser's `grid text-sm leading-tight`, the email in text-xs.
-fn account_who(name: &str, email: &str, picture: Option<String>, avatar: f32) -> Div {
+fn account_who(name: &str, email: &str, picture: Option<String>, avatar: f32, gap: f32) -> Div {
     let shown = if name.is_empty() { email } else { name };
-    div().flex_1().min_w_0().flex().items_center().gap(px(8.))
+    div().flex_1().min_w_0().flex().items_center().gap(px(gap))
         .child(crate::design::Avatar::new(shown).sized(avatar).picture(picture))
         .child(div().flex_1().min_w_0().flex().flex_col().line_height(px(18.))
             .child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(Theme::text()).child(shown.to_string()))
@@ -176,6 +180,10 @@ fn account_who(name: &str, email: &str, picture: Option<String>, avatar: f32) ->
 pub(crate) fn footer_slot(row: impl IntoElement) -> Div {
     div().pt(px(6.)).pb(px(10.)).px(px(SB_X)).child(row)
 }
+
+/// The room under the footer's last row. `inset`: what the system keeps at the bottom (a phone's
+/// gesture bar), already under the sidebar; the row rests just above that, not 10 more.
+fn footer_pad(inset: f32) -> f32 { if inset > 0. { (10. - inset).max(2.) } else { 10. } }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Check {
@@ -193,6 +201,7 @@ impl Workspace {
     /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
     /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
     pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.begin_slide(open);
         self.sidebar_open = open;
         if crate::settings::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
     }
@@ -403,15 +412,23 @@ impl Workspace {
             .flex_none()
             .flex()
             .flex_col()
-            // also a phone's drawer, over who is signed in: one tap to 设置 rather than two through the menu (#624)
-            .when(self.batch.is_none() && (!nav_user || cfg!(mobile)), |d| {
+            // A phone's drawer has 设置 over who is signed in too: one tap rather than two through the menu
+            // (#624). The two are rows of one list, as close as the tree's, down by the screen's end.
+            .when(self.batch.is_none() && cfg!(mobile), |d| {
+                d.child(div().pt(px(6.)).pb(px(footer_pad(f32::from(window.insets().safe_area.bottom)))).px(px(SB_X)).flex().flex_col().gap(px(ROW_GAP))
+                    .child(footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
+                        .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))))
+                    .child(self.account_row(cx)))
+                    .children(self.account_menu(cx))
+            })
+            .when(self.batch.is_none() && !nav_user, |d| {
                 d.child(footer_slot(
                     footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
                         .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))),
                 ))
             })
-            // The web client and iOS: who is signed in (设置 is in their menu), or 登录.
-            .when(self.batch.is_none() && nav_user, |d| d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx)))
+            // The web client: who is signed in (设置 is in their menu), or 登录.
+            .when(self.batch.is_none() && nav_user && !cfg!(mobile), |d| d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx)))
             // 批量操作 toolbar: 创建副本 | 移动到 | 删除, minus the cloud ones.
             .when(self.batch.is_some(), |d| {
                 d.child(
@@ -1299,7 +1316,14 @@ pub(crate) fn drawer_stays<K: Clone + PartialEq>(from: &mut Option<K>, open: boo
 
 #[cfg(test)]
 mod tests {
-    use super::drawer_stays;
+    use super::{drawer_stays, footer_pad};
+
+    #[test]
+    fn the_footer_rests_on_the_gesture_bar() {
+        assert_eq!(footer_pad(0.), 10.);
+        // a thin bar counts towards the 10, a tall one needs none of it
+        assert_eq!((footer_pad(4.), footer_pad(24.), footer_pad(48.)), (6., 2., 2.));
+    }
 
     #[test]
     fn the_drawer_closes_once_another_document_opens() {

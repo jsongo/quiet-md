@@ -84,6 +84,8 @@ pub(crate) enum Pending {
     Purge { top: String, id: String, title: String },
     /// Settings › 文档库 of top-level folder `top`.
     Settings { top: String, trash_days: Option<u64>, history_limit: Option<u32> },
+    /// Settings › 编辑 (and the like): fields of the app's preferences.json, `quiet settings --set`.
+    Prefs(Vec<(&'static str, Value)>),
     Version { id: String, what: VersionOp },
     /// 清理未使用的资源 of `top`: these files out of its `.assets/`.
     CleanAssets { top: String, names: Vec<String> },
@@ -652,8 +654,14 @@ impl Session {
             }
             "modified" => out.sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
             "created" => out.sort_by(|a, b| b.meta.created.cmp(&a.meta.created).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
-            "title" => out.sort_by(|a, b| fdl_core::natural::cmp(&a.title, &b.title).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
-            _ => out.sort_by(|a, b| (order(a), a.meta.folder.is_none(), &a.meta.rel).cmp(&(order(b), b.meta.folder.is_none(), &b.meta.rel))),
+            // As a folder page sorted by 标题 lists them: folders first (文件夹优先, on unless turned
+            // off), then the Finder's order in Quiet's language (拼音 in 简体中文).
+            "title" => {
+                let first = self.tops.folders.iter().filter_map(|r| r.store.as_ref()).all(|s| s.settings().page_folders_first != Some(false));
+                out.sort_by(|a, b| (first && a.meta.folder.is_none()).cmp(&(first && b.meta.folder.is_none())).then_with(|| fdl_core::natural::cmp(&a.title, &b.title)).then_with(|| a.meta.rel.cmp(&b.meta.rel)))
+            }
+            // Folders first, then each name of the path in the same order as titles.
+            _ => out.sort_by(|a, b| (order(a), a.meta.folder.is_none()).cmp(&(order(b), b.meta.folder.is_none())).then_with(|| path_cmp(&a.meta.rel, &b.meta.rel))),
         }
         let mut list = tops;
         list.extend(out.iter().map(|e| {
@@ -662,7 +670,7 @@ impl Session {
             if let Some(i) = &e.icon { v["icon"] = json!(i); }
             v
         }));
-        if deep && at.is_none() && sort == "path" { list.sort_by(|a, b| s_of(a, "path").cmp(s_of(b, "path"))); }
+        if deep && at.is_none() && sort == "path" { list.sort_by(|a, b| path_cmp(s_of(a, "path"), s_of(b, "path"))); }
         Ok(json!(list))
     }
 
@@ -1261,6 +1269,10 @@ impl Session {
                     self.lib(&top)?.purge(&id).map_err(|e| fail("io", format!("{title}: {e:#}")))?;
                     report.push(json!({ "path": self.full_path(&top, &title), "action": "deleted for good", "id": id }));
                 }
+                Pending::Prefs(set) => {
+                    crate::library::write_prefs(&set).map_err(|e| fail("io", format!("preferences: {e:#}")))?;
+                    report.push(json!({ "path": "preferences", "action": "settings saved", "changes": set.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>() }));
+                }
                 Pending::Settings { top, trash_days, history_limit } => {
                     let store = self.lib(&top)?;
                     let mut st = store.settings();
@@ -1363,6 +1375,7 @@ impl Session {
             Pending::ImportGuides { top, chinese } => json!({ "path": self.full_path(top, fdl_core::guides::folder_name(*chinese)), "action": "would import the guide" }),
             Pending::RestoreTable { id, version } => json!({ "path": rel(id), "action": "would restore version", "to": version }),
             Pending::Purge { top, title, .. } => json!({ "path": self.full_path(top, title), "action": "would delete for good" }),
+            Pending::Prefs(set) => json!({ "path": "preferences", "action": "would save settings", "changes": set.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>() }),
             Pending::Settings { top, trash_days, history_limit } => json!({ "path": self.top_name(top), "action": "would save settings", "changes": ([trash_days.map(|d| format!("trash days {d}")), history_limit.map(|n| format!("versions kept {n}"))].into_iter().flatten().collect::<Vec<_>>()) }),
             Pending::Version { id, what } => match what {
                 VersionOp::Save(l) => json!({ "path": rel(id), "action": "would save a version", "to": l }),
@@ -1375,6 +1388,14 @@ impl Session {
             Pending::CleanAssets { top, names } => json!({ "path": self.full_path(top, fdl_core::store::ASSETS), "action": format!("would move {} unused file(s) out", names.len()), "changes": names }),
         })
     }
+}
+
+/// Paths a name at a time, each as Quiet lists names (`fdl_core::natural`): a folder before what
+/// is in it, `第2章` before `第10章`, 拼音 in 简体中文.
+fn path_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (x, y) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    x.split('/').zip(y.split('/')).map(|(p, q)| fdl_core::natural::cmp(p, q)).find(|o| o.is_ne())
+        .unwrap_or_else(|| x.split('/').count().cmp(&y.split('/').count())).then_with(|| a.cmp(b))
 }
 
 fn s_of<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }

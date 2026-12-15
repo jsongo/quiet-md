@@ -19,8 +19,15 @@ use std::time::{Duration, Instant};
 
 /// How long 允许's digits wait for the person before the pairing stops (nothing shared).
 const CONFIRM_WAIT: Duration = Duration::from_secs(180);
-/// New devices asking, looked for this often while signed in with the keys.
-pub const JOINS_EVERY: Duration = Duration::from_secs(30);
+/// New devices asking, looked for this often while signed in with the keys (in front vs behind).
+pub const JOINS_EVERY: Duration = Duration::from_secs(10);
+pub const JOINS_BEHIND: Duration = Duration::from_secs(30);
+/// Minimum gap between focus- or settings-triggered join checks.
+pub const JOINS_FOCUS_GAP: Duration = Duration::from_secs(2);
+/// Backoff before automatically re-asking after a quick failure (rejected, offline, or immediate 404).
+const REASK_BACKOFF: [Duration; 5] = [Duration::from_secs(3), Duration::from_secs(5), Duration::from_secs(10), Duration::from_secs(15), Duration::from_secs(30)];
+/// A request that ran at least this long before expiring re-asks right away (normal expiry is 10 min).
+const IMMEDIATE_REASK_AFTER: Duration = Duration::from_secs(10);
 /// The one reminder to 导出恢复码 was exported or waved away (a file in the app's data, per service).
 fn reminded_file(home: &Home) -> std::path::PathBuf { home.data.join("cloud").join(format!("e2ee-reminded-{}", fdl_core::remote::cloud::local::host(&home.base))) }
 
@@ -86,7 +93,12 @@ use super::ui::e2ee::stopped_text;
 struct Ui { tx: Sender<Event>, turn: u64, stop: Arc<AtomicBool>, answer: Option<Mutex<Receiver<bool>>>, code: Mutex<Option<String>>, kind: Kind }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind { Allow, Ask, Show }
+enum Kind { Allow, Ask, Join, Show, Recover }
+
+/// Whether an error means the pairing request expired or disappeared on the service.
+fn is_expired(e: &str) -> bool {
+    e.contains("ran out of time") || e.contains("no such pairing") || e.contains("ran out") || e.starts_with("not found: ")
+}
 
 impl PairUi for Ui {
     fn show(&self, code: &str) {
@@ -97,7 +109,7 @@ impl PairUi for Ui {
         let digits = Some(digits.to_string());
         let p = match self.kind {
             Kind::Allow => Pairing::Allowing { digits },
-            Kind::Ask => Pairing::Asking { digits },
+            Kind::Ask | Kind::Join | Kind::Recover => Pairing::Asking { digits },
             Kind::Show => Pairing::Showing { code: self.code.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default(), digits },
         };
         let _ = self.tx.send(Event::E2ee(News::Pairing(self.turn, p)));
@@ -137,16 +149,38 @@ pub struct State {
     turn: u64,
     running: Option<(Kind, Arc<AtomicBool>)>,
     answer: Option<Sender<bool>>,
-    /// This device's own asking stopped (the other device said no): asked again on 再试一次.
-    held: bool,
+    /// When this device's automatic asking started, when it should re-ask next, and consecutive quick failures.
+    ask_started: Option<Instant>,
+    reask_at: Option<Instant>,
+    ask_failures: u32,
     /// New devices already told of in a toast.
     told: HashSet<String>,
     /// Requests put aside with 忽略 (not this person's): not offered again (they run out in ten minutes).
     ignored: HashSet<String>,
     pub last_joins: Option<Instant>,
+    /// A look has come since the start (or the last reset): the look is the account's, not recalled.
+    looked: bool,
     /// The turn of a 用恢复码找回 (or password) under way, and why the last one didn't work: its dialog waits for it.
     recover: Option<u64>,
     recover_error: Option<String>,
+}
+
+/// What the page last showed of end-to-end encryption, drawn at once on the next start (not
+/// what a pairing goes by: `waiting` and requests to join come only from a look).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Seen { #[serde(default)] pub on: bool, #[serde(default)] pub devices: Vec<E2eeDevice>, #[serde(default)] pub recovery: bool, #[serde(default)] pub escrowed: bool, #[serde(default)] pub reminded: bool, #[serde(default)] pub password: bool }
+
+impl State {
+    /// [`Seen`], once a look has come (None before).
+    pub fn seen(&self) -> Option<Seen> {
+        let l = &self.look;
+        self.looked.then(|| Seen { on: l.on, devices: l.devices.clone(), recovery: l.recovery, escrowed: l.escrowed, reminded: l.reminded, password: l.password })
+    }
+    /// The look as last seen, until one comes.
+    pub fn recall(&mut self, s: Seen) {
+        if self.looked { return }
+        self.look = Look { on: s.on, devices: s.devices, recovery: s.recovery, escrowed: s.escrowed, reminded: s.reminded, password: s.password, ..Default::default() };
+    }
 }
 
 /// What the runtime gives a pairing or an action to run with.
@@ -185,6 +219,25 @@ impl State {
     pub fn on(&self) -> bool { self.look.on && !self.look.waiting }
     pub fn running(&self) -> bool { self.running.is_some() }
 
+    /// Whether to poll for pending join requests now (5 s in front, 30 s behind).
+    pub fn joins_due(&self) -> bool { self.joins_due_for(FRONT.load(Ordering::Relaxed)) }
+
+    fn joins_due_for(&self, in_front: bool) -> bool {
+        if !self.on() { return false }
+        let every = if in_front { JOINS_EVERY } else { JOINS_BEHIND };
+        self.last_joins.is_none_or(|t| t.elapsed() >= every)
+    }
+
+    /// Whether a window focus or opening Settings › Sync should check for pending joins right now.
+    pub fn joins_focus_due(&self) -> bool {
+        self.on() && self.last_joins.is_none_or(|t| t.elapsed() >= JOINS_FOCUS_GAP)
+    }
+
+    /// Whether a scheduled automatic re-ask is due now.
+    pub fn due_reask(&self) -> bool {
+        self.look.waiting && !self.running() && self.reask_at.is_some_and(|at| Instant::now() >= at)
+    }
+
     /// Signed out: nothing kept but who was told of.
     pub fn reset(&mut self) { self.cancel(); *self = State::default() }
 
@@ -198,10 +251,15 @@ impl State {
                 }
                 self.told.extend(fresh);
                 // keys come some other way meanwhile (another device's escrow, a restart): the asking stops
-                if !l.waiting && matches!(self.running, Some((Kind::Ask, _))) { self.cancel() }
+                if !l.waiting {
+                    self.reask_at = None;
+                    self.ask_failures = 0;
+                    if matches!(self.running, Some((Kind::Ask, _))) { self.cancel() }
+                }
                 self.look = l;
-                // this device asks to be let in by itself, and asks again after a wait ran out
-                if self.look.waiting && !self.running() && !self.held && let Some(w) = with { self.start(Start::Ask, w) }
+                self.looked = true;
+                // this device asks to be let in by itself, and asks again after a wait ran out or was refused
+                if self.look.waiting && !self.running() && self.reask_at.is_none_or(|at| Instant::now() >= at) && let Some(w) = with { self.start(Start::Ask, w) }
             }
             News::Joins(j) => {
                 let fresh: Vec<String> = j.iter().filter(|x| !self.told.contains(&x.id)).map(|x| x.id.clone()).collect();
@@ -211,7 +269,10 @@ impl State {
                 self.told.extend(fresh);
                 self.look.joins = j;
             }
-            News::Pairing(g, p) => if g == self.turn && self.running() { self.pairing = Some(p) },
+            News::Pairing(g, p) => if g == self.turn && self.running() {
+                if matches!(p, Pairing::Asking { digits: Some(_) }) { self.ask_failures = 0 }
+                self.pairing = Some(p);
+            },
             News::Ended(g, r) => {
                 if g != self.turn { return after }
                 if self.recover.take() == Some(g) { self.recover_error = r.as_ref().err().map(|e| stopped_text(e)) }
@@ -219,10 +280,17 @@ impl State {
                 self.answer = None;
                 match (kind, r) {
                     (None, _) | (Some((_, true)), _) => self.pairing = None,
-                    (Some((Kind::Ask, _)), Err(e)) if e == HAVE_KEYS => { self.pairing = None; self.look.waiting = false }
-                    (Some((Kind::Ask, _)), Ok(_)) => {
+                    (Some((Kind::Ask | Kind::Join | Kind::Recover, _)), Err(e)) if e == HAVE_KEYS => {
                         self.pairing = None;
                         self.look.waiting = false;
+                        self.reask_at = None;
+                        self.ask_failures = 0;
+                    }
+                    (Some((Kind::Ask | Kind::Join | Kind::Recover, _)), Ok(_)) => {
+                        self.pairing = None;
+                        self.look.waiting = false;
+                        self.reask_at = None;
+                        self.ask_failures = 0;
                         after.toast = Some(crate::settings::tr("现在可以打开同步的文件夹了。", "Your synced folders can be opened here now.").into());
                         after.refresh = true;
                         after.sync = true;
@@ -233,12 +301,37 @@ impl State {
                             else { crate::localized_format!("已允许「{}」打开同步的文件夹。", "“{}” can open your synced folders now.", name) });
                         after.refresh = true;
                     }
-                    // a wait that ran out: asked again quietly at the next look
-                    (Some((Kind::Ask, _)), Err(e)) if e.contains("ran out of time") => { self.pairing = None; after.refresh = true }
-                    (Some((k, _)), Err(e)) => {
+                    // This device's own asking expired, was refused, or hit a transient error: keep waiting and re-ask automatically.
+                    (Some((Kind::Ask, _)), Err(e)) => {
+                        if !e.contains("ran out of time") { log(&format!("cloud: end-to-end pairing: {e}")) }
+                        let expired_after_wait = is_expired(&e) && self.ask_started.is_some_and(|t| t.elapsed() >= IMMEDIATE_REASK_AFTER);
+                        if self.look.waiting {
+                            self.pairing = Some(Pairing::Asking { digits: None });
+                            if expired_after_wait {
+                                self.ask_failures = 0;
+                                if let Some(w) = with { self.start(Start::Ask, w) } else { self.reask_at = Some(Instant::now()) }
+                            } else {
+                                let delay = REASK_BACKOFF[(self.ask_failures as usize).min(REASK_BACKOFF.len() - 1)];
+                                self.ask_failures = self.ask_failures.saturating_add(1);
+                                self.reask_at = Some(Instant::now() + delay);
+                            }
+                        } else {
+                            self.pairing = None;
+                            self.reask_at = None;
+                        }
+                    }
+                    // Recovery code or password mistyped: the dialog shows recover_error; resume automatic asking in the background.
+                    (Some((Kind::Recover, _)), Err(e)) => {
                         log(&format!("cloud: end-to-end pairing: {e}"));
-                        // the other device said no: this one waits for 再试一次; a mistyped recovery code or password doesn't stop the asking
-                        if k == Kind::Ask && !e.starts_with("recovery: ") && !e.starts_with("password: ") { self.held = true }
+                        if self.look.waiting {
+                            self.pairing = Some(Pairing::Asking { digits: None });
+                            if let Some(w) = with { self.start(Start::Ask, w) } else { self.reask_at = Some(Instant::now()) }
+                        } else {
+                            self.pairing = None;
+                        }
+                    }
+                    (Some(_), Err(e)) => {
+                        log(&format!("cloud: end-to-end pairing: {e}"));
                         self.pairing = Some(Pairing::Stopped(stopped_text(&e)));
                     }
                 }
@@ -252,18 +345,29 @@ impl State {
         // its thread ends by itself (stopped); what it says then carries an older turn and is dropped
         if matches!(self.running, Some((Kind::Ask, _))) && !matches!(what, Start::Ask) { self.cancel(); self.running = None }
         if self.running() { return }
-        let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask | Start::Join(_) | Start::Recover(_) | Start::Password(_) => Kind::Ask, Start::Show => Kind::Show };
+        let kind = match what {
+            Start::Allow(_) => Kind::Allow,
+            Start::Ask => Kind::Ask,
+            Start::Join(_) => Kind::Join,
+            Start::Recover(_) | Start::Password(_) => Kind::Recover,
+            Start::Show => Kind::Show,
+        };
         self.turn += 1;
         let turn = self.turn;
         self.recover = matches!(what, Start::Recover(_) | Start::Password(_)).then_some(turn);
         if self.recover.is_some() { self.recover_error = None }
         let stop = Arc::new(AtomicBool::new(false));
         let (atx, arx) = channel();
-        self.answer = (kind != Kind::Ask).then_some(atx);
+        let needs_answer = matches!(kind, Kind::Allow | Kind::Show);
+        self.answer = needs_answer.then_some(atx);
         self.running = Some((kind, stop.clone()));
-        self.held = false;
-        self.pairing = Some(match kind { Kind::Allow => Pairing::Allowing { digits: None }, Kind::Ask => Pairing::Asking { digits: None }, Kind::Show => Pairing::Showing { code: String::new(), digits: None } });
-        let ui = Ui { tx: w.tx.clone(), turn, stop, answer: (kind != Kind::Ask).then(|| Mutex::new(arx)), code: Mutex::new(None), kind };
+        if kind == Kind::Ask { self.ask_started = Some(Instant::now()); self.reask_at = None }
+        self.pairing = Some(match kind {
+            Kind::Allow => Pairing::Allowing { digits: None },
+            Kind::Ask | Kind::Join | Kind::Recover => Pairing::Asking { digits: None },
+            Kind::Show => Pairing::Showing { code: String::new(), digits: None },
+        });
+        let ui = Ui { tx: w.tx.clone(), turn, stop, answer: needs_answer.then(|| Mutex::new(arx)), code: Mutex::new(None), kind };
         background("cloud-e2ee-pair", move || {
             let api = w.api();
             let r = (|| match what {
@@ -324,8 +428,14 @@ impl State {
         self.pairing = None;
     }
 
-    /// Ask to be let in again after the other device said no.
-    pub fn retry(&mut self, w: With) { self.held = false; self.pairing = None; self.start(Start::Ask, w) }
+    /// Ask to be let in again right now (cancelling any stale ask in flight).
+    pub fn retry(&mut self, w: With) {
+        self.cancel();
+        self.running = None;
+        self.reask_at = None;
+        self.ask_failures = 0;
+        self.start(Start::Ask, w);
+    }
 
     /// 忽略 on a request to join (it wasn't this person's).
     pub fn ignore(&mut self, id: String) { self.ignored.insert(id); }
@@ -355,4 +465,156 @@ pub fn revoke(w: With, device: String) {
 /// New devices asking to be let in, looked for off the main thread.
 pub fn look_for_joins(w: With) {
     background("cloud-e2ee-joins", move || { let api = w.api(); let _ = w.tx.send(Event::E2ee(News::Joins(joins(&w.home, &api)))); });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fdl_core::remote::cloud::FakeCloud;
+    use fdl_core::remote::cloud::e2ee::account::KeyService;
+    use fdl_core::remote::cloud::status::{FolderSync, Reason, SyncState};
+
+    fn waiting_state() -> State {
+        let mut s = State::default();
+        s.look = Look { on: true, waiting: true, ..Default::default() };
+        s.turn = 1;
+        s.running = Some((Kind::Ask, Arc::new(AtomicBool::new(false))));
+        s.pairing = Some(Pairing::Asking { digits: None });
+        s
+    }
+
+    #[test]
+    fn expired_ask_reasks_immediately_instead_of_stopping() {
+        let mut s = waiting_state();
+        s.ask_started = Some(Instant::now() - IMMEDIATE_REASK_AFTER - Duration::from_secs(1));
+        s.took(News::Ended(1, Err("not found: no such pairing, or it ran out".into())), None);
+        assert_eq!(s.pairing, Some(Pairing::Asking { digits: None }));
+        assert!(s.due_reask(), "expired request should be due to re-ask right away");
+        assert_eq!(s.status(&[], &Default::default()).pairing, Some(Pairing::Asking { digits: None }));
+    }
+
+    #[test]
+    fn refused_ask_schedules_reask_and_stays_asking() {
+        let mut s = waiting_state();
+        s.ask_started = Some(Instant::now());
+        s.took(News::Ended(1, Err("the other device stopped the pairing (the digits didn't match, or it was cancelled)".into())), None);
+        assert_eq!(s.pairing, Some(Pairing::Asking { digits: None }));
+        assert!(s.reask_at.is_some(), "refused request should schedule an automatic re-ask");
+        assert!(!s.due_reask(), "quick failure backs off before re-asking");
+    }
+
+    #[test]
+    fn joins_polling_is_fast_in_front_and_on_focus() {
+        let mut s = State::default();
+        s.look = Look { on: true, waiting: false, ..Default::default() };
+        assert!(s.joins_due_for(true));
+        assert!(s.joins_focus_due());
+        s.last_joins = Some(Instant::now());
+        assert!(!s.joins_due_for(true));
+        assert!(!s.joins_focus_due());
+        // After focus gap (2 s): switching windows or opening Settings checks right away.
+        s.last_joins = Some(Instant::now() - JOINS_FOCUS_GAP - Duration::from_millis(50));
+        assert!(s.joins_focus_due());
+        assert!(!s.joins_due_for(true));
+        // After JOINS_EVERY (10 s) in front: periodic poll fires; behind waits for JOINS_BEHIND (30 s).
+        s.last_joins = Some(Instant::now() - JOINS_EVERY - Duration::from_millis(50));
+        assert!(s.joins_due_for(true));
+        assert!(!s.joins_due_for(false));
+    }
+
+    #[test]
+    fn locked_folder_copy_reassures_local_files_are_safe() {
+        let f = FolderSync { key: "k".into(), name: "Notes".into(), library: Some("lib".into()), state: SyncState::Attention(Reason::Locked), conflicts: 0 };
+        let line = crate::cloud::ui::state_line(&f);
+        assert!(line.contains("本机文件") || line.to_lowercase().contains("local files"), "state_line: {line}");
+        let (msg, _) = crate::cloud::ui::reason(&f, &Reason::Locked, None);
+        assert!(msg.contains("本机文件") || msg.to_lowercase().contains("local files"), "reason: {msg}");
+    }
+
+    #[test]
+    fn expired_join_request_reasks_and_pairs_with_existing_device() {
+        FRONT.store(true, Ordering::Relaxed);
+        let cloud = Arc::new(FakeCloud::new());
+        cloud.set_e2ee("default");
+        let dir_a = fdl_core::vfs::TestDir::new("quiet-e2ee-a").canonical();
+        let dir_b = fdl_core::vfs::TestDir::new("quiet-e2ee-b").canonical();
+        let home_a = Home::at(&dir_a, "https://api.fake.test");
+        let home_b = Home::at(&dir_b, "https://api.fake.test");
+        local::sign_in(&home_a, cloud.clone(), "fake:e2ee@example.com", "macos").unwrap();
+        local::sign_in(&home_b, cloud.clone(), "fake:e2ee@example.com", "macos").unwrap();
+        let api_a = home_a.api(cloud.clone(), "macos");
+        let api_b = home_b.api(cloud.clone(), "macos");
+        // Device A sets up account keys.
+        let look_a = look(&home_a, &api_a).expect("look A");
+        assert!(look_a.on && !look_a.waiting);
+        // Device B sees it needs another device and starts asking automatically.
+        let look_b = look(&home_b, &api_b).expect("look B");
+        assert!(look_b.on && look_b.waiting);
+        let (tx_a, rx_a) = channel();
+        let (tx_b, rx_b) = channel();
+        let mk_with = |home: &Home, tx: &Sender<Event>| With {
+            home: home.clone(),
+            http: cloud.clone(),
+            token: home.token().unwrap(),
+            device: home.device().unwrap(),
+            tx: tx.clone(),
+        };
+        let mut state_a = State::default();
+        state_a.took(News::Look(look_a), Some(mk_with(&home_a, &tx_a)));
+        let mut state_b = State::default();
+        state_b.took(News::Look(look_b), Some(mk_with(&home_b, &tx_b)));
+        // Wait for device B's first join request to appear on the service.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let id1 = loop {
+            let js = joins(&home_a, &api_a);
+            if let Some(j) = js.first() { break j.id.clone() }
+            assert!(Instant::now() < deadline, "first join request never appeared");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // Simulate server-side expiry of the first pairing request (FakeCloud deletes when owner closes).
+        state_b.ask_started = Some(Instant::now() - IMMEDIATE_REASK_AFTER - Duration::from_secs(1));
+        api_b.pair_close(&id1).unwrap();
+        // Device B receives "no such pairing" and immediately re-asks with a fresh pairing id.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let id2 = loop {
+            while let Ok(Event::E2ee(n)) = rx_b.try_recv() {
+                state_b.took(n, Some(mk_with(&home_b, &tx_b)));
+            }
+            if state_b.due_reask() { state_b.start(Start::Ask, mk_with(&home_b, &tx_b)); }
+            assert_eq!(state_b.pairing, Some(Pairing::Asking { digits: None }));
+            let js = joins(&home_a, &api_a);
+            if let Some(j) = js.iter().find(|j| j.id != id1) { break j.id.clone() }
+            assert!(Instant::now() < deadline, "device B never re-asked after expiry");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // Device A allows the new request; both sides show matching four digits and complete pairing.
+        state_a.took(News::Joins(joins(&home_a, &api_a)), Some(mk_with(&home_a, &tx_a)));
+        assert_eq!(state_a.status(&[], &Default::default()).joins.len(), 1);
+        state_a.start(Start::Allow(id2), mk_with(&home_a, &tx_a));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let (mut digits_a, mut digits_b) = (None, None);
+        let mut answered = false;
+        while state_b.look.waiting {
+            assert!(Instant::now() < deadline, "pairing did not finish (A={:?}, B={:?})", state_a.pairing, state_b.pairing);
+            while let Ok(Event::E2ee(n)) = rx_a.try_recv() {
+                state_a.took(n, Some(mk_with(&home_a, &tx_a)));
+            }
+            while let Ok(Event::E2ee(n)) = rx_b.try_recv() {
+                state_b.took(n, Some(mk_with(&home_b, &tx_b)));
+            }
+            if let Some(Pairing::Allowing { digits: Some(d) }) = &state_a.pairing { digits_a = Some(d.clone()); }
+            if let Some(Pairing::Asking { digits: Some(d) }) = &state_b.pairing { digits_b = Some(d.clone()); }
+            if !answered && digits_a.is_some() && digits_b.is_some() {
+                assert_eq!(digits_a, digits_b);
+                assert_eq!(digits_a.as_deref().unwrap().len(), 4);
+                state_a.answer(true);
+                answered = true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(answered, "both devices should have displayed matching digits");
+        assert!(home_b.device_keys().is_some(), "device B should have received the keys");
+        state_a.cancel();
+        state_b.cancel();
+    }
 }

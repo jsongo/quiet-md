@@ -134,7 +134,7 @@ pub fn tick(cx: &mut App) {
                 // a phone's browser opens on the page, its drawer shut (as app.rs starts a window)
                 w.sidebar_open = saved.sidebar_open && !crate::theme::compact(f32::from(window.viewport_size().width));
                 // the tabs and panes as they were left (tabs.rs; in the settings kept above): they hold the pages in front
-                if w.restore_tabs(window, cx) { cx.notify(); return }
+                if w.restore_tabs(true, window, cx) { cx.notify(); return }
                 let has = |id: &str| w.entries.iter().any(|e| e.id == id);
                 let over = matches!(saved.view.as_str(), "settings" | "trash");
                 // Settings and the trash open over the page 返回 goes back to.

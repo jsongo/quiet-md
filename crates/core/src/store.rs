@@ -108,6 +108,9 @@ pub struct Meta {
     /// `folds` knows it (`markdown::wraps`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wraps: Vec<String>,
+    /// Those set not to wrap while 代码块自动换行 is on (`markdown::wrap_marks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwraps: Vec<String>,
     /// A Markdown file's named code blocks, which its text cannot hold (#587): each name beside
     /// the block as `folds` knows it (`markdown::code_captions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -200,7 +203,7 @@ impl Default for Meta {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
             width: None, catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false,
-            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], table_merge_keys: vec![], folds: vec![], wraps: vec![], code_captions: vec![],
+            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], table_merge_keys: vec![], folds: vec![], wraps: vec![], unwraps: vec![], code_captions: vec![],
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
         }
     }
@@ -328,8 +331,11 @@ pub struct Settings {
     #[serde(default, rename = "home_sort_dir", skip_serializing_if = "Option::is_none")]
     pub page_sort_dir: Option<String>,
     /// 文件夹优先: folders above files, each group in the order chosen. Never set: on (Windows'
-    /// way); a library that turned it off says so and stays off.
-    #[serde(default, rename = "home_folders_first", skip_serializing_if = "Option::is_none")]
+    /// way); a library that turned it off says so and stays off. A key of its own since 0.2.11:
+    /// up to 0.2.9 every write put `home_folders_first: false` here whether asked or not, which
+    /// 0.2.10 then read as turned off (folders and files mixed for everyone who updated), so
+    /// that key is no longer read.
+    #[serde(default, rename = "folders_first", skip_serializing_if = "Option::is_none")]
     pub page_folders_first: Option<bool>,
     #[serde(default, rename = "home_manual_initialized")]
     pub manual_initialized: bool,
@@ -375,6 +381,14 @@ pub struct Settings {
     /// the sidebar's tag tree (扫描正文中的 #标签 is on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inline_tags_off: bool,
+    /// The main window's sidebar as it was left: the folders open in it, the top-level folders and
+    /// sections folded (`src/restore.rs`). `None`: never written, a first launch opens as it always has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_tree: Option<serde_json::Value>,
+    /// Where the caret was left in each page, the most recent first (`src/restore.rs`): the document
+    /// id, then the anchor's and the head's selectable stop and offset in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carets: Vec<(String, [u32; 4])>,
 }
 
 impl Settings {
@@ -595,7 +609,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// outlives updates: a new version reading every document again made its first
 /// launch after 重启以更新 the slow one (2 s for 15,000 notes on a Mac, far longer on
 /// Windows).
-const PARSED_CACHE: u32 = 10;
+const PARSED_CACHE: u32 = 11;
 
 #[derive(Serialize, Deserialize)]
 struct ParsedCache { version: String, docs: HashMap<PathBuf, CachedDoc> }
@@ -790,6 +804,8 @@ struct Attached {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     wraps: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unwraps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     code_captions: Vec<(String, String)>,
 }
 
@@ -798,13 +814,13 @@ type DiskIndex = BTreeMap<String, Attached>;
 impl Attached {
     fn of(id: &str, m: &Meta) -> Self {
         Attached { id: id.to_string(), created: m.created, modified: m.modified, pinned: m.pinned, starred: 0, pin_order: m.pin_order.clone(), pinned_at: m.pinned_at, order: m.order, top_order: m.top_order,
-            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), table_merges: m.table_merges.clone(), table_merge_keys: m.table_merge_keys.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), code_captions: m.code_captions.clone() }
+            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), table_merges: m.table_merges.clone(), table_merge_keys: m.table_merge_keys.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), unwraps: m.unwraps.clone(), code_captions: m.code_captions.clone() }
     }
     /// `starred` is read (`take_star`), and `of` writes it no more: saving drops it from the disk.
     fn meta(&self) -> Meta {
         Meta { created: self.created, modified: self.modified, pinned: self.pinned || self.starred > 0, pin_order: self.pin_order.clone(),
             pinned_at: if self.pinned_at > 0 || self.pinned { self.pinned_at } else { self.starred }, order: self.order, top_order: self.top_order,
-            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), table_merges: self.table_merges.clone(), table_merge_keys: self.table_merge_keys.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), code_captions: self.code_captions.clone(), ..Default::default() }
+            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), table_merges: self.table_merges.clone(), table_merge_keys: self.table_merge_keys.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), unwraps: self.unwraps.clone(), code_captions: self.code_captions.clone(), ..Default::default() }
     }
 }
 
@@ -2485,6 +2501,32 @@ impl Store {
         self.index.get(id).filter(|m| m.folder.is_none()).map(|_| self.path(id))
     }
 
+    fn standalone_table(&self, m: &Meta) -> bool {
+        m.kind == DocKind::Table && !m.local() && !m.rel.is_empty() && self.abs(&m.rel).fs_is_file()
+    }
+
+    /// Follow a standalone table's id, or attach the id to a legacy path-only block.
+    fn updated_table_ref(&self, t: &crate::table::TableRef) -> Option<crate::table::TableRef> {
+        if let Some(id) = &t.doc_id {
+            let m = self.index.get(id).filter(|m| self.standalone_table(m))?;
+            return (m.rel != t.src).then(|| crate::table::TableRef { src: m.rel.clone(), ..t.clone() });
+        }
+        if !table_file(Path::new(&t.src)) || crate::paths::parts(&t.src).any(|p| p == ASSETS) { return None }
+        let path = crate::paths::resolve(&t.src, &self.top_dir);
+        let rel = crate::paths::portable_in(&path, &self.top_dir)?;
+        let (id, _) = self.index.iter().find(|(_, m)| m.rel == rel && self.standalone_table(m))?;
+        Some(crate::table::TableRef { doc_id: Some(id.clone()), src: rel, ..t.clone() })
+    }
+
+    fn update_table_refs(&self, doc: &mut Document) -> bool {
+        let mut changed = false;
+        doc.for_each_block_mut(|b| if let crate::model::BlockKind::DataTable(t) = &mut b.kind && let Some(new) = self.updated_table_ref(t) {
+            *t = new;
+            changed = true;
+        });
+        changed
+    }
+
     /// A folder on disk: `None` the library itself. The old flat layout keeps
     /// folders only in its index, so they open as the library.
     pub fn folder_dir(&self, id: Option<&str>) -> Option<PathBuf> {
@@ -2599,6 +2641,7 @@ impl Store {
             let mut doc = docxml::parse(text)?;
             if text.contains("href=") { self.links_to_ids(&self.doc_dir(id), &mut doc); }
             self.sources_here(id, &mut doc, false);
+            if text.contains("<datatable") { self.update_table_refs(&mut doc); }
             return Ok(doc);
         }
         let doc = crate::markdown::parse_file(text, &self.markdown_title(id), self.base(id).as_deref());
@@ -2617,6 +2660,7 @@ impl Store {
         if let Some(f) = self.index.get(id).map(|m| &m.folds).filter(|f| !f.is_empty()) { crate::markdown::apply_folds(&mut doc.blocks, f); }
         // And code blocks set to wrap (#564).
         if let Some(w) = self.index.get(id).map(|m| &m.wraps).filter(|w| !w.is_empty()) { crate::markdown::apply_wraps(&mut doc.blocks, w); }
+        if let Some(w) = self.index.get(id).map(|m| &m.unwraps).filter(|w| !w.is_empty()) { crate::markdown::apply_unwraps(&mut doc.blocks, w); }
         // And code blocks' names (#587).
         if let Some(c) = self.index.get(id).map(|m| &m.code_captions).filter(|c| !c.is_empty()) { crate::markdown::apply_code_captions(&mut doc.blocks, c); }
         // 评论, kept beside it (comments.md 3).
@@ -2722,14 +2766,16 @@ impl Store {
         if self.kind(id) == DocKind::Board { return (crate::whiteboard::write_file(doc), vec![]); }
         if self.kind(id) == DocKind::Table { return (String::new(), vec![]); }
         if !self.is_markdown(id) {
-            let portable = self.portable_sources(id, doc);
-            let doc = portable.as_ref().unwrap_or(doc);
+            let mut portable = self.portable_sources(id, doc);
+            let mut refresh_tables = false;
+            doc.for_each_block(|b| if let crate::model::BlockKind::DataTable(t) = &b.kind {
+                refresh_tables |= self.updated_table_ref(t).is_some();
+            });
+            if refresh_tables { self.update_table_refs(portable.get_or_insert_with(|| doc.clone())); }
             if !self.flat && !doc.doc_links().is_empty() {
-                let mut doc = doc.clone();
-                self.links_to_paths(&self.doc_dir(id), &mut doc);
-                return (docxml::serialize(&doc), vec![]);
+                self.links_to_paths(&self.doc_dir(id), portable.get_or_insert_with(|| doc.clone()));
             }
-            return (docxml::serialize(doc), vec![]);
+            return (docxml::serialize(portable.as_ref().unwrap_or(doc)), vec![]);
         }
         let disk_front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
         // The page's 属性 when it says what they are; the file's own otherwise.
@@ -3962,6 +4008,9 @@ impl Store {
         // A Markdown file whose content did not change is left alone: its
         // formatting is the user's.
         let same = self.is_markdown(id) && disk.as_deref().is_some_and(|d| d == xml || self.parse_doc(id, d).is_ok_and(|was| self.serialize_doc(id, &was, Some(d)) == xml));
+        // Updating a database reference's id or fallback path on save is not an edit to the page.
+        let table_refs_only = !self.is_markdown(id) && disk.as_deref().is_some_and(|d| d != xml && d.contains("<datatable")
+            && docxml::parse(d).is_ok_and(|mut was| self.update_table_refs(&mut was) && docxml::serialize(&was) == xml));
         if !same {
             // Images and attachments first, so the file never links to a missing one
             // (beside a 本机文件, or in an Obsidian vault's attachment folder).
@@ -3980,6 +4029,7 @@ impl Store {
             // extra read. History is best-effort — it never fails the save.
             if let Some(previous) = disk.as_deref()
                 && previous != xml.as_str()
+                && !table_refs_only
                 && !self.index.get(id).is_some_and(Meta::local)
                 && let s = self.settings() && s.keeps_history()
             {
@@ -4007,17 +4057,18 @@ impl Store {
             else if let Err(e) = self.follow_title(id, &title, renamed) { self.warnings.push(format!("未能按标题重命名文件：{e}")); }
         }
         let t = now();
-        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::table_nowrap(&doc.blocks), crate::markdown::table_merges(&doc.blocks), crate::markdown::folds(&doc.blocks), crate::markdown::wraps(&doc.blocks), crate::markdown::code_captions(&doc.blocks)));
+        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::table_nowrap(&doc.blocks), crate::markdown::table_merges(&doc.blocks), crate::markdown::folds(&doc.blocks), crate::markdown::wrap_marks(&doc.blocks), crate::markdown::code_captions(&doc.blocks)));
         let m = self.index.get_mut(id).ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
         m.modified = t;
         // A column resized, a heading folded or code set to wrap in a Markdown file leaves its text as it was: they go here.
-        if let Some((w, n, merges, f, c, names)) = widths { m.table_widths = w; m.table_nowrap = n; (m.table_merges, m.table_merge_keys) = merges; m.folds = f; m.wraps = c; m.code_captions = names; }
+        if let Some((w, n, merges, f, c, names)) = widths { m.table_widths = w; m.table_nowrap = n; (m.table_merges, m.table_merge_keys) = merges; m.folds = f; (m.wraps, m.unwraps) = c; m.code_captions = names; }
         let m = m.clone();
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
         if !same { self.parsed.remove(id); self.note_file(id); }
         self.loaded.borrow_mut().insert(id.to_string(), if same { disk.unwrap_or(xml) } else { xml });
-        if same { self.written.borrow_mut().remove(id); } else { self.written.borrow_mut().insert(id.to_string(), true); }
+        if same { self.written.borrow_mut().remove(id); }
+        else if !table_refs_only { self.written.borrow_mut().insert(id.to_string(), true); }
         Ok(m)
     }
 
@@ -5786,6 +5837,111 @@ mod tests {
         assert_eq!(crate::vfs::read_to_string(lib.0.join("读书.base")).unwrap(), text);
     }
 
+    fn embedded_table(doc: &Document) -> &crate::table::TableRef {
+        let crate::model::BlockKind::DataTable(t) = &doc.blocks[0].kind else { panic!("a table block") };
+        t
+    }
+
+    #[test]
+    fn table_embed_follows_renames_and_moves_until_the_page_saves() {
+        let lib = Lib::new("table-embed-move");
+        let mut s = lib.open();
+        let base = crate::table::Base::blank_named(0, "Tasks", "Name");
+        let table = s.create_table_in("Tasks", &base, None).unwrap();
+        let mut page = crate::table::file_doc("Project", "Tasks.sqlite");
+        let crate::model::BlockKind::DataTable(t) = &mut page.blocks[0].kind else { unreachable!() };
+        t.doc_id = Some(table.clone());
+        let id = s.create_from(&page).unwrap();
+        let path = s.file_path(&id).unwrap();
+        let before = crate::vfs::read_to_string(&path).unwrap();
+        let open = s.load_for_edit(&id, false).unwrap();
+
+        s.rename(&table, "Work").unwrap();
+        assert_eq!(embedded_table(&s.load(&id).unwrap()).src, "Work.sqlite");
+        let folder = s.create_folder("Archive", None).unwrap();
+        s.set_parent(&table, Some(&folder)).unwrap();
+        let replacement = crate::table::Base::blank_named(0, "Replacement", "Name");
+        s.create_table_in("Tasks", &replacement, None).unwrap();
+        let loaded = s.load(&id).unwrap();
+        let t = embedded_table(&loaded);
+        assert_eq!(t.doc_id.as_deref(), Some(table.as_str()));
+        assert_eq!(t.src, "Archive/Work.sqlite");
+        assert_eq!(crate::table::sqlite::load(&lib.0.join(&t.src)).unwrap().tables[0].name, "Tasks");
+        assert_eq!(crate::vfs::read_to_string(&path).unwrap(), before, "moving the table does not save the page");
+        assert!(s.versions(&id).is_empty());
+
+        s.save(&id, &open).unwrap();
+        let saved = crate::vfs::read_to_string(&path).unwrap();
+        assert!(saved.contains(&format!("doc-id=\"{table}\" src=\"Archive/Work.sqlite\"")), "{saved}");
+        s.forget_loaded(&id);
+        assert!(s.versions(&id).is_empty(), "refreshing only the fallback does not make a version");
+        assert_eq!(embedded_table(&lib.open().load(&id).unwrap()), t);
+    }
+
+    #[test]
+    fn table_embed_follows_a_filesystem_move_after_reopening() {
+        let lib = Lib::new("table-embed-external-move");
+        let mut s = lib.open();
+        let base = crate::table::Base::blank_named(0, "Tasks", "Name");
+        let table = s.create_table_in("Tasks", &base, None).unwrap();
+        let page = s.create_from(&crate::table::file_doc("Project", "Tasks.sqlite")).unwrap();
+        let before = crate::vfs::read_to_string(s.file_path(&page).unwrap()).unwrap();
+        assert_eq!(embedded_table(&docxml::parse(&before).unwrap()).doc_id.as_deref(), Some(table.as_str()));
+        s.list();
+        drop(s);
+
+        crate::vfs::create_dir_all(lib.0.join("Archive")).unwrap();
+        crate::vfs::rename(lib.0.join("Tasks.sqlite"), lib.0.join("Archive/Work.sqlite")).unwrap();
+        let mut s = lib.open();
+        s.list();
+        let doc = s.load(&page).unwrap();
+        let t = embedded_table(&doc);
+        assert_eq!(t.doc_id.as_deref(), Some(table.as_str()));
+        assert_eq!(t.src, "Archive/Work.sqlite");
+        assert_eq!(s.file_path(&table), Some(lib.0.join("Archive/Work.sqlite")));
+        assert_eq!(crate::vfs::read_to_string(s.file_path(&page).unwrap()).unwrap(), before);
+    }
+
+    #[test]
+    fn table_embed_upgrades_a_legacy_path_but_keeps_page_assets_path_only() {
+        let lib = Lib::new("table-embed-legacy");
+        let mut s = lib.open();
+        let base = crate::table::Base::blank_named(0, "Tasks", "Name");
+        crate::table::sqlite::create(&lib.0.join("Tasks.sqlite"), &base).unwrap();
+        crate::vfs::create_dir_all(Store::assets_in(&lib.0)).unwrap();
+        crate::table::sqlite::create(&Store::assets_in(&lib.0).join("Private.sqlite"), &base).unwrap();
+        let xml = "<title>Project</title>\n<datatable src=\"Tasks.sqlite\" height=\"420\"/>\n<datatable src=\".assets/Private.sqlite\" height=\"420\"/>\n";
+        let path = lib.0.join("Project.xml");
+        crate::vfs::write(&path, xml).unwrap();
+        s.list();
+        let table = s.ids_at("Tasks.sqlite").pop().unwrap();
+        let id = s.ids_at("Project.xml").pop().unwrap();
+        let mut doc = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(embedded_table(&doc).doc_id.as_deref(), Some(table.as_str()));
+        assert_eq!(crate::vfs::read_to_string(&path).unwrap(), xml);
+        doc.blocks.push(crate::model::Block::text("An ordinary edit"));
+        s.save(&id, &doc).unwrap();
+        let saved = crate::vfs::read_to_string(&path).unwrap();
+        assert!(saved.contains(&format!("doc-id=\"{table}\" src=\"Tasks.sqlite\"")), "{saved}");
+        assert!(saved.contains("<datatable src=\".assets/Private.sqlite\""), "{saved}");
+        assert!(!s.versions(&id).is_empty(), "an ordinary edit still keeps the previous version");
+    }
+
+    #[test]
+    fn table_embed_falls_back_without_replacing_an_unknown_id() {
+        let lib = Lib::new("table-embed-fallback");
+        let mut s = lib.open();
+        let base = crate::table::Base::blank_named(0, "Tasks", "Name");
+        s.create_table_in("Tasks", &base, None).unwrap();
+        let xml = "<title>Project</title>\n<datatable doc-id=\"another-device\" src=\"Tasks.sqlite\" height=\"420\"/>\n";
+        let doc = docxml::parse(xml).unwrap();
+        let id = s.create_from(&doc).unwrap();
+        let t = s.load(&id).unwrap();
+        assert_eq!(embedded_table(&t), embedded_table(&doc));
+        assert_eq!(crate::table::sqlite::load(&lib.0.join(&embedded_table(&t).src)).unwrap().tables[0].name, "Tasks");
+        assert_eq!(crate::vfs::read_to_string(s.file_path(&id).unwrap()).unwrap(), xml);
+    }
+
     /// A Markdown table's column set not to wrap still doesn't after reopening, the file keeping its bytes.
     #[test]
     fn markdown_table_nowrap_survives_reopening() {
@@ -5936,6 +6092,53 @@ mod tests {
         let names: Vec<String> = folded(&d).into_iter().map(|f| f.0).collect();
         assert!(!names.contains(&"开头".to_string()));
         assert_eq!(names.len(), 4, "{names:?}");
+    }
+
+    /// 代码块自动换行 on: a Markdown file's code blocks open wrapped (the file can't say), one set
+    /// not to stays so after reopening, the file keeping its bytes; turned off again, the one set to
+    /// wrap is kept as such. A new or pasted code block takes the setting; one a document keeps, its own.
+    #[test]
+    fn markdown_code_wrap_follows_the_setting() {
+        use crate::model::BlockKind;
+        let lib = Lib::new("md-wrap-pref");
+        let text = "# 笔记\n\n```rust\nfn a() {}\n```\n\n```sh\necho hi\n```\n";
+        let s = lib.open();
+        crate::vfs::write(lib.0.join("Wrap.md"), text).unwrap();
+        drop(s);
+        crate::model::set_code_wrap(true);
+        let wrapped = |d: &Document| d.blocks.iter().filter_map(|b| match b.kind { BlockKind::Code { wrap, .. } => Some(wrap), _ => None }).collect::<Vec<_>>();
+        let mut s = lib.open();
+        let id = s.list().into_iter().find(|e| e.title == "Wrap").unwrap().id;
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(wrapped(&d), [true, true]);
+        let second = d.blocks.iter().rposition(|b| matches!(b.kind, BlockKind::Code { .. })).unwrap();
+        if let BlockKind::Code { wrap, .. } = &mut d.blocks[second].kind { *wrap = false; }
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("Wrap.md")).unwrap(), text, "the file is as it was");
+        let m = s.list().into_iter().find(|e| e.id == id).unwrap().meta;
+        assert!(m.wraps.is_empty() && m.unwraps.len() == 1, "{m:?}");
+        drop(s);
+        let s = lib.open();
+        assert_eq!(wrapped(&s.load_for_edit(&id, false).unwrap()), [true, false]);
+        // Off again: the one still kept unwrapped as it was, the other wrapped once saved so.
+        crate::model::set_code_wrap(false);
+        let mut s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(wrapped(&d), [false, false]);
+        let mut d2 = d.clone();
+        if let BlockKind::Code { wrap, .. } = &mut d2.blocks[1].kind { *wrap = true; }
+        s.save(&id, &d2).unwrap();
+        drop(s);
+        let s = lib.open();
+        assert_eq!(wrapped(&s.load_for_edit(&id, false).unwrap()), [true, false]);
+        // New code blocks: pasted Markdown and DocxXML read back.
+        crate::model::set_code_wrap(true);
+        assert!(matches!(BlockKind::code("go"), BlockKind::Code { wrap: true, .. }));
+        let pasted = crate::paste::markdown_to_blocks("```js\nx\n```\n", Default::default());
+        assert!(pasted.iter().any(|b| matches!(b.kind, BlockKind::Code { wrap: true, .. })), "{pasted:?}");
+        let kept = crate::docxml::parse("<title>T</title><pre lang=\"go\"><code>x</code></pre>").unwrap();
+        assert!(matches!(kept.blocks[0].kind, BlockKind::Code { wrap: false, .. }), "a document's own says");
+        crate::model::set_code_wrap(false);
     }
 
     /// A Markdown file's code block set to wrap is still wrapped after reopening, the file keeping
@@ -6885,7 +7088,7 @@ mod tests {
     /// `PARSED_CACHE`, then set `DIGEST` to what this test prints.
     #[test]
     fn parsed_cache_digest_follows_parsed_cache() {
-        const DIGEST: (u32, &str) = (10, "217317cc53ddf3b9fa500b0e");
+        const DIGEST: (u32, &str) = (11, "fcca8eb2f7ec79d06695ccd1");
         let lib = Lib::new("listcache-digest");
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         crate::vfs::create_dir_all(lib.0.join("vault/Folder")).unwrap();

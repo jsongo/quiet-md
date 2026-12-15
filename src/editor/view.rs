@@ -264,6 +264,8 @@ pub struct Editor {
     /// I-beam left where the user clicked doesn't sit on top of the new text.
     pub pointer_hidden: bool,
     pub autoscroll: bool,
+    /// 平滑光标: the caret on its way (caret_glide.rs).
+    pub(super) caret_glide: super::caret_glide::CaretGlide,
     /// 打字机模式's glide toward the middle (丰富 motion): when the last step
     /// ran, where the page stood before it and for how many frames it hasn't
     /// moved (`apply_reveal`).
@@ -284,8 +286,6 @@ pub struct Editor {
     pub(super) tw_centred: bool,
     pub(super) tw_size: Option<Size<Pixels>>,
     pub(super) tw_snap: bool,
-    /// Last applied (text color, background) from the color panel.
-    pub last_color: (Option<ColorName>, Option<ColorName>),
     /// The colour panel's 自定义 picker open under its text row (false) or its background
     /// row (true), for the handle menu's block if any (#606).
     pub(super) custom_pick: Option<(bool, Option<BlockId>)>,
@@ -323,6 +323,8 @@ pub struct Editor {
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
+    /// The `[TOC]` lines (toc.rs), and the `core.generation` they were found at.
+    pub(super) tocs: (Option<u64>, Vec<BlockId>),
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
     /// The outline's measured width, and the generation and UI font it was measured for.
@@ -573,7 +575,7 @@ impl Editor {
                     let text = field.read(cx).text.clone();
                     this.submit_custom_color(&text, window, cx);
                 }
-                TextFieldEvent::Cancel => { this.custom_pick = None; cx.notify() }
+                TextFieldEvent::Cancel => { this.custom_pick = None; window.focus(&this.focus, cx); cx.notify() }
                 _ => cx.notify(),
             }),
             cx.subscribe_in(&link_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_link_field(ev, false, window, cx)),
@@ -628,6 +630,7 @@ impl Editor {
             focus: focus.clone(),
             cache: Default::default(),
             block_bounds: Default::default(),
+            caret_glide: Default::default(),
             grids_across: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
             items: vec![],
@@ -681,7 +684,6 @@ impl Editor {
             tw_centred: false,
             tw_size: None,
             tw_snap: false,
-            last_color: (None, Some(ColorName("light-yellow".into()))),
             custom_pick: None,
             color_field,
             last_lang: "Plain Text".into(),
@@ -706,6 +708,7 @@ impl Editor {
             cat_float: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
+            tocs: Default::default(),
             cat_generation: None,
             cat_width: (None, 0.),
             cat_hover: None,
@@ -777,10 +780,41 @@ impl Editor {
     // ---- bookkeeping
 
     /// 阅读位置: the top row and how far into it the page sits. `None` at the
-    /// very top, so a document that was never scrolled keeps no entry.
+    /// very top, so a document that was never scrolled keeps no entry. One not drawn
+    /// yet is still where it is to be put.
     pub fn scroll_top(&self) -> Option<(usize, f32)> {
+        if self.restore_top.is_some() { return self.restore_top }
         let top = self.list.logical_scroll_top();
         (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| (top.item_ix, f32::from(top.offset_in_item)))
+    }
+
+    /// Where the caret is, to be written down (src/restore.rs): the anchor's and the head's
+    /// selectable stop and offset in it. `None` in a 画板 or a 数据表 file, which have none.
+    pub fn caret_place(&self) -> Option<[u32; 4]> {
+        if self.board_file || self.table_file { return None }
+        let units = self.core.units();
+        let ix = |b| units.iter().position(|u| u.id == b).map(|i| i as u32);
+        let s = self.core.sel;
+        Some([ix(s.anchor.block)?, s.anchor.offset as u32, ix(s.head.block)?, s.head.offset as u32])
+    }
+
+    /// The caret back where `caret_place` found it, as the page opens; nothing when the page has
+    /// changed so that it no longer fits (fewer stops, or the two ends now in different tables).
+    /// The page isn't scrolled to it: the 阅读位置 says where the page is.
+    pub fn put_caret(&mut self, at: [u32; 4]) {
+        if self.board_file || self.table_file { return }
+        let units = self.core.units();
+        let pos = |u: u32, off: u32| -> Option<(Pos, Option<BlockId>)> {
+            let u = units.get(u as usize)?;
+            if self.core.is_hidden(u.id) { return None }
+            let off = match self.core.text_of(u.id) {
+                Some(t) if u.text => { let mut o = (off as usize).min(t.text.len()); while !t.text.is_char_boundary(o) { o -= 1 } o }
+                _ => 0,
+            };
+            Some((Pos::new(u.id, off), u.scope))
+        };
+        let (Some((anchor, a)), Some((head, h))) = (pos(at[0], at[1]), pos(at[2], at[3])) else { return };
+        self.core.sel = if a == h { Selection { anchor, head } } else { Selection::caret(head) };
     }
 
     pub fn restart_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1611,12 +1645,8 @@ impl Editor {
     /// Text color / background from the color panel (None = default).
     pub fn apply_color(&mut self, text: Option<Option<ColorName>>, bg: Option<Option<ColorName>>, window: &mut Window, cx: &mut Context<Self>) {
         if self.markdown { return; }
-        if let Some(t) = &text {
-            self.last_color.0 = t.clone();
-        }
-        if let Some(b) = &bg {
-            self.last_color.1 = b.clone();
-        }
+        let name = |c: &Option<Option<ColorName>>| c.as_ref().map(|c| c.as_ref().map(|c| c.0.clone()));
+        crate::settings::remember_last_colors(name(&text), name(&bg));
         let (t, b) = (&text, &bg);
         let f = move |m: &mut Marks| {
             if let Some(t) = t {
@@ -1628,6 +1658,7 @@ impl Editor {
         };
         match self.whole_blocks() {
             Some(ids) => self.core.apply_marks_to_blocks(&ids, f),
+            None if self.vim_enabled() => self.vim.format(&mut self.core, |core| core.apply_marks(f)),
             None => self.core.apply_marks(f),
         }
         self.changed(window, cx);
@@ -1707,6 +1738,8 @@ impl Editor {
             } else {
                 self.core.apply_marks_to_blocks(&ids, move |m| set(m, true));
             }
+        } else if self.vim_enabled() {
+            self.vim.format(&mut self.core, |core| core.toggle_mark(get, set));
         } else {
             self.core.toggle_mark(get, set);
         }
@@ -2190,8 +2223,8 @@ impl Editor {
         } else if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
         } else {
-            self.core.backspace_to_title = crate::settings::prefs().backspace_to_title;
-            self.core.backspace();
+            self.sync_typing();
+            if !self.core.unpair_backspace() { self.core.backspace(); }
             self.vim.note_inserted_key(fdl_core::editor::vim::InsertKey::Backspace);
         }
         self.toolbar_hidden = true;
@@ -2302,6 +2335,7 @@ impl Editor {
             self.vim.note_inserted_text(&format!("\n{indent}"));
             self.core.break_coalescing();
         } else {
+            self.sync_typing();
             if !self.core.markdown_enter_shortcut() { self.core.enter(); }
             self.vim.note_inserted_key(fdl_core::editor::vim::InsertKey::Enter);
         }
@@ -2352,7 +2386,9 @@ impl Editor {
             return;
         }
         if !self.core.in_block_mode() && self.core.is_code(self.core.sel.head.block) {
-            self.core.insert_text("    ");
+            self.sync_typing();
+            let unit = self.core.typing.indent();
+            self.core.insert_text(unit);
         } else if self.core.in_block_mode() || !self.core.cell_step(true) {
             self.core.indent();
         }
@@ -2364,11 +2400,13 @@ impl Editor {
             return;
         }
         if !self.core.in_block_mode() && self.core.is_code(self.core.sel.head.block) {
-            // Remove up to 4 leading spaces of the current line.
+            // Remove a leading tab or up to a level of spaces (设置 › 编辑 › 代码缩进) of the current line.
+            self.sync_typing();
+            let w = if self.core.typing.code_indent == 2 { 2 } else { 4 };
             let h = self.core.sel.head;
             let text = self.core.text_of(h.block).map(|t| t.text.clone()).unwrap_or_default();
             let ls = text[..h.offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
-            let n = text[ls..].chars().take(4).take_while(|c| *c == ' ').count();
+            let n = if text[ls..].starts_with('\t') { 1 } else { text[ls..].chars().take(w).take_while(|c| *c == ' ').count() };
             if n > 0 {
                 self.core.checkpoint(core::EditKind::Other);
                 self.core.text_mut(h.block).unwrap().replace(ls..ls + n, &RichText::default());
@@ -2443,6 +2481,9 @@ impl Editor {
             // Vim: Esc goes back to Normal, never into a block selection.
             self.discard_marked();
             self.vim.enter_normal(&mut self.core);
+        } else if let Some((table, r, c)) = self.core.cell_of(self.core.sel.head.block).filter(|_| self.core.sel.is_collapsed()) {
+            // In a table cell, as 飞书: Esc selects the cell itself (the cell outlined, its 填充柄 at the corner).
+            self.core.select_cells(super::table::CellSel { table, anchor: (r, c), head: (r, c), kind: super::table::CellSelKind::Range });
         } else {
             let h = self.core.sel.head.block;
             self.core.select_block(h);
@@ -2567,16 +2608,18 @@ impl Editor {
 
     /// ⌘V. Our own copies paste as DocxXML; other apps' HTML is converted;
     /// images win over their text fallback; plain text is read as Markdown.
+    /// 设置 › 编辑 › 粘贴其他应用的内容 › 只保留文字: other apps' text pastes as ⌘⇧V's.
     fn on_paste(&mut self, _: &k::Paste, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste(false, window, cx);
+        self.paste_with(false, crate::settings::prefs().paste_plain, window, cx);
     }
 
     /// ⌘⇧V 粘贴为纯文本: the characters as they are, no Markdown parsing.
     fn on_paste_plain(&mut self, _: &k::PastePlain, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste(true, window, cx);
+        self.paste_with(true, false, window, cx);
     }
 
-    fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `text_only`: plain unless it is a copy from Quiet, a picture or files.
+    fn paste_with(&mut self, plain: bool, text_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
         }
@@ -2621,6 +2664,7 @@ impl Editor {
         let md = self.markdown;
         let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
         let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
+        let plain = plain || (text_only && internal.is_none() && image.is_none() && file_refs.is_none_or(|f| f.is_empty()));
         // Board JSON (elements copied from a board, ours or excalidraw.com's, or a whole
         // `.excalidraw`): a 画板 block holding them, its pictures put into `.assets`.
         // A Markdown file can't keep a board: it takes the text.
@@ -2743,6 +2787,7 @@ impl Editor {
         self.slash = None;
         self.marked = None;
         self.core.undo();
+        if self.vim_enabled() { self.vim.after_undo(&mut self.core); }
         self.changed(window, cx);
     }
 
@@ -2754,6 +2799,7 @@ impl Editor {
         self.slash = None;
         self.marked = None;
         self.core.redo();
+        if self.vim_enabled() { self.vim.after_undo(&mut self.core); }
         self.changed(window, cx);
     }
 
@@ -2813,9 +2859,19 @@ impl Editor {
 
     fn on_apply_last_color(&mut self, _: &k::ApplyLastColor, window: &mut Window, cx: &mut Context<Self>) {
         if self.guard(window, cx) {
-            let (t, b) = self.last_color.clone();
+            let (t, b) = last_color();
             self.apply_color(Some(t), Some(b), window, cx);
         }
+    }
+
+    fn preset_key(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guard(window, cx) { self.apply_color_preset(i, window, cx); }
+    }
+
+    /// 我的配色's nth (⌃⌥1…8): both its colours, a half it leaves out cleared.
+    pub fn apply_color_preset(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = crate::settings::prefs().color_presets.get(i).cloned() else { return };
+        self.apply_color(Some(c.text.map(ColorName)), Some(c.bg.map(ColorName)), window, cx);
     }
 
     fn turn_key(&mut self, kind: BlockKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -2969,7 +3025,10 @@ impl Editor {
             .on_action(guard(cx, |e, _: &k::VimCtrlD, w, cx| e.vim_ctrl('d', w, cx)))
             .on_action(guard(cx, |e, _: &k::VimCtrlU, w, cx| e.vim_ctrl('u', w, cx)))
             .on_action(guard(cx, |e, _: &k::VimCtrlO, w, cx| e.vim_ctrl('o', w, cx)))
-            .on_action(guard(cx, |e, _: &k::VimCtrlI, w, cx| e.vim_ctrl('i', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlI, w, cx| {
+                // off the Mac 斜体 is Ctrl+I too: in Visual, where there is nowhere to jump, it is that
+                if !cfg!(target_os = "macos") && e.vim_in_visual() { e.on_italic(&k::Italic, w, cx) } else { e.vim_ctrl('i', w, cx) }
+            }))
             .on_action(guard(cx, Self::on_backspace))
             .on_action(guard(cx, Self::on_delete))
             .on_action(guard(cx, Self::on_delete_word_back))
@@ -3001,6 +3060,14 @@ impl Editor {
             .on_action(guard(cx, Self::on_inline_code))
             .on_action(guard(cx, Self::on_link))
             .on_action(guard(cx, Self::on_apply_last_color))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset1, w, cx| e.preset_key(0, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset2, w, cx| e.preset_key(1, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset3, w, cx| e.preset_key(2, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset4, w, cx| e.preset_key(3, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset5, w, cx| e.preset_key(4, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset6, w, cx| e.preset_key(5, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset7, w, cx| e.preset_key(6, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset8, w, cx| e.preset_key(7, w, cx)))
             .on_action(guard(cx, Self::on_insert_reminder))
             .on_action(guard(cx, Self::on_turn_text))
             .on_action(guard(cx, Self::on_turn_h1))
@@ -3078,7 +3145,6 @@ impl Editor {
         window.focus(&self.focus, cx);
         self.cm.text_sel = None;
         self.hide_peek(cx);
-        self.tables.quiet_caption = None;
         let was = (showing && self.core.sel.is_collapsed()).then_some(self.core.sel.head);
         self.touch.menu = false;
         self.touch_down(ev, window, cx);
@@ -3526,7 +3592,7 @@ impl Editor {
             return;
         }
         let near = self.block_bounds.borrow().get(&id).is_some_and(|b| {
-            Bounds::from_corners(point(b.left() - px(60.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
+            Bounds::from_corners(point(b.left() - px(62.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
         }) || self.handle_rect(id, self.is_empty_line(id)).is_some_and(|r| r.dilate(px(4.)).contains(&p));
         if !near {
             self.hover = None;
@@ -3535,13 +3601,13 @@ impl Editor {
     }
 
     /// The block whose handle `p` would show: the smallest handle target
-    /// under it, or in the 60px left of one (its handle's reach, in a 分栏 column after the first).
+    /// under it, or in the 62px left of one (its handle's reach, in a 分栏 column after the first).
     pub(super) fn hover_target(&self, p: Point<Pixels>) -> Option<BlockId> {
         let bb = self.block_bounds.borrow();
         let mut best: Option<(f32, BlockId)> = None;
         for id in &self.handle_targets {
             let Some(b) = bb.get(id) else { continue };
-            let ext = Bounds::from_corners(point(b.left() - px(60.), b.top()), b.bottom_right());
+            let ext = Bounds::from_corners(point(b.left() - px(62.), b.top()), b.bottom_right());
             // A narrow handle (分栏) reaches no further than its column gap.
             if ext.contains(&p) && !(self.narrow_handle(*id) && p.x < b.left() + px(self.handle_dx(*id, false) - 2.)) {
                 let area = f32::from(b.size.width) * f32::from(b.size.height);
@@ -3590,8 +3656,8 @@ impl Editor {
     }
 
     pub fn block_menu_action(&mut self, block: BlockId, act: BlockAct, window: &mut Window, cx: &mut Context<Self>) {
-        // The 标题行 / 标题列 switches flip in place; the menu stays open.
-        if !matches!(act, BlockAct::HeaderRow | BlockAct::HeaderCol) {
+        // The switches (标题行 / 标题列, 显示行号) flip in place; the menu stays open.
+        if !matches!(act, BlockAct::HeaderRow | BlockAct::HeaderCol | BlockAct::LineNumbers) {
             self.menu = None;
         }
         match act {
@@ -3611,6 +3677,12 @@ impl Editor {
             BlockAct::Delete => {
                 self.core.menu_targets(block);
                 self.core.delete_selected_blocks();
+            }
+            BlockAct::LineNumbers => {
+                // One undo step, like 自动换行 in the block's toolbar.
+                self.core.checkpoint(core::EditKind::Other);
+                if let Some(BlockKind::Code { lines, .. }) = self.core.block_mut(block).map(|b| &mut b.kind) { *lines = !*lines; }
+                return self.changed_preserving_viewport(window, cx);
             }
             BlockAct::Json(f) => {
                 self.core.block_sel = None;
@@ -3663,6 +3735,13 @@ impl Editor {
             BlockAct::HeaderRow => self.core.table_toggle_header_row(block),
             BlockAct::HeaderCol => self.core.table_toggle_header_col(block),
             BlockAct::DistributeCols => self.core.table_distribute(block),
+            BlockAct::Caption => {
+                self.core.clear_block_sel();
+                self.core.cell_sel = None;
+                self.tables.caption_open = Some((block, false));
+                self.focus_caption(block, super::caption::CaptionKind::Table, window, cx);
+                return;
+            }
         }
         window.focus(&self.focus, cx);
         self.changed(window, cx);
@@ -3696,9 +3775,21 @@ impl Editor {
             self.type_text(mark, window, cx);
             return self.type_text(rest, window, cx);
         }
+        self.sync_typing();
+        // 自动配对括号和引号: a closing one steps over the one already there, an opening one wraps a selection.
+        if self.core.pair_before(&s) {
+            self.vim.note_inserted_text(&s);
+            self.core.markdown_inline_shortcut();
+            self.toolbar_hidden = true;
+            self.goal_x = None;
+            return self.changed(window, cx);
+        }
         self.core.insert_text(&s);
         self.vim.note_inserted_text(&s);
         if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
+        self.core.smart_typed(&s);
+        self.core.calc_typed(&s);
+        self.core.pair_typed(&s);
         if s == " " {
             let _ = self.core.markdown_block_shortcut() || self.core.markdown_divider() || self.core.autolink();
         } else if s == "-" {
@@ -3714,6 +3805,19 @@ impl Editor {
         self.toolbar_hidden = true;
         self.goal_x = None;
         self.changed(window, cx);
+    }
+
+    /// 设置 › 编辑's typing options, for the `Core` to type with.
+    pub(super) fn sync_typing(&mut self) {
+        let p = crate::settings::prefs();
+        self.core.backspace_to_title = p.backspace_to_title;
+        self.core.typing = fdl_core::editor::core::Typing {
+            md_shortcuts: p.md_shortcuts,
+            auto_pair: p.auto_pair,
+            smart_punct: p.smart_punct,
+            calc: p.calc,
+            code_indent: match p.code_indent.as_str() { "2" => 2, "tab" => 0, _ => 4 },
+        };
     }
 
     fn head_text(&self) -> Option<String> {
@@ -3772,10 +3876,14 @@ pub enum BlockAct {
     Turn(BlockKind),
     /// A code block's 格式化 JSON / 压缩 JSON: the whole block.
     Json(JsonFormat),
+    /// A code block's 显示行号 switch.
+    LineNumbers,
     /// Tables: 设置为标题行 / 标题列, 均分列宽.
     HeaderRow,
     HeaderCol,
     DistributeCols,
+    /// A table's 添加标题 / 编辑标题: its caption line opens with the caret in it.
+    Caption,
 }
 
 impl EntityInputHandler for Editor {
@@ -3941,4 +4049,10 @@ fn new_table_file() -> Option<String> {
     let path = crate::store::Store::assets_dir().join(&name);
     crate::table::sqlite::create(&path, &crate::table::blank_base()).ok()?;
     fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir())
+}
+
+/// The (text colour, highlight) last applied in any note.
+pub(crate) fn last_color() -> (Option<ColorName>, Option<ColorName>) {
+    let (t, b) = crate::settings::last_colors();
+    (t.map(ColorName), b.map(ColorName))
 }

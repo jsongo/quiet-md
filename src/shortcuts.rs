@@ -75,8 +75,8 @@ fn yield_to_custom(base: &[KeyBinding], mut custom: BTreeMap<String, String>) ->
 
 #[cfg(any(test, not(target_os = "macos")))]
 fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
-    // Vim's Ctrl keys (and its Ctrl+[ Esc) are Vim's on every platform.
-    if binding.predicate().is_some_and(|p| p.to_string().contains("EditorVim")) && !binding.keystrokes().iter().any(|k| k.modifiers().platform) { return Some(binding) }
+    // Vim's Ctrl keys (and its Ctrl+[ Esc) are Vim's on every platform; 我的配色's are the editor's, moved below.
+    if !binding.action().name().contains("::ApplyColorPreset") && binding.predicate().is_some_and(|p| p.to_string().contains("EditorVim")) && !binding.keystrokes().iter().any(|k| k.modifiers().platform) { return Some(binding) }
     let keys = binding.keystrokes().iter().map(|k| unparse(k).replace("win-", "cmd-").replace("super-", "cmd-")).collect::<Vec<_>>().join(" ");
     // Cocoa's control-key navigation conflicts with PC editing shortcuts.
     if matches!(keys.as_str(), "ctrl-a" | "ctrl-b" | "ctrl-d" | "ctrl-e" | "ctrl-f" | "ctrl-h" | "ctrl-n" | "ctrl-p" | "ctrl-backspace") { return None; }
@@ -87,6 +87,12 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     // 后退 / 前进 also take Alt+← / Alt+→ there, as in browsers and Explorer, and 上层文件夹 Alt+↑:
     // kept as written (Alt with an arrow is otherwise Ctrl, the word moves).
     if binding.action().name().contains("nav_history::") && matches!(keys.as_str(), "alt-left" | "alt-right" | "alt-up") { return load(&keys, &binding); }
+    // The board's keys are Excalidraw's, whose Windows keys are its Mac ones with Ctrl for ⌘:
+    // Ctrl+arrows add flowchart nodes, Ctrl+Shift+arrows align, Alt+arrows walk the nodes. The
+    // editor's caret mapping below (⌘← as Home, ⌥← as Ctrl+←) left them dead on Windows.
+    if binding.action().name().starts_with("board::") { return load(&keys.replace("cmd-", "ctrl-"), &binding); }
+    // 我的配色's ⌃⌥ with a number: Alt+Shift there (Ctrl+Alt is AltGr, Ctrl+Shift+7 / 8 are lists).
+    if binding.action().name().contains("::ApplyColorPreset") && keys.starts_with("ctrl-alt-") { return load(&keys.replacen("ctrl-alt-", "alt-shift-", 1), &binding); }
     let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
         // 复制路径 / 复制相对路径: Shift+Alt+C / R, VS Code's Windows Copy Path, not Ctrl+Alt (AltGr)
         else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(|key| match key {
@@ -165,6 +171,19 @@ mod tests {
         assert!(pc_binding(KeyBinding::new("ctrl-backspace", Backspace, Some("Editor"))).is_none());
     }
     #[test]
+    fn board_keys_on_pc_are_excalidraws() {
+        use crate::board::keys::{AlignTop, FlowLeft, NavLeft, SelectAll, Undo};
+        for (binding, expected) in [
+            (KeyBinding::new("cmd-left", FlowLeft, Some("Board")), "ctrl-left"),
+            (KeyBinding::new("alt-left", NavLeft, Some("Board")), "alt-left"),
+            (KeyBinding::new("cmd-shift-up", AlignTop, Some("Board")), "ctrl-shift-up"),
+            (KeyBinding::new("cmd-a", SelectAll, Some("Board")), "ctrl-a"),
+            (KeyBinding::new("cmd-z", Undo, Some("Board")), "ctrl-z"),
+        ] {
+            assert_eq!(unparse(&pc_binding(binding).unwrap().keystrokes()[0]), expected);
+        }
+    }
+    #[test]
     fn copy_and_inline_code_keep_distinct_pc_shortcuts() {
         use crate::editor::keymap::{Copy, InlineCode};
         let copy = pc_binding(KeyBinding::new("cmd-c", Copy, Some("Editor"))).unwrap();
@@ -222,6 +241,13 @@ mod tests {
         assert_eq!(keys(KeyBinding::new("ctrl-o", VimCtrlO, v)), ["ctrl-o"]);
         assert_eq!(keys(KeyBinding::new("ctrl-[", Escape, v)), ["ctrl-["]);
         assert_eq!(keys(KeyBinding::new("cmd-z", Undo, v)), ["ctrl-z"]);
+        // its formats are the editor's keys there (#719)
+        use crate::editor::keymap::{ApplyColorPreset1, Bold, InlineCode};
+        for v in [v, Some("Editor")] {
+            assert_eq!(keys(KeyBinding::new("cmd-b", Bold, v)), ["ctrl-b"]);
+            assert_eq!(keys(KeyBinding::new("cmd-ctrl-c", InlineCode, v)), ["ctrl-shift-c"]);
+            assert_eq!(keys(KeyBinding::new("ctrl-alt-1", ApplyColorPreset1, v)), ["alt-shift-1"]);
+        }
         // The Editor's own Ctrl+D (Cocoa's delete) still goes off the Mac.
         assert!(pc_binding(KeyBinding::new("ctrl-d", crate::editor::keymap::Delete, Some("Editor"))).is_none());
     }
@@ -440,6 +466,14 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Strike" => (3, "删除线", "Strikethrough"),
         "InlineCode" => (3, "行内代码", "Inline code"),
         "ApplyLastColor" => (3, "应用上次的文字色和背景色", "Apply last colors"),
+        "ApplyColorPreset1" => (3, "我的配色 1", "My colors 1"),
+        "ApplyColorPreset2" => (3, "我的配色 2", "My colors 2"),
+        "ApplyColorPreset3" => (3, "我的配色 3", "My colors 3"),
+        "ApplyColorPreset4" => (3, "我的配色 4", "My colors 4"),
+        "ApplyColorPreset5" => (3, "我的配色 5", "My colors 5"),
+        "ApplyColorPreset6" => (3, "我的配色 6", "My colors 6"),
+        "ApplyColorPreset7" => (3, "我的配色 7", "My colors 7"),
+        "ApplyColorPreset8" => (3, "我的配色 8", "My colors 8"),
         "TurnText" => (4, "正文", "Text"),
         "TurnH1" => (4, "1 级标题", "Heading 1"),
         "TurnH2" => (4, "2 级标题", "Heading 2"),

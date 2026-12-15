@@ -21,6 +21,7 @@ mod changelog;
 mod releases;
 mod guides;
 mod clipboard;
+mod hotpatch;
 mod cloud;
 #[cfg(feature = "devtools")]
 mod devtools;
@@ -66,6 +67,7 @@ mod masonry;
 mod html;
 mod input;
 mod logging;
+mod crash;
 mod modes;
 mod spelling;
 mod typewriter;
@@ -85,6 +87,7 @@ mod reminders;
 mod tree_keys;
 mod page_keys;
 mod printing;
+mod reduce_motion;
 mod search;
 mod comments_page;
 mod assets_page;
@@ -99,6 +102,7 @@ mod selftest {
     pub fn start(_: &mut gpui::Window, _: &mut gpui::App) {}
 }
 mod sidebar;
+mod sidebar_slide;
 mod local_files;
 mod loading;
 mod local_folders;
@@ -106,6 +110,8 @@ mod external_link;
 #[cfg(any(windows, target_os = "linux", test))]
 mod single_instance;
 mod tray;
+#[cfg(windows)]
+mod toast;
 mod autostart;
 mod sidebar_drag;
 mod sidebar_drop;
@@ -118,6 +124,7 @@ mod profile_ui;
 mod settings;
 mod table;
 mod tabs;
+mod restore;
 mod templates;
 mod l10n;
 mod themes;
@@ -259,6 +266,7 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     update::init(cx);
     cloud::init(cx);
     usage::init(cx);
+    crash::init(cx);
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if !scripted { agent_connect::prefetch_panel_web(); }
     devtools::before_windows();
@@ -297,8 +305,11 @@ pub(crate) fn init_app(cx: &mut App) {
     input::bind_keys(cx);
     editor::keymap::bind_keys(cx);
     editor::image::bind_keys(cx);
-    board::bind_keys(cx);
     app::bind_keys(cx);
+    // after the window's keys, which have no context (they match as deep as anything; the later
+    // binding wins a tie): on a board ⌘[ ⌘] are its layers, not 后退 / 前进, ⌘↑ a flowchart node,
+    // not 上层文件夹, ⌘+ ⌘− ⌘0 its zoom, and off the Mac Alt+arrows walk its nodes, not the history
+    board::bind_keys(cx);
     board::bind_late_keys(cx);
     regions::bind_keys(cx);
     settings::load();
@@ -327,11 +338,15 @@ fn cli_args() -> Option<Vec<String>> {
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    // The restart into an update's helper (Windows), started by the copy that quits.
+    #[cfg(windows)]
+    if let Some(rest) = std::env::args_os().nth(1).filter(|a| a == "--update-swap").map(|_| std::env::args_os().skip(2).collect::<Vec<_>>()) { std::process::exit(update::swap_main(&rest)) }
     #[cfg(any(target_os = "macos", windows))]
     if let Some(args) = cli_args() { quiet_cli::main(args) }
     // `--self-test`: runs the built-in release checks in launches of its own.
     if let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();
+    hotpatch::start();
     // the design system's 组件库 panel alone: no library, no main window (src/gallery)
     if gallery::wanted() { return gallery::run(); }
     let scripted = devtools::scripted();
@@ -373,7 +388,8 @@ fn main() {
     // start-up, which takes longer; `start` waits for them.
     // iOS holds only the account's cloud folders (`cloud::sync_first`): no library of its own, no guides.
     let local = !cloud::sync_first() || fixed;
-    let seed = local && (fixed || !existed) && (!scripted || selftest::active());
+    // FDL_SEED: a script on an empty library starts as a first launch does (tools/harness/sidebar_open.py)
+    let seed = local && (fixed || !existed) && (!scripted || selftest::active() || (cfg!(feature = "devtools") && std::env::var_os("FDL_SEED").is_some()));
     let first = local && !existed && !scripted && !fixed;
     let chinese = seed && settings::prefs().lang() == settings::Lang::Zh;
     let opening = std::thread::spawn(move || {
@@ -407,6 +423,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         set_app_icon();
         init_app(cx);
+        hotpatch::watch(cx);
         // The settings may have been read before the system could take the long-press items.
         home_shortcuts::install();
         #[cfg(target_os = "android")]
@@ -432,6 +449,7 @@ fn main() {
     gpui_android::run_with(app, launch);
     #[cfg(not(target_os = "android"))]
     app.run(launch);
+    devtools::mark("ran");
 }
 
 /// This system's GPUI application.

@@ -114,14 +114,14 @@ fn random_selection(c: &mut Core, rng: &mut Rng) {
 fn random_kind(rng: &mut Rng) -> BlockKind {
     match rng.below(9) {
         7 => BlockKind::Callout { emoji: "💡".into(), bg: Some(ColorName("light-orange".into())), border: Some(ColorName("orange".into())), text_color: None, md: None },
-        8 => BlockKind::Code { lang: "mermaid".into(), caption: None, wrap: true, show_code: false, raw: false },
+        8 => BlockKind::Code { lang: "mermaid".into(), caption: None, wrap: true, show_code: false, raw: false, lines: true },
         0 => BlockKind::Text,
         1 => BlockKind::Heading { level: 1 + rng.below(9) as u8, seq_auto: false },
         2 => BlockKind::Bullet,
         3 => BlockKind::Ordered { seq: None },
         4 => BlockKind::Todo { done: false },
         5 => BlockKind::Quote,
-        _ => BlockKind::Code { lang: "plaintext".into(), caption: None, wrap: false, show_code: false, raw: false },
+        _ => BlockKind::Code { lang: "plaintext".into(), caption: None, wrap: false, show_code: false, raw: false, lines: true },
     }
 }
 
@@ -152,7 +152,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(34) {
+    match rng.below(35) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);
@@ -396,6 +396,21 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             }
             let format = *rng.pick(&[JsonFormat::Pretty, JsonFormat::Compact]);
             format!("format_json_selection({format:?}) = {:?}", c.format_json_selection(format))
+        }
+        34 => {
+            // 设置 › 编辑's typing options flipped, then brackets, quotes and dashes typed as the view
+            // types them (`pair_before`, then `insert_text`, `smart_typed`, `pair_typed`), maybe over a selection.
+            c.typing = super::core::Typing { md_shortcuts: rng.chance(70), auto_pair: rng.chance(60), smart_punct: rng.chance(60), calc: rng.chance(60), code_indent: *rng.pick(&[0, 2, 4]) };
+            let s = *rng.pick(&["(", ")", "\"", "'", "`", "「", "」", "[", "]", "-", ".", "x", "=", "1+2=", "3*"]);
+            if !c.pair_before(s) {
+                c.insert_text(s);
+                c.smart_typed(s);
+                c.calc_typed(if s.ends_with('=') { "=" } else { s });
+                c.pair_typed(s);
+            }
+            c.markdown_inline_shortcut();
+            if rng.chance(30) { c.unpair_backspace(); }
+            format!("typed_with_options({s:?}, {:?})", c.typing)
         }
         _ => {
             c.trailing_line();
@@ -755,13 +770,14 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
             let cs = visible(c, |b| matches!(b.kind, BlockKind::Code { .. }));
             let Some(&id) = cs.get(rng.below(cs.len().max(1))) else { return "code props(none)".into() };
             c.checkpoint(EditKind::Other);
-            let which = rng.below(5);
-            if let Some(BlockKind::Code { lang, caption, wrap, show_code, raw }) = c.block_mut(id).map(|b| &mut b.kind) {
+            let which = rng.below(6);
+            if let Some(BlockKind::Code { lang, caption, wrap, show_code, raw, lines }) = c.block_mut(id).map(|b| &mut b.kind) {
                 match which {
                     0 => *lang = ["mermaid", "rust", "plaintext", "cpp"][(*wrap as usize + lang.len()) % 4].into(),
                     1 => *caption = Some("名 & <x>".into()),
                     2 => *wrap = !*wrap,
                     3 => *show_code = !*show_code,
+                    4 => *lines = !*lines,
                     // A Markdown file's HTML block, written back as it is.
                     _ => *raw = !*raw,
                 }

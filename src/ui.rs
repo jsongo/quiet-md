@@ -280,6 +280,50 @@ pub(crate) fn window_controls(window: &Window) -> Option<Div> {
             .child(icon("x", 18., ink))))
 }
 
+/// How far in from a window's edge a press resizes it, and how far along from its corner both ways.
+const RESIZE_EDGE: f32 = 6.;
+const RESIZE_CORNER: f32 = 14.;
+
+/// Linux: Quiet draws its own window frame (`WindowDecorations::Client`), so nothing round the window
+/// resized it (#704, GNOME on Wayland). Its edges do, unseen, over all the page has; not where the
+/// window is held by the screen's edge, nor maximized, nor framed by the system.
+pub(crate) fn resize_edges(window: &Window) -> Vec<Deferred> {
+    if !cfg!(target_os = "linux") || window.is_maximized() || window.is_fullscreen() || !window.is_resizable() { return vec![]; }
+    let Decorations::Client { tiling } = window.window_decorations() else { return vec![] };
+    resize_zones(window.viewport_size(), tiling).into_iter().enumerate().map(|(i, (edge, b))| {
+        let cursor = match edge {
+            ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+            ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+            ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+            ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        };
+        deferred(div().id(("window-resize", i)).absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).occlude().cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); window.start_window_resize(edge); })).with_priority(30)
+    }).collect()
+}
+
+/// The strips along a window's free edges, the corners' over the sides'.
+fn resize_zones(s: Size<Pixels>, held: Tiling) -> Vec<(ResizeEdge, Bounds<Pixels>)> {
+    let (e, c, w, h) = (px(RESIZE_EDGE), px(RESIZE_CORNER), s.width, s.height);
+    let at = |x, y, w, h| Bounds::new(point(x, y), size(w, h));
+    let (top, left, right, bottom) = (!held.top, !held.left, !held.right, !held.bottom);
+    let mut v = vec![];
+    if top { v.push((ResizeEdge::Top, at(px(0.), px(0.), w, e))); }
+    if bottom { v.push((ResizeEdge::Bottom, at(px(0.), h - e, w, e))); }
+    if left { v.push((ResizeEdge::Left, at(px(0.), px(0.), e, h))); }
+    if right { v.push((ResizeEdge::Right, at(w - e, px(0.), e, h))); }
+    // A corner is an L along both its sides: a square would take the presses of what is in the corner.
+    for (on, edge, right, bottom) in [(top && left, ResizeEdge::TopLeft, false, false), (top && right, ResizeEdge::TopRight, true, false),
+        (bottom && left, ResizeEdge::BottomLeft, false, true), (bottom && right, ResizeEdge::BottomRight, true, true)] {
+        if !on { continue }
+        let x = |len: Pixels| if right { w - len } else { px(0.) };
+        let y = |len: Pixels| if bottom { h - len } else { px(0.) };
+        v.push((edge, at(x(c), y(e), c, e)));
+        v.push((edge, at(x(e), y(c), e, c)));
+    }
+    v
+}
+
 /// "名称 (键 + 键)" plus an optional "Markdown: …" line.
 pub fn doc_tip(text: &str, keys: Option<&str>, md: Option<&str>) -> String {
     let text = crate::settings::text(text);
@@ -364,18 +408,6 @@ pub fn format_time(secs: u64) -> String {
         crate::localized_format!("{mo}月{d}日", "{mo:02}-{d:02}")
     } else {
         crate::localized_format!("{y}年{mo}月{d}日", "{y}-{mo:02}-{d:02}")
-    }
-}
-
-/// Header status time ("刚刚", "5 分钟前", then like `format_time`).
-pub fn format_ago(secs: u64) -> String {
-    let ago = crate::time::now().saturating_sub(secs);
-    if ago < 60 {
-        crate::settings::text("刚刚").into()
-    } else if ago < 3600 {
-        crate::localized_format!("{} 分钟前", "{} min ago", ago / 60)
-    } else {
-        format_time(secs)
     }
 }
 
@@ -535,6 +567,31 @@ pub fn ui_runs(text: &str, style: &TextStyle, hits: &[std::ops::Range<usize>], h
         .collect()
 }
 
+/// Longest prefix of `text` (at a char boundary) for which `fits(cut)` holds.
+fn truncate_prefix_len(text: &str, mut fits: impl FnMut(usize) -> bool) -> usize {
+    let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+    let (mut lo, mut hi) = (0usize, bounds.len() - 1);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(bounds[mid]) { lo = mid } else { hi = mid - 1 }
+    }
+    bounds[lo]
+}
+
+fn slice_runs(runs: &[TextRun], cut: usize, suffix_runs: &[TextRun]) -> Vec<TextRun> {
+    let mut out = vec![];
+    let mut at = 0;
+    for r in runs {
+        if at >= cut { break }
+        let mut r = r.clone();
+        r.len = r.len.min(cut - at);
+        at += r.len;
+        out.push(r);
+    }
+    out.extend_from_slice(suffix_runs);
+    out
+}
+
 /// Longest prefix of `line` that fits `width` together with `suffix`.
 fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixels, width: Pixels, window: &mut Window) -> ShapedLine {
     let text = line.text.clone();
@@ -542,6 +599,26 @@ fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixel
     if let Some(r) = suffix_runs.first_mut() {
         r.len = suffix.len();
         r.font.family = theme::ui_family().into();
+    }
+    if crate::editor::bidi::has_rtl(&text) {
+        // `x_for_index` runs backwards in RTL lines; binary-search the logical prefix
+        // and shape with `suffix` so contextual Arabic forms and visual ellipsis side match.
+        let mut best: Option<ShapedLine> = None;
+        let cut = truncate_prefix_len(&text, |end| {
+            let out = slice_runs(runs, end, &suffix_runs);
+            let s: SharedString = format!("{}{}", &text[..end], suffix).into();
+            let shaped = window.text_system().shape_line(s, font_size, &out, None);
+            if shaped.width <= width {
+                best = Some(shaped);
+                true
+            } else {
+                false
+            }
+        });
+        if let Some(shaped) = best.filter(|s| s.text.len() == cut + suffix.len()) { return shaped }
+        let out = slice_runs(runs, cut, &suffix_runs);
+        let s: SharedString = format!("{}{}", &text[..cut], suffix).into();
+        return window.text_system().shape_line(s, font_size, &out, None);
     }
     let suffix_w = window.text_system().shape_line(suffix.to_string().into(), font_size, &suffix_runs, None).width;
     let mut cut = 0;
@@ -552,18 +629,7 @@ fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixel
         }
         cut = end;
     }
-    let mut out = vec![];
-    let mut at = 0;
-    for r in runs {
-        if at >= cut {
-            break;
-        }
-        let mut r = r.clone();
-        r.len = r.len.min(cut - at);
-        at += r.len;
-        out.push(r);
-    }
-    out.extend(suffix_runs);
+    let out = slice_runs(runs, cut, &suffix_runs);
     let s: SharedString = format!("{}{}", &text[..cut], suffix).into();
     window.text_system().shape_line(s, font_size, &out, None)
 }
@@ -807,6 +873,9 @@ pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElemen
 
 /// A path as people read it: the home folder as "~".
 pub(crate) fn tilde(p: &std::path::Path) -> String {
+    // never the app's own /data/user/0/… on Android, which nobody can open: where the Files app shows it
+    #[cfg(target_os = "android")]
+    if let Some(s) = crate::android::shown(p) { return s }
     match dirs::home_dir().and_then(|h| p.strip_prefix(&h).ok().map(|r| r.to_path_buf())) {
         Some(r) => format!("~/{}", r.display()),
         None => p.display().to_string(),
@@ -823,13 +892,10 @@ pub const CRUMB_SIZE: f32 = 14.;
 pub fn crumb_ink() -> Hsla { crate::design::color::muted_foreground() }
 pub fn crumb_page() -> Hsla { crate::design::color::foreground() }
 
-/// A page header's icon button (search, new, more): `Button::ghost`, header-tall and at least as
-/// wide; one with a label (评论's count) grows to fit it, as far from its edges as the glyph alone.
+/// A page header's icon button (search, new, more): `Button::ghost`, header-tall and at least as wide.
 pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Button {
     crate::design::Button::ghost(id).icon(name).h(px(crate::app::HEADER_ACTIONS_H)).min_w(px(crate::app::HEADER_ACTIONS_H)).no_drag()
 }
-/// `header_icon`'s side room around a label: the glyph's own inset in the square.
-pub fn header_label_px() -> Pixels { px((crate::app::HEADER_ACTIONS_H - 16.) / 2.) }
 
 /// 展开侧栏 in a page's header, with the sidebar hidden. Without traffic lights it takes the place
 /// of the sidebar's 收起侧栏 (`sidebar_header`) at its size, so the icon stays put as the sidebar opens
@@ -855,5 +921,67 @@ mod cap_tests {
         // ... and a font without one (DejaVu Sans: 0): no lift, the font's box centred as it is
         assert_eq!(pick_cap(Some(size(px(10.53), px(16.30))), px(10.53), px(0.), px(13.0)), None);
         assert_eq!(pick_cap(None, px(10.), px(10.03), px(12.67)), Some(px(10.03)));
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::resize_zones;
+    use gpui::{ResizeEdge::{self, *}, Tiling, point, px, size};
+
+    /// The zone a press at `p` lands in: the last drawn there.
+    fn edge_at(p: (f32, f32), held: Tiling) -> Option<ResizeEdge> {
+        resize_zones(size(px(1000.), px(700.)), held).into_iter().rev().find(|z| z.1.contains(&point(px(p.0), px(p.1)))).map(|z| z.0)
+    }
+
+    #[test]
+    fn a_windows_edges_resize_it() {
+        let free = Tiling::default();
+        for (p, e) in [((500., 2.), Top), ((500., 697.), Bottom), ((2., 300.), Left), ((997., 300.), Right),
+            ((1., 1.), TopLeft), ((12., 3.), TopLeft), ((3., 12.), TopLeft), ((998., 1.), TopRight), ((1., 698.), BottomLeft), ((998., 690.), BottomRight)] {
+            assert_eq!(edge_at(p, free), Some(e), "{p:?}");
+        }
+        // the page, and what is in its corners, keeps its presses
+        for p in [(500., 350.), (7., 300.), (500., 7.), (10., 10.), (988., 10.)] { assert_eq!(edge_at(p, free), None, "{p:?}"); }
+        // snapped to the screen's left half: only its right edge is free
+        let half = Tiling { top: true, left: true, bottom: true, right: false };
+        assert_eq!(edge_at((998., 1.), half), Some(Right));
+        for p in [(1., 1.), (500., 2.), (2., 300.), (500., 697.)] { assert_eq!(edge_at(p, half), None, "{p:?}"); }
+        assert!(resize_zones(size(px(1000.), px(700.)), Tiling::tiled()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod truncate_tests {
+    use super::truncate_prefix_len;
+
+    #[test]
+    fn truncate_prefix_finds_longest_arabic_prefix() {
+        let s = "العربية طويلة";
+        // Each Arabic char is 2 bytes; space is 1 byte.
+        let cut = truncate_prefix_len(s, |n| s[..n].chars().count() <= 5);
+        assert_eq!(&s[..cut], "العرب");
+        assert_eq!(truncate_prefix_len(s, |_| false), 0);
+        assert_eq!(truncate_prefix_len(s, |_| true), s.len());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rtl_title_truncation_keeps_leading_words() {
+        use gpui::{FontRun, PlatformTextSystem, px};
+        let fonts = gpui_apple::AppleTextSystem::new();
+        let font_id = fonts.font_id(&gpui::font(".SystemUIFont")).unwrap();
+        let text = "ملاحظات طويلة باللغة العربية في الشريط الجانبي";
+        let full = fonts.layout_line(text, px(14.), &[FontRun { font_id, len: text.len() }]);
+        let target = full.width / 2.;
+        let cut = truncate_prefix_len(text, |end| {
+            let s = format!("{}…", &text[..end]);
+            fonts.layout_line(&s, px(14.), &[FontRun { font_id, len: s.len() }]).width <= target
+        });
+        assert!(cut > 0 && cut < text.len(), "cut={cut} of {}", text.len());
+        let out = format!("{}…", &text[..cut]);
+        let shaped = fonts.layout_line(&out, px(14.), &[FontRun { font_id, len: out.len() }]);
+        assert!(shaped.width <= target, "{:?} > {:?}", shaped.width, target);
+        assert!(out.starts_with("ملاحظات"), "{out:?}");
     }
 }

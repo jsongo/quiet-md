@@ -734,6 +734,32 @@ fn connection_links_are_read_every_way_they_come() {
     }
     // Never printed whole in logs.
     assert!(!format!("{want:?}").contains(key));
+    // A server's address alone is told apart from something that isn't a link at all (what's next is said, not 「这不是链接」).
+    for (s, base) in [("https://quiet-sync.han.workers.dev", "https://quiet-sync.han.workers.dev"), (" quiet-sync.han.workers.dev/ ", "https://quiet-sync.han.workers.dev"), ("https://sync.example.com/pair", "https://sync.example.com"), ("https://sync.example.com/pair#", "https://sync.example.com")] {
+        assert_eq!(Connection::address_only(s).as_deref(), Some(base), "{s}");
+    }
+    for not in ["", "hello", "a b.example", "https://api.quiet.md", "https://x.example/pair#short", &want.link(), "javascript:alert(1)"] {
+        assert_eq!(Connection::address_only(not), None, "{not}");
+    }
+}
+
+#[test]
+fn servers_connected_before_are_found_again() {
+    let data = temp("known");
+    assert!(known_servers(&data).is_empty());
+    // state left by two servers (a third is Quiet's own, not offered), none chosen any more
+    for h in ["quiet-sync.han.workers.dev", "sync.example.com", "api.quiet.md"] {
+        let d = data.join("cloud").join(h);
+        vfs::create_dir_all(&d).unwrap();
+        vfs::write(d.join("config.json"), b"{}").unwrap();
+    }
+    let k = known_servers(&data);
+    assert_eq!(k.len(), 2);
+    assert!(k.contains(&"https://quiet-sync.han.workers.dev".to_string()) && k.contains(&"https://sync.example.com".to_string()));
+    // the one chosen last comes first
+    select(&data, Some("https://sync.example.com")).unwrap();
+    select(&data, None).unwrap();
+    assert_eq!(known_servers(&data)[0], "https://sync.example.com");
 }
 
 #[test]
@@ -1182,6 +1208,33 @@ fn a_dropped_request_ends_a_first_upload_and_the_next_sync_finishes_it() {
     let r = sync_folder(&Run { http: again.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
     assert!(again.log().iter().filter(|r| r.as_str() == "objects/upload").count() < 12 + 1 - sent.min(12));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(b.files(), a.files());
+}
+
+/// A first upload cut off halfway, then the person signs out and in again (a self-hosted server's
+/// report, 2026-12-12: 断开、刷新、重新登录): on again goes back to the same cloud folder, not a
+/// second one, sends only what didn't get there, and another device gets every file.
+#[test]
+fn a_first_upload_cut_off_then_signing_out_and_in_finishes_into_the_same_folder() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    for i in 0..45 { a.write(&format!("n{i:02}.md"), &format!("{i:02}").repeat(450 * 1024)); }
+    let lib = a.on(None).library;
+    let crowd = Crowd::new(&cloud, "/v1/objects/upload", 3);
+    let r = sync_folder(&Run { http: crowd.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(matches!(r, Err(Error::Offline(_))), "{r:?}");
+    let sent = crowd.log().iter().filter(|r| r.as_str() == "objects/upload").count();
+    sign_out(&a.home, cloud.clone(), "macos").unwrap();
+    sign_in(&a.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    assert_eq!(a.on(None).library, lib, "a second cloud folder after signing in again");
+    assert_eq!(a.api().libraries().unwrap().len(), 1);
+    let again = Crowd::new(&cloud, "/v1/objects/upload", 0);
+    let r = sync_folder(&Run { http: again.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(again.log().iter().filter(|r| r.as_str() == "objects/upload").count() < 12 + 1 - sent.min(12));
+    let b = Pc::new(&cloud, "PC");
     b.on(Some(&lib));
     assert!(synced(&b.state()));
     assert_eq!(b.files(), a.files());
@@ -1842,4 +1895,28 @@ fn keys_without_their_anchor_dont_unlock() {
 
 fn cloud_log_genesis_count(pc: &Pc) -> usize {
     crate::remote::cloud::e2ee::account::KeyService::key_log(&pc.api(), 0).unwrap().iter().filter(|(_, b)| b.contains("genesis")).count()
+}
+
+/// 设置 › 同步's 云同步 switch (12-14): off keeps the session and the links (turned on, it goes on where it
+/// stopped); signing out or in turns it on again, ready for the next sign-in.
+#[test]
+fn the_sync_switch_keeps_the_session_and_the_links() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "a");
+    assert!(!switched_off(&a.home.data));
+    a.on(None);
+    set_switch(&a.home.data, false).unwrap();
+    assert!(switched_off(&a.home.data));
+    let c = a.home.load();
+    assert!(c.user.is_some() && c.link("k").is_some() && a.home.token().is_some());
+    set_switch(&a.home.data, false).unwrap();
+    set_switch(&a.home.data, true).unwrap();
+    set_switch(&a.home.data, true).unwrap();
+    assert!(!switched_off(&a.home.data));
+    set_switch(&a.home.data, false).unwrap();
+    sign_out(&a.home, cloud.clone(), "macos").unwrap();
+    assert!(!switched_off(&a.home.data));
+    set_switch(&a.home.data, false).unwrap();
+    sign_in(&a.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    assert!(!switched_off(&a.home.data));
 }

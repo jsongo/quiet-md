@@ -102,6 +102,37 @@ pub fn select(data: &Path, base: Option<&str>) -> Result<()> {
     crate::store::write_atomic(&p, &serde_json::to_vec_pretty(&c).expect("encodes")).map_err(|e| local(&p, e))
 }
 
+/// 设置 › 同步's 云同步 switch turned off on this device while signed in (12-14): no folder syncs, nothing
+/// is asked of the service, the session and the links stay, so turning it on goes on where it stopped.
+/// One file for the device, whichever server: there while off. Signed out, the switch is off anyway.
+pub fn switch_file(data: &Path) -> PathBuf { data.join("cloud").join("sync-off") }
+pub fn switched_off(data: &Path) -> bool { switch_file(data).exists() }
+/// Turns the switch on (the file goes) or off; signing in or out turns it on, ready for the next sign-in.
+pub fn set_switch(data: &Path, on: bool) -> std::io::Result<()> {
+    let f = switch_file(data);
+    if on { return match crate::vfs::remove_file(&f) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) } }
+    if let Some(d) = f.parent() { crate::vfs::create_dir_all(d)? }
+    crate::vfs::write(f, b"off\n")
+}
+
+/// The servers of their own this device was connected to (newest choice first): the one chosen, the
+/// last one, and every other whose state is still here (`<data>/cloud/<host>/` with a device id), so a
+/// connection that went missing is offered back by name, never asked for again from nothing.
+pub fn known_servers(data: &Path) -> Vec<String> {
+    let mut out: Vec<String> = last_own(data).into_iter().collect();
+    let mut rest: Vec<(_, String)> = crate::vfs::read_dir(data.join("cloud")).map(|d| d.flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let cfg = e.path().join("config.json");
+        let at = crate::vfs::metadata(&cfg).ok()?.modified().ok()?;
+        let local = name.starts_with("localhost") || name.starts_with("127.0.0.1");
+        let base = format!("{}://{}", if local { "http" } else { "https" }, name.replace('_', ":"));
+        (!is_official(&base) && name.contains('.')).then_some((at, base))
+    }).collect()).unwrap_or_default();
+    rest.sort_by_key(|x| std::cmp::Reverse(x.0));
+    for (_, b) in rest { if !out.contains(&b) { out.push(b) } }
+    out
+}
+
 /// Whether `base` is one of Quiet's own (not a server of the person's).
 pub fn is_official(base: &str) -> bool { base == official_base() || base == DEFAULT_API || host(base).ends_with("quiet.md") }
 
@@ -133,6 +164,17 @@ impl Connection {
         let base = server_base(addr)?;
         let ok = (16..=200).contains(&secret.len()) && secret.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c));
         ok.then(|| Connection { base, secret: secret.into() })
+    }
+
+    /// A server's address pasted alone (`https://quiet-sync.x.workers.dev`, a domain, `…/pair` with
+    /// its `#…` lost), with no key: what to do next is said, not 「这不是链接」. None for anything with
+    /// a key ([`Connection::parse`]), with spaces, Quiet's own service, or no dot in its name.
+    pub fn address_only(s: &str) -> Option<String> {
+        let s = s.trim();
+        if s.is_empty() || s.contains(char::is_whitespace) || Connection::parse(s).is_some() || s.contains('#') && !s.ends_with('#') { return None }
+        let base = server_base(s)?;
+        let name = host(&base);
+        (name.contains('.') || name.starts_with("localhost")).then_some(base).filter(|b| !is_official(b))
     }
 
     /// The link that carries it, to show or put in a QR code.
@@ -468,6 +510,21 @@ impl Home {
         #[cfg(unix)]
         { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)); }
         Ok(())
+    }
+
+    /// The session token, telling a keychain that couldn't be read just now (locked while the computer
+    /// logs in and Quiet starts with it, a prompt not answered) from one that has none: Err then, to try
+    /// again later, never taken for being signed out.
+    pub fn read_token(&self) -> std::result::Result<Option<String>, String> {
+        let file = || crate::vfs::read_to_string(self.token_file()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        if let Some(e) = self.entry() {
+            match e.get_password() {
+                Ok(t) if !t.is_empty() => return Ok(Some(t)),
+                Ok(_) => {}
+                Err(e) => { let what = format!("{e:?}"); if what != "NoEntry" && what != "()" { return file().map(Some).ok_or(what) } }
+            }
+        }
+        Ok(file())
     }
 
     /// The session token, if signed in.
@@ -1030,6 +1087,8 @@ fn keep(home: &Home, s: SignedIn) -> Result<User> {
     home.set_token(&s.token)?;
     let user = s.user.clone();
     home.update(|c| { c.user = Some(user); c.expired = false })?;
+    // signing in is turning sync on (`switched_off`)
+    let _ = set_switch(&home.data, true);
     Ok(s.user)
 }
 
@@ -1038,6 +1097,7 @@ pub fn sign_out(home: &Home, http: Arc<dyn Http + Send + Sync>, platform: &str) 
     let api = home.api(http, platform);
     if api.token.is_some() { let _ = api.logout(); }
     home.forget_token();
+    let _ = set_switch(&home.data, true);
     home.update(|c| { c.user = None; c.expired = false; c.folders.clear(); c.former.clear() })
 }
 
@@ -1097,7 +1157,7 @@ impl Folder for Gate<'_> {
 
 fn absorb(all: &mut Outcome, o: Outcome) {
     all.uploaded.extend(o.uploaded); all.downloaded.extend(o.downloaded); all.merged.extend(o.merged); all.conflicts.extend(o.conflicts);
-    all.too_large.extend(o.too_large); all.large.extend(o.large); all.skipped = o.skipped;
+    all.too_large.extend(o.too_large); all.large.extend(o.large); all.skipped = o.skipped; all.missing = o.missing;
     if o.commit.is_some() { all.commit = o.commit }
 }
 
@@ -1576,6 +1636,7 @@ pub fn folder_state(prev: &SyncState, r: &Result<(Done, Outcome)>) -> SyncState 
     match r {
         Ok((Done::Paused { done, total }, _)) => SyncState::Paused { done: *done, total: *total },
         Ok((Done::NeedsChoice, _)) => SyncState::Attention(Reason::FirstChoice),
+        Ok((Done::Synced, o)) if !o.missing.is_empty() => SyncState::Attention(Reason::Missing { files: o.missing.iter().map(|(p, w)| (p.clone(), w.clone())).collect() }),
         Ok((Done::Synced, o)) if !o.too_large.is_empty() => SyncState::Attention(Reason::TooLarge { files: o.too_large.clone() }),
         Ok((Done::Synced, o)) if !o.skipped.is_empty() => SyncState::Attention(Reason::BadNames { files: o.skipped.clone() }),
         Ok((Done::Synced, _)) => SyncState::Synced { at: now() },

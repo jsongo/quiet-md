@@ -729,7 +729,7 @@ impl AppleTextSystemState {
                 if self.is_italic(run.font_id) {
                     italic_ranges.push((utf16_start, utf16_end));
                 }
-                if self.embolden.contains(&run.font_id) {
+                if self.embolden.contains(&run.font_id) || self.weight(run.font_id) >= 650. {
                     bold_ranges.push((utf16_start, utf16_end));
                 }
                 let font = &self.fonts[run.font_id.0];

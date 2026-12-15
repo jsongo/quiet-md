@@ -15,10 +15,8 @@ use gpui::{prelude::FluentBuilder, *};
 pub enum DocSub {
     /// 页面设置 ›: the page width, 全文首行缩进
     Width,
-    /// 视图 ›: how the page is seen
+    /// 视图 ›: how the page is seen, 专注模式's rows in it (no third level: the user, 2026-12-13)
     View,
-    /// 视图 › 专注模式 ›, 视图 › staying open beside it
-    Focus,
     /// 复制 ›
     Copy,
     /// 导出 ›: the formats, 打印
@@ -37,10 +35,11 @@ thread_local! {
 
 /// What a page's 「…」 holds, by what the page is: each kind its own list, nothing in it that the
 /// page can't do. How the page is seen comes first (页宽, then the 阅读模式, 显示引用列表 and
-/// 窗口保持在最前 switches: the user's order, 2026-11-25; 打字机模式 and 专注模式, a document's only, after 阅读模式),
+/// 窗口保持在最前 switches: the user's order, 2026-11-25; 打字机模式, 段落聚焦 and 专注模式, a document's only, after 阅读模式;
+/// 2026-12-13: two levels at most, 窗口保持在最前 in the menu itself),
 /// then what is done to it.
 #[derive(Clone, Copy, PartialEq)]
-enum Item { Setup, View, Read, Typewriter, Focus, Paragraph, FocusToggle, Refs, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Template, CopyMenu, Export, CopyMd, CopyPath, CopyRel, Print, Info, History, Comments, Delete, Shortcuts, Rule }
+enum Item { Setup, View, Read, Typewriter, Paragraph, FocusToggle, Refs, Mark, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Template, CopyMenu, Export, CopyMd, CopyPath, CopyRel, Print, Info, History, PageComment, Comments, Delete, Shortcuts, Rule }
 
 /// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
 #[derive(Clone, Copy, PartialEq)]
@@ -50,11 +49,13 @@ fn items(page: Page, child: bool) -> Vec<Item> {
     use Item::*;
     let child: &[Item] = if child { &[Child] } else { &[] };
     let top_rule: &[Item] = if crate::on_top::SUPPORTED { &[OnTop, Rule] } else { &[] };
+    // 窗口保持在最前 in the menu itself, not in 视图 › (the user, 2026-12-13)
+    let top: &[Item] = if crate::on_top::SUPPORTED { &[OnTop] } else { &[] };
     let list: Vec<&[Item]> = match page {
         // 在新窗口中打开 where the sidebar row's menu has it: after 新建子文档, before 创建副本
-        Page::Doc => vec![&[Setup, View, Find, Rule, Move, Pin], child, &[Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, History, Comments, Rule, Delete, Rule, Shortcuts]],
+        Page::Doc => vec![&[Setup, View], top, &[Find, Rule, Move, Pin], child, &[Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, History, PageComment, Comments, Rule, Delete, Rule, Shortcuts]],
         // a board isn't the page: no page setup, no find in its text, its own shortcut help (`?`)
-        Page::Board => vec![&[View, Rule, Move, Pin], child, &[Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, History, Rule, Delete]],
+        Page::Board => vec![&[View], top, &[Rule, Move, Pin], child, &[Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, History, Rule, Delete]],
         // a board file: no Markdown, no reading mode or references either
         Page::BoardFile => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, History, Rule, Delete]],
         // a 数据库 file: the file's own things; finding, exporting and copying are the table's (its bar)
@@ -71,10 +72,9 @@ struct SubItems { view: Vec<Item>, copy: Vec<Item> }
 
 fn sub_items(page: Page) -> SubItems {
     use Item::*;
-    let top: &[Item] = if crate::on_top::SUPPORTED { &[OnTop] } else { &[] };
     let view: Vec<Item> = match page {
-        Page::Doc => [&[Read, Typewriter, Focus, Rule, Refs][..], top].concat(),
-        Page::Board => [&[Read, Rule, Refs][..], top].concat(),
+        Page::Doc => vec![Read, Typewriter, Paragraph, FocusToggle, Rule, Refs, Mark],
+        Page::Board => vec![Read, Rule, Refs],
         Page::BoardFile | Page::Table => vec![],
     };
     let copy: &[Item] = if matches!(page, Page::Doc | Page::Board) { &[CopyMd, CopyPath, CopyRel] } else { &[CopyPath, CopyRel] };
@@ -359,13 +359,13 @@ impl Workspace {
             }));
         let paragraph = crate::settings::paragraph_focus();
         // A row, in the menu or in one of its submenus; `stay`: the submenu its pointer keeps open
-        // (none in the menu itself, 视图's under 专注模式 ›'s rows' neighbours).
+        // (none in the menu itself).
         let make = |item: Item, stay: Option<DocSub>| -> AnyElement {
             let (pin_id, mv_id, del_id, dup_id, print_id, child_id, window_id) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
             let tpl_id = dup_id.clone();
             // a row that opens a submenu: lit while it is open, levelled with by its submenu (`record_row`)
             let opener = |key: &'static str, glyph: &'static str, label: &'static str, s: DocSub| {
-                let open = sub == Some(s) || (s == DocSub::View && sub == Some(DocSub::Focus));
+                let open = sub == Some(s);
                 menu_item(key, glyph, label, true, open).child(record_row(key)).opens(open_sub(s)).on_hover(hover_sub(Some(s))).into_any_element()
             };
             let k = crate::shortcuts::hint;
@@ -373,7 +373,6 @@ impl Workspace {
                 Item::Rule => divider().into_any_element(),
                 Item::Setup => opener("dm-width", "page-width", crate::settings::tr("页面设置", "Page Setup"), DocSub::Width),
                 Item::View => opener("dm-view", "eye", crate::settings::tr("视图", "View"), DocSub::View),
-                Item::Focus => opener("dm-focus", crate::focus::ICON, crate::settings::tr("专注模式", "Focus Mode"), DocSub::Focus),
                 Item::CopyMenu => opener("dm-copy-menu", "copy", crate::settings::text("复制"), DocSub::Copy),
                 Item::Export => opener("dm-export", "export", crate::settings::tr("导出", "Export"), DocSub::Export),
                 // switch rows keep the menu open (`MenuItem::switch`): the click flips, nothing else
@@ -389,12 +388,12 @@ impl Workspace {
                     .on_hover(hover_sub(stay))
                     .on_click(cx.listener(move |w, _, _, cx| w.set_typewriter(!typewriter, false, cx))).into_any_element(),
                 // 段落聚焦: its own switch, in 专注模式 or out of it (typewriter.rs)
-                Item::Paragraph => menu_item("dm-paragraph-focus", "", crate::settings::tr("段落聚焦", "Paragraph Focus"), false, false)
+                Item::Paragraph => menu_item("dm-paragraph-focus", "pen-line", crate::settings::tr("段落聚焦", "Paragraph Focus"), false, false)
                     .switch(paragraph)
                     .shortcut(k("workspace::ToggleParagraphFocus", "⌘ + ⇧ + F"))
                     .on_hover(hover_sub(stay))
                     .on_click(cx.listener(move |w, _, _, cx| w.set_paragraph_focus(!paragraph, false, cx))).into_any_element(),
-                Item::FocusToggle => menu_item("dm-focus-toggle", "", if focus { crate::settings::tr("退出专注模式", "Exit Focus Mode") } else { crate::settings::tr("进入专注模式", "Enter Focus Mode") }, false, false)
+                Item::FocusToggle => menu_item("dm-focus-toggle", crate::focus::ICON, if focus { crate::settings::tr("退出专注模式", "Exit Focus Mode") } else { crate::settings::tr("进入专注模式", "Enter Focus Mode") }, false, false)
                     .shortcut(crate::focus::hint())
                     .tip_right(crate::settings::tr("只留正文，鼠标移到顶部可退出", "Just the page; point at the top to exit"), None)
                     .on_hover(hover_sub(stay))
@@ -403,6 +402,11 @@ impl Workspace {
                     .switch(refs_shown)
                     .on_hover(hover_sub(stay))
                     .on_click(cx.listener(move |w, _, _, cx| w.ask_refs(!refs_shown, cx))).into_any_element(),
+                // 阅读位置标记 (#710): the page's own button goes back (`editor::place`)
+                Item::Mark => menu_item("dm-mark", "pin", crate::settings::tr("标记阅读位置", "Mark Place"), false, false)
+                    .tip_right(crate::settings::tr("滚到别处后，点右下角的「回到标记」回来", "Scroll away, then click Back to mark at the lower right"), None)
+                    .on_hover(hover_sub(stay))
+                    .on_click(cx.listener(|w, _, _, cx| { w.close_doc_menu(cx); if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.mark_place(cx)) } })).into_any_element(),
                 Item::OnTop => menu_item("dm-on-top", crate::on_top::ICON, crate::settings::tr("窗口保持在最前", "Keep Window on Top"), false, false)
                     .switch(on_top)
                     .tip_right(crate::settings::tr("窗口会一直显示在其他应用的窗口之上", "Stays above other apps' windows"), None)
@@ -482,6 +486,15 @@ impl Workspace {
                         w.close_doc_menu(cx);
                         if let Some(id) = w.current.clone() { w.open_history(&id, window, cx) }
                     })).into_any_element(),
+                // 全文评论: a comment on the whole page, in the box at its end (the top bar has no 评论: the
+                // floating tab shows only on a page with comments, 飞书's)
+                Item::PageComment => menu_item("dm-page-comment", "comment", crate::settings::tr("全文评论", "Comment on page"), false, false)
+                    .children(crate::devtools::anchor_probe("dm-page-comment"))
+                    .on_hover(hover_sub(stay))
+                    .on_click(cx.listener(|w, _, window, cx| {
+                        w.close_doc_menu(cx);
+                        if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| e.start_page_comment(window, cx)); }
+                    })).into_any_element(),
                 // 历史评论 (飞书's, right after 历史记录): the page's solved comments
                 Item::Comments => menu_item("dm-comments", "comment", crate::settings::tr("历史评论", "Comment history"), false, false)
                     .on_hover(hover_sub(stay))
@@ -537,8 +550,6 @@ impl Workspace {
         let view = || sub_menu("dm-view-menu", lists.view.clone(), DocSub::View, None, crate::design::menu_w::LG);
         let subs: Vec<(&'static str, AnyElement)> = match sub {
             Some(DocSub::View) => vec![("dm-view", view())],
-            // 专注模式 › inside 视图 ›
-            Some(DocSub::Focus) => vec![("dm-view", view()), ("dm-focus", sub_menu("dm-focus-menu", vec![Item::Paragraph, Item::Rule, Item::FocusToggle], DocSub::Focus, Some(DocSub::View), crate::design::menu_w::MD))],
             Some(DocSub::Copy) => vec![("dm-copy-menu", sub_menu("dm-copy-sub", lists.copy.clone(), DocSub::Copy, None, crate::design::menu_w::LG))],
             Some(DocSub::Export) => {
                 let (pdf, md) = (id.clone(), id.clone());

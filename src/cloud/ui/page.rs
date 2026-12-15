@@ -60,7 +60,9 @@ pub fn drive_name(id: &str) -> String {
 pub fn drive_note(id: &str, on: bool) -> String {
     let n = drive_name(id);
     match (id == "icloud", on) {
+        (true, false) if !crate::cloud::phones_shown() => crate::localized_format!("这个文件夹在{}里，已经在你的苹果设备之间同步。只在苹果设备上用，可以不开 Quiet 同步；要在 Windows 或网页上用，再打开。", "This folder is in {}, so your Apple devices already keep it in sync. If you only use Apple devices, you can leave Quiet sync off; turn it on to use it on Windows or the web.", n),
         (true, false) => crate::localized_format!("这个文件夹在{}里，已经在你的苹果设备之间同步。只在苹果设备上用，可以不开 Quiet 同步；要在 Windows、安卓或网页上用，再打开。", "This folder is in {}, so your Apple devices already keep it in sync. If you only use Apple devices, you can leave Quiet sync off; turn it on to use it on Windows, Android or the web.", n),
+        (false, false) if !crate::cloud::phones_shown() => crate::localized_format!("这个文件夹已经由 {} 同步。只在装了 {} 的电脑上用，可以不开 Quiet 同步；要在网页上用，再打开。", "{} already keeps this folder in sync. If you only use it on computers with {}, you can leave Quiet sync off; turn it on to use it on the web.", n, n),
         (false, false) => crate::localized_format!("这个文件夹已经由 {} 同步。只在装了 {} 的电脑上用，可以不开 Quiet 同步；要在手机或网页上用，再打开。", "{} already keeps this folder in sync. If you only use it on computers with {}, you can leave Quiet sync off; turn it on to use it on your phone or the web.", n, n),
         (_, true) => crate::localized_format!("这个文件夹也由 {} 同步，云端会各存一份。同一篇在两台设备上同时改时，Quiet 会合并，{} 可能另存一份冲突副本。", "{} also keeps this folder in sync, so there are two copies in the cloud. If the same note changes on two devices at once, Quiet merges it, and {} may keep a conflict copy.", n, n),
     }
@@ -72,14 +74,17 @@ pub fn drive_note(id: &str, on: bool) -> String {
 /// (登录方式, 登录的设备, 云端空间, 导出数据) and 退出登录; or one of those pages (`view.sub`).
 pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, inputs: Option<super::own::Inputs>) -> Div {
     let g = geo();
-    let body = div().w_full().flex().flex_col().gap(px(g.section_gap)).when(super::own::shows_chooser(s), |d| d.child(super::own::chooser(s, on)));
+    // 云同步 on top of the home (12-14); off, the page is the switch alone. Not on the web: it is the cloud.
+    let column = div().w_full().flex().flex_col().gap(px(g.section_gap)).children((!web() && view.sub.is_none()).then(|| sync_switch(s, on)));
+    if s.sync_off && !web() { return column }
+    let body = column.when(super::own::shows_chooser(s), |d| d.child(super::own::chooser(s, on)));
     // A server of one's own: being set up, connected, or the connection gone.
     if super::own::choosing(s) { return body.child(super::own::setup(s, on, inputs)) }
     if let Some(srv) = &s.server {
         return match &s.account {
             // the home as with Quiet's service, the server's card for the account's, no 登录方式
             AccountState::SignedIn { .. } => match view.sub {
-                None => body.children(alerts(s, on)).child(super::own::server_card(s, srv, on)).child(folders(s, view, on, local)).child(links_of(s, on, true)).child(super::own::footer(on)),
+                None => body.children(match &s.setup { Some(Setup::Keep { link, app_link }) => Some(super::own::keep_notice(link, app_link, on)), _ => None }).children(alerts(s, on)).child(super::own::server_card(s, srv, on)).child(folders(s, view, on, local)).child(links_of(s, on, true)).child(super::own::footer(on)),
                 Some(Sub::SignIns | Sub::Devices) => body.child(devices_of(&s.devices, on, true)),
                 Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
                 Some(Sub::Export) => body.child(data(s.export.as_ref(), on)),
@@ -105,6 +110,20 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
     }
 }
 
+/// 云同步 and its switch (12-14), at the head of 设置 › 同步: off, notes are this device's files and nothing else
+/// shows; on, signing in or the account's home under it. Turned off signed in, it asks first (`Ask::SyncOff`).
+pub fn sync_switch(s: &CloudStatus, on: &OnAct) -> Div {
+    let off = s.sync_off;
+    let text = match (off, phone_like()) {
+        (true, false) => tr("笔记只在这台电脑上，是普通文件。", "Your notes stay on this computer as ordinary files."),
+        (true, true) => tr("笔记只在这台设备上，是普通文件。", "Your notes stay on this device as ordinary files."),
+        (false, _) => tr("文件夹在你的所有设备上保持一致。", "Your folders stay the same on all your devices."),
+    };
+    let signed_in = matches!(s.account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
+    let act = if off { Act::SyncSwitch(true) } else if signed_in { Act::Ask(super::space::Ask::SyncOff) } else { Act::SyncSwitch(false) };
+    group("sync-switch", None, vec![crate::settings::row(tr("云同步", "Cloud Sync"), Some(text.into()), crate::settings::switch("sync-switch-on", !off).on_click(send(on, act))).into_any_element()])
+}
+
 /// On top of the home, only when something needs the person: a folder that stopped (why, and what fixes it),
 /// the cloud space full or nearly so (to 云端空间).
 pub fn alerts(s: &CloudStatus, on: &OnAct) -> Vec<AnyElement> {
@@ -117,6 +136,12 @@ pub fn alerts(s: &CloudStatus, on: &OnAct) -> Vec<AnyElement> {
         for b in fix_buttons(&id, fixes, on) { n = n.action(b) }
         Some(n.into_any_element())
     }));
+    // offline: what to try (the proxy, a domain of one's own for workers.dev), once for all the folders
+    if s.folders.iter().any(|f| matches!(f.state, SyncState::Offline)) {
+        let field = !web() && !cfg!(target_os = "ios");
+        let text = match &s.server { Some(srv) => own_unreachable_text(&super::own::host(&srv.base), "", field), None => unreachable_text("unreachable:quiet:", field).unwrap_or_default() };
+        out.push(Notice::new(text).title(tr("暂时连不上云端", "Can’t reach the cloud right now")).into_any_element());
+    }
     let full_named = s.folders.iter().any(|f| matches!(f.state, SyncState::Attention(Reason::QuotaFull)));
     if let Some(u) = s.usage && u.quota > 0 && !full_named {
         let share = (u.current + u.history) as f64 / u.quota as f64;
@@ -141,7 +166,7 @@ fn summary(s: &CloudStatus) -> String {
         return format!("{here} · {}", crate::localized_count!(n, "云端有 {} 个", "{} in the cloud", "{} in the cloud", n));
     }
     let any = |p: fn(&SyncState) -> bool| on.iter().any(|f| p(&f.state));
-    let word = if any(|x| matches!(x, SyncState::Attention(_))) { tr("需要处理", "Needs attention") }
+    let word = if any(|x| matches!(x, SyncState::Attention(r) if !matches!(r, Reason::Missing { .. }))) { tr("需要处理", "Needs attention") }
         else if any(|x| matches!(x, SyncState::Syncing { phase, .. } if *phase != Phase::Checking)) { tr("正在同步", "Syncing") }
         else if any(|x| matches!(x, SyncState::Offline)) { tr("离线", "Offline") }
         else if any(|x| matches!(x, SyncState::Paused { .. })) { tr("已暂停", "Paused") }
@@ -235,6 +260,18 @@ pub fn unreachable_text(e: &str, field: bool) -> Option<String> {
     Some(if said.trim().is_empty() { text.to_string() } else { format!("{text}\n{}", said.trim()) })
 }
 
+/// A server of one's own that couldn't be reached (`host`, what was said: `timeout: connect`): what to try, as
+/// for api.quiet.md (`field`: 网络代理 is under 设置 › 网络与隐私), and for a workers.dev address, that a domain
+/// of one's own reaches where workers.dev doesn't (mainland China; a self-hosted report, 2026-12-12).
+pub fn own_unreachable_text(host: &str, said: &str, field: bool) -> String {
+    let mut text = if field { crate::localized_format!("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请在 设置 › 网络与隐私 ›「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach your own server ({}). Check your connection; if you use a proxy, enter your proxy app’s address under Settings › Network & Privacy › Proxy (such as 127.0.0.1:7890), or turn on its TUN mode, then try again.", host) }
+        else { crate::localized_format!("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach your own server ({}). Check your connection; if you use a proxy, turn on its TUN mode, then try again.", host) };
+    if host.ends_with(".workers.dev") {
+        text.push_str(tr("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名：在 Cloudflare 上这个 Worker 的「域和路由」里添加自定义域，再把连接链接里的 workers.dev 地址换成这个域名，用它连接。", " workers.dev addresses are unreliable in some regions (such as mainland China); a domain of your own helps: add a custom domain under the Worker’s Domains & Routes on Cloudflare, then connect with the link, its workers.dev address replaced by that domain."));
+    }
+    if said.trim().is_empty() { text } else { format!("{text}\n{}", said.trim()) }
+}
+
 pub fn signing_in(on: &OnAct) -> Card {
     hero(Spinner::new(22.).id("sync-signing-in").color(color::foreground()).into_any_element(),
         tr("请在浏览器中完成登录", "Finish signing in in your browser"),
@@ -325,6 +362,7 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
     let (lead, line): (Option<AnyElement>, Option<String>) = match &f.state {
         // On a phone, a folder only here (another server's, or left by an older build): its notice above offers 上传到云端.
         SyncState::Attention(Reason::LocalOnly) => (Some(dot(color::warning())), Some(tr("只在这台设备上", "Only on this device").into())),
+        SyncState::Attention(Reason::Missing { files }) => (Some(dot(color::warning())), Some(super::missing_line(files.len()))),
         SyncState::Attention(_) => (Some(dot(color::destructive())), Some(tr("出错，需要处理", "Needs attention").into())),
         _ if syncing => (Some(Spinner::new(12.).id(SharedString::from(format!("{id}-spin"))).into_any_element()), Some(format!("{} · {}", tr("同步中", "Syncing"), state_line(f)))),
         SyncState::Paused { .. } => (Some(dot(color::muted_foreground())), Some(pending(state_line(f)))),
@@ -348,6 +386,8 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
         if place.is_some() && MIRRORS { items.push((tr("镜像到 Git 仓库…", "Mirror to Git…").into(), Act::Mirror(f.key.clone()))) }
         // a cloud folder put together with this one when sync was turned on, and not the same after all
         if signed_in && place.is_some() && !crate::cloud::sync_first() { items.push((tr("和云端那个分开…", "Separate from the Cloud One…").into(), Act::Ask(super::space::Ask::Separate { key: f.key.clone(), name: f.name.clone() }))) }
+        // what its sync did lately, to send along with a report of trouble
+        items.push((tr("复制同步日志", "Copy Sync Log").into(), Act::CopyLog(f.key.clone())));
     }
     // 同步 (signed out: to signing in) or 取消同步; iOS keeps every folder of the account synced, so neither
     let button = (!crate::cloud::sync_first()).then(|| if synced {

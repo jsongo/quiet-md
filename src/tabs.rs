@@ -112,6 +112,8 @@ impl TabState {
     }
     /// What it shows, as `open_target` takes it back.
     fn target(&self) -> Option<String> { target_of(self.view, &self.current, &self.folder_current).or_else(|| self.pending.clone()) }
+    /// What `save_tabs` writes for it: 设置 is never a startup page, so what stood behind it is kept.
+    fn saved_target(&self) -> Option<String> { saved_target_of(self.view, self.settings_from, &self.current, &self.folder_current).or_else(|| non_settings(self.pending.clone())) }
 }
 
 fn target_of(view: View, current: &Option<String>, folder: &Option<String>) -> Option<String> {
@@ -123,6 +125,11 @@ fn target_of(view: View, current: &Option<String>, folder: &Option<String>) -> O
         View::Default => None,
     }
 }
+fn saved_target_of(view: View, settings_from: View, current: &Option<String>, folder: &Option<String>) -> Option<String> {
+    let v = match view { View::Settings if settings_from != View::Settings => settings_from, View::Settings => View::Default, v => v };
+    target_of(v, current, folder)
+}
+fn non_settings(target: Option<String>) -> Option<String> { target.filter(|t| t != SETTINGS) }
 const TRASH: &str = "view:trash";
 const SETTINGS: &str = "view:settings";
 
@@ -196,6 +203,8 @@ pub struct Layout {
     /// Where a dragged tab would land: the pane and the zone.
     pub drop: Option<(u64, Zone)>,
     save_task: Option<Task<()>>,
+    /// What the tab in front showed as last drawn (`moved`); None before the first frame.
+    shown: Option<Option<String>>,
     /// Each split's bounds as last drawn, by its path from the root (dragging its divider).
     split_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<Vec<bool>, Bounds<Pixels>>>>,
     /// The width of the pane being drawn, and after the frame the pane in front's (0: not drawn yet).
@@ -213,6 +222,8 @@ pub struct Layout {
     edge_task: Option<Task<()>>,
     /// A page row dragged out of the sidebar or a folder page, and where it would open (`doc_drop_at`).
     pub doc_drop: Option<DocDrop>,
+    /// The window's tabs were already saved and cleared on close (`forget_on_close`).
+    pub(crate) window_closed: bool,
     /// As last drawn: each pane's page, each pane's strip and each tab's slot (by tab), in the window;
     /// and the page's room when no pane is drawn as such (one pane, no strip).
     places: std::rc::Rc<std::cell::RefCell<Places>>,
@@ -257,13 +268,15 @@ struct StripScroll {
 impl Default for Layout {
     fn default() -> Self {
         Layout { panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
-            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true),
-            hovered: None, strips: Default::default(), edge: None, edge_task: None, doc_drop: None, places: Default::default() }
+            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true),
+            hovered: None, strips: Default::default(), edge: None, edge_task: None, doc_drop: None, window_closed: false, places: Default::default() }
     }
 }
 
 impl Layout {
     fn id(&mut self) -> u64 { self.next += 1; self.next }
+    /// The tab in front went on to another page since the last frame; the first frame only takes note.
+    fn moved(&mut self, now: Option<String>) -> bool { let was = self.shown.replace(now); was.is_some() && was != self.shown }
     pub fn count(&self) -> usize { self.panes.iter().map(|p| p.tabs.len()).sum() }
     /// The strip shows once there is more than one tab in the window (one alone looks as it always did).
     pub fn strip(&self) -> bool { !self.compact.get() && self.count() > 1 }
@@ -280,6 +293,27 @@ impl Layout {
     fn front_pinned(&self) -> bool { let p = &self.panes[self.focused()]; p.tabs[p.active].pinned }
     /// The pages of the tabs behind.
     pub fn parked_pages(&self) -> Vec<String> { self.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref()?.current.clone()).collect() }
+    /// Clear the layout on window close (`forget_on_close`), returning the pages open in the tabs
+    /// behind; `window_closed` stops a later `on_app_quit` from overwriting what was just saved.
+    pub fn close(&mut self) -> Vec<String> {
+        let parked = self.parked_pages();
+        *self = Layout { window_closed: true, ..Default::default() };
+        parked
+    }
+    fn saved(&self, front: &Option<String>) -> Option<SavedNode> { (!self.window_closed).then(|| self.saved_node(&self.root, front)) }
+    fn saved_node(&self, n: &Node, front: &Option<String>) -> SavedNode {
+        match n {
+            Node::Leaf(p) => {
+                let Some(pane) = self.pane_ix(*p).map(|i| &self.panes[i]) else { return SavedNode::Pane { tabs: vec![], active: 0, focus: false } };
+                let tabs = pane.tabs.iter().map(|t| SavedTab {
+                    target: match &t.state { Some(s) => s.saved_target(), None => front.clone() },
+                    pinned: t.pinned,
+                }).collect();
+                SavedNode::Pane { tabs, active: pane.active, focus: pane.id == self.focus }
+            }
+            Node::Split { axis, ratio, a, b } => SavedNode::Split { axis: *axis, ratio: *ratio, a: Box::new(self.saved_node(a, front)), b: Box::new(self.saved_node(b, front)) },
+        }
+    }
     pub fn leaves(&self) -> Vec<u64> { let mut v = vec![]; self.root.leaves(&mut v); v }
     /// The pane in the top-left corner.
     fn top_left(&self) -> u64 { let mut n = &self.root; loop { match n { Node::Leaf(p) => return *p, Node::Split { a, .. } => n = a } } }
@@ -311,12 +345,14 @@ fn zone_at(b: Bounds<Pixels>, p: Point<Pixels>) -> Zone {
 
 /// The window's layout as written down (`Settings::tabs`).
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum SavedNode {
     Pane { tabs: Vec<SavedTab>, #[serde(default)] active: usize, #[serde(default)] focus: bool },
     Split { axis: Axis, ratio: f32, a: Box<SavedNode>, b: Box<SavedNode> },
 }
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct SavedTab { #[serde(default, skip_serializing_if = "Option::is_none")] target: Option<String>, #[serde(default, skip_serializing_if = "std::ops::Not::not")] pinned: bool }
 
 thread_local! {
@@ -404,6 +440,7 @@ impl Workspace {
             self.new_tab(Some(id.to_string()), true, window, cx);
             return true;
         }
+        crate::crash::crumb("open", match self.store.kind(id) { crate::store::DocKind::Board => "board", crate::store::DocKind::Table => "table", crate::store::DocKind::Doc => "doc" });
         self.try_open(id, window, cx)
     }
 
@@ -688,40 +725,42 @@ impl Workspace {
 
     /// The layout changed: written down shortly (the main window's alone).
     pub(crate) fn tabs_changed(&mut self, cx: &mut Context<Self>) {
-        if self.frame != crate::quick_note::Frame::Main { return }
+        if self.frame != crate::quick_note::Frame::Main || self.tabs.window_closed || self.starting() { return }
         self.tabs.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
             let _ = this.update(cx, |w, _| w.save_tabs());
         }));
     }
 
-    /// The layout into `Settings::tabs`.
+    /// Each frame: another page in the same tab is written down too (#692) — only the tabs' own changes were,
+    /// so a Quiet ended without 退出 came back on the page the tab had first shown.
+    pub(crate) fn note_shown(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.window_closed || self.starting() { return }
+        let now = self.saved_target_now();
+        if self.tabs.moved(now) { self.tabs_changed(cx); }
+    }
+
+    /// The layout into `Settings::tabs`. Not before the last one is back (`open_start`): it would be lost.
     pub(crate) fn save_tabs(&mut self) {
-        if self.frame != crate::quick_note::Frame::Main { return }
+        if self.frame != crate::quick_note::Frame::Main || self.starting() { return }
         self.tabs.save_task = None;
-        let saved = self.saved_node(&self.tabs.root);
+        let front = self.saved_target_now();
+        let Some(saved) = self.tabs.saved(&front) else { return };
         let mut s = self.store.settings();
-        s.tabs = serde_json::to_value(saved).ok();
+        let tabs = serde_json::to_value(saved).ok();
+        if s.tabs == tabs { return }
+        s.tabs = tabs;
         if let Err(e) = self.store.save_settings(&s) { crate::logging::write(&format!("Could not save the tabs: {e:#}")); }
     }
 
-    fn saved_node(&self, n: &Node) -> SavedNode {
-        match n {
-            Node::Leaf(p) => {
-                let Some(pane) = self.tabs.pane_ix(*p).map(|i| &self.tabs.panes[i]) else { return SavedNode::Pane { tabs: vec![], active: 0, focus: false } };
-                let tabs = pane.tabs.iter().map(|t| SavedTab {
-                    target: match &t.state { Some(s) => s.target(), None => self.target_now() },
-                    pinned: t.pinned,
-                }).collect();
-                SavedNode::Pane { tabs, active: pane.active, focus: pane.id == self.tabs.focus }
-            }
-            Node::Split { axis, ratio, a, b } => SavedNode::Split { axis: *axis, ratio: *ratio, a: Box::new(self.saved_node(a)), b: Box::new(self.saved_node(b)) },
-        }
+    fn saved_target_now(&self) -> Option<String> {
+        if self.view == View::Doc && let Some(id) = self.opening.as_ref().or(self.downloading.as_ref()) { return Some(id.clone()) }
+        saved_target_of(self.view, self.settings_from, &self.current, &self.folder_current).or_else(|| non_settings(self.tab_pending.clone()))
     }
 
     /// The layout written down last time, back: each pane's tab in front opened (it is drawn), the
     /// others when they come forward. False when there was none, or nothing of it is still there.
-    pub(crate) fn restore_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn restore_tabs(&mut self, reveal: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.frame != crate::quick_note::Frame::Main { return false }
         let Some(saved) = self.store.settings().tabs.and_then(|v| serde_json::from_value::<SavedNode>(v).ok()) else { return false };
         let mut panes = vec![];
@@ -744,15 +783,16 @@ impl Workspace {
             let t = self.tabs.panes[pi].tabs[self.tabs.panes[pi].active].id;
             self.activate_tab(t, window, cx);
         }
-        // the tree isn't kept between launches: the way to the page in front unfolds, as `open_start` does
-        if let Some(id) = self.current.clone() { self.reveal_in_tree(&id); }
+        // with no sidebar kept (restore.rs): the way to the page in front unfolds, as `open_start` does
+        if reveal && let Some(id) = self.current.clone() { self.reveal_in_tree(&id); }
         true
     }
 
     fn restored_node(&mut self, n: SavedNode, panes: &mut Vec<Pane>, focus: &mut Option<u64>, cx: &mut Context<Self>) -> Option<Node> {
         match n {
             SavedNode::Pane { tabs, active, focus: f } => {
-                let known = |w: &Self, t: &Option<String>| t.as_deref().is_none_or(|t| t == TRASH || t == SETTINGS || w.entries.iter().any(|e| e.id == t));
+                let known = |w: &Self, t: &Option<String>| t.as_deref().is_none_or(|t| t == TRASH || w.entries.iter().any(|e| e.id == t));
+                let tabs: Vec<SavedTab> = tabs.into_iter().map(|mut t| { t.target = non_settings(t.target); t }).collect();
                 let active_target = tabs.get(active).map(|t| t.target.clone());
                 let tabs: Vec<SavedTab> = tabs.into_iter().filter(|t| known(self, &t.target)).collect();
                 if tabs.is_empty() { return None }
@@ -780,6 +820,11 @@ impl Workspace {
         self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref())
             .filter(|s| s.current.as_deref().is_some_and(|c| self.store.same_file(c, id)))
             .filter_map(|s| s.editor.clone()).collect()
+    }
+
+    /// The pages open in the tabs behind, each with its editor.
+    pub(crate) fn parked_pages_open(&self) -> Vec<(String, Entity<Editor>)> {
+        self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| { let s = t.state.as_ref()?; Some((s.current.clone()?, s.editor.clone()?)) }).collect()
     }
 
     /// Every page this window shows, in front and in the tabs behind.
@@ -1490,4 +1535,61 @@ fn drop_bar() -> Hsla { crate::design::color::muted_foreground() }
 trait TipWhen: Sized { fn tip_label_when(self, on: bool, label: String) -> Self; }
 impl<T: crate::ui::TipExt> TipWhen for T {
     fn tip_label_when(self, on: bool, label: String) -> Self { if on { self.tip_label(label, crate::ui::TipSide::Below) } else { self } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Anchors, Axis, Layout, Pane, SETTINGS, SavedNode, SavedTab, TRASH, Tab, View, non_settings, saved_target_of, target_of};
+
+    /// #692: pages opened one after another in the same tab are each written down, 设置 left for one too.
+    #[test]
+    fn another_page_in_the_same_tab_is_a_change() {
+        let mut l = Layout::default();
+        let page = |s: &str| Some(s.to_string());
+        assert!(!l.moved(page(super::SETTINGS)), "the first frame shows what was just read back");
+        assert!(!l.moved(page(super::SETTINGS)));
+        assert!(l.moved(page("a")));
+        assert!(!l.moved(page("a")));
+        assert!(l.moved(page("b")));
+        assert!(l.moved(None), "the default page");
+    }
+
+    /// #692: quitting or closing from 设置 writes the page behind it instead of `view:settings`,
+    /// and going into 设置 and back over the same page does not trigger a tab save.
+    #[test]
+    fn settings_keeps_the_page_behind_it_for_startup() {
+        let (doc, folder) = (Some("doc-b".to_string()), Some("folder-1".to_string()));
+        assert_eq!(target_of(View::Settings, &doc, &folder), Some(SETTINGS.into()));
+        assert_eq!(saved_target_of(View::Settings, View::Doc, &doc, &folder), doc);
+        assert_eq!(saved_target_of(View::Settings, View::Folder, &doc, &folder), folder);
+        assert_eq!(saved_target_of(View::Settings, View::Default, &doc, &folder), None);
+        assert_eq!(saved_target_of(View::Settings, View::Settings, &doc, &folder), None);
+        assert_eq!(saved_target_of(View::Trash, View::Doc, &doc, &folder), Some(TRASH.into()));
+        assert_eq!(non_settings(Some(SETTINGS.into())), None);
+        assert_eq!(non_settings(Some(TRASH.into())), Some(TRASH.into()));
+        assert_eq!(non_settings(doc.clone()), doc);
+
+        let mut l = Layout::default();
+        assert!(!l.moved(saved_target_of(View::Doc, View::Default, &doc, &folder)));
+        assert!(!l.moved(saved_target_of(View::Settings, View::Doc, &doc, &folder)));
+        assert!(!l.moved(saved_target_of(View::Doc, View::Doc, &doc, &folder)));
+    }
+
+    /// #692: `Layout::close` clears the window's panes after saving and marks `window_closed`, so a
+    /// subsequent `on_app_quit` cannot overwrite the saved layout with a blank one-tab default.
+    #[test]
+    fn closing_the_window_freezes_what_was_saved() {
+        let mut l = Layout::default();
+        l.panes.push(Pane { id: 4, tabs: vec![Tab { id: 5, pinned: true, state: None }], active: 0, anchors: Anchors::default() });
+        assert!(l.root.split(1, 4, Axis::Row, false));
+        let front = Some("doc-b".to_string());
+        assert_eq!(l.saved(&front), Some(SavedNode::Split {
+            axis: Axis::Row, ratio: 0.5,
+            a: Box::new(SavedNode::Pane { tabs: vec![SavedTab { target: front.clone(), pinned: false }], active: 0, focus: true }),
+            b: Box::new(SavedNode::Pane { tabs: vec![SavedTab { target: front.clone(), pinned: true }], active: 0, focus: false }),
+        }));
+        l.close();
+        assert!(l.window_closed);
+        assert_eq!(l.saved(&front), None);
+    }
 }

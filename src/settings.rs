@@ -21,8 +21,10 @@ use std::sync::{Arc, LazyLock, RwLock};
 static FEISHU: AtomicBool = AtomicBool::new(false);
 static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
+static SMOOTH_CARET: AtomicBool = AtomicBool::new(false);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
 static DOC_INFO: AtomicBool = AtomicBool::new(false);
+static DOC_PROPS: AtomicBool = AtomicBool::new(false);
 static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
 static INSERT_TILES: AtomicBool = AtomicBool::new(false);
 static TITLE_MODE: AtomicU8 = AtomicU8::new(0);
@@ -55,6 +57,8 @@ pub fn lang() -> Lang { Lang::ALL.get(LANG.load(Ordering::Relaxed) as usize).cop
 pub fn english() -> bool { lang() != Lang::Zh }
 /// 外观 › 动画 is 丰富: folding, the selection and hover animate too (else they answer at once).
 pub fn motion_high() -> bool { MOTION_HIGH.load(Ordering::Relaxed) }
+/// 编辑 › 平滑光标 is on, and the system doesn't ask for less motion.
+pub fn smooth_caret() -> bool { SMOOTH_CARET.load(Ordering::Relaxed) && !crate::reduce_motion::on() }
 /// 打字机模式 is on (typewriter.rs).
 pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
 /// 外观 › 标题 (#558): 0 the theme's size, 1 small, 2 hidden (`Preferences::title_size`).
@@ -65,6 +69,8 @@ pub fn page_width() -> crate::store::PageWidth { [crate::store::PageWidth::Stand
 fn page_width_of(pref: &str) -> u8 { match pref { "wide" => 1, "full" => 2, _ => 0 } }
 /// 外观 › 文档信息: the row under a title with when it was made and last changed (`editor/reading.rs`).
 pub fn doc_info() -> bool { DOC_INFO.load(Ordering::Relaxed) }
+/// 外观 › 文档属性: a document shows its properties (front matter) under the title (editor/props.rs).
+pub fn doc_props() -> bool { DOC_PROPS.load(Ordering::Relaxed) }
 /// 段落聚焦 is on (typewriter.rs).
 pub fn paragraph_focus() -> bool { PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
 /// 编辑 › 插入菜单样式 › 平铺: the menus that list the blocks to insert (「/」, the "+" left of a
@@ -137,6 +143,9 @@ pub struct Preferences {
     /// is touched: it then follows 自动检查更新, as before there was a switch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_stats: Option<bool>,
+    /// 发送崩溃报告 (crash.rs): on by default, missing from older files means on (the struct's
+    /// `serde(default)`; a field-level one would read false). Off sends nothing; the records stay.
+    pub crash_reports: bool,
     /// Light or dark look: "light", "dark", or empty to follow the system.
     pub appearance: String,
     /// The last version that opened this library (changelog.rs).
@@ -272,8 +281,11 @@ pub struct Preferences {
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
     /// (macOS, Windows). On by default (the struct's `serde(default)`).
     pub vim_ime: bool,
-    /// 拼写和语法 › 输入时检查拼写 (src/spelling/): misspelled words get a red wavy line. On by
-    /// default, as in TextEdit, Notes and Pages.
+    /// 拼写和语法 › 输入时检查拼写 (src/spelling/): misspelled words get a red wavy line. Off until
+    /// turned on (the user's call, 2026-12-12: pages full of red lines). Kept under a key of its own,
+    /// `check_spelling`: 0.2.4 to 0.2.10 wrote `spell_check: true` on every save without anyone
+    /// choosing it, so that key is no longer read.
+    #[serde(rename = "check_spelling")]
     pub spell_check: bool,
     /// 拼写和语法 › 检查语法 (macOS): grammar issues get a green one. Off by default, as TextEdit's
     /// 同时检查语法 is.
@@ -285,14 +297,44 @@ pub struct Preferences {
     /// preferences file wrote `doc_info: true` (then the default), so that key is left unread.
     #[serde(rename = "doc_info_row")]
     pub doc_info: bool,
+    /// 外观 › 文档属性: the properties panel under the title and the header's 添加属性, off unless
+    /// turned on (2026-12-13). Off, a page's front matter is kept and read as before (search,
+    /// 数据表, `quiet props`); only the panel is gone.
+    pub doc_props: bool,
     /// 编辑 › 插入图片的默认宽度: "" a new picture keeps its own size (no wider than the page),
     /// "25", "half" (50), "75" or "fit" (100): that share of the page's width.
     pub image_width: String,
     /// 编辑 › 插入图片的对齐方式 (#606): "" a new picture is centred, "left" it sits at the left.
     pub image_align: String,
+    /// 编辑 › 平滑光标 (#672): the caret slides to its new place (editor/caret_glide.rs).
+    pub smooth_caret: bool,
+    /// 编辑 › 页码 (#689): printed pages and exported PDFs carry their number at the bottom.
+    pub page_numbers: bool,
+    /// 编辑 › 代码块自动换行 (@zhijunio on X): a new or pasted code block wraps its long lines, and a
+    /// Markdown file's (the file can't say) open so; one a document keeps says for itself.
+    pub code_wrap: bool,
+    /// 编辑 › 代码缩进: what Tab puts in a code block, "" 4 spaces, "2" two, "tab" a tab.
+    pub code_indent: String,
+    /// 编辑 › Markdown 快捷输入: `# `, `- `, `> `, ```` ``` ````, `**x**` … typed turn into blocks
+    /// and marks. On by default.
+    pub md_shortcuts: bool,
+    /// 编辑 › 自动配对括号和引号: an opening one typed brings its closing one. Off by default.
+    pub auto_pair: bool,
+    /// 编辑 › 智能标点: "" → “”, ' → ’, -- → —, ... → …. Off by default (Pages', Bear's).
+    pub smart_punct: bool,
+    /// `=` typed after a sum brings its answer (#570).
+    pub calc: bool,
+    /// 编辑 › 粘贴其他应用的内容: off keeps its formatting (the default), on pastes only its text,
+    /// as ⌘⇧V does; copies from Quiet and pictures paste as they are either way.
+    pub paste_plain: bool,
     /// Colours of one's own (`#rrggbb`, #606) picked for text, highlights and block fills,
     /// the latest first: the colour panels' 最近使用 row.
     pub custom_colors: Vec<String>,
+    /// The text colour and highlight last applied, in any note (⌘⌥H and the toolbar's A put them on
+    /// again); None until one is, which means a yellow highlight. Colour names or `#rrggbb`.
+    pub last_colors: Option<(Option<String>, Option<String>)>,
+    /// 我的配色: text colour and highlight pairs kept to put on together (⌃⌥1…8), in order.
+    pub color_presets: Vec<ColorPreset>,
     /// 画板: the color pickers' top picks pinned by dragging (upstream's per-browser
     /// `appState.colorTopPicks`), by slot (`elementStroke`, `elementBackground`, `stickyNoteBackground`).
     pub board_top_picks: std::collections::BTreeMap<String, Vec<String>>,
@@ -310,6 +352,43 @@ pub fn remember_color(hex: &str) {
     p.custom_colors.insert(0, hex.into());
     p.custom_colors.truncate(CUSTOM_COLORS);
     let _ = save(&p);
+}
+
+/// One of 我的配色: a text colour, a highlight or both (colour names or `#rrggbb`).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorPreset { pub text: Option<String>, pub bg: Option<String> }
+
+/// The most of 我的配色, one shortcut each.
+pub const COLOR_PRESETS: usize = 8;
+
+/// The colours last applied (a yellow highlight before any).
+pub fn last_colors() -> (Option<String>, Option<String>) {
+    prefs().last_colors.unwrap_or((None, Some("light-yellow".into())))
+}
+
+/// Colours applied: ⌘⌥H's from now on, in every note. `None` leaves that half as it was.
+pub fn remember_last_colors(text: Option<Option<String>>, bg: Option<Option<String>>) {
+    let mut p = prefs();
+    let (mut t, mut b) = p.last_colors.clone().unwrap_or((None, Some("light-yellow".into())));
+    if let Some(x) = text { t = x; }
+    if let Some(x) = bg { b = x; }
+    if p.last_colors.as_ref() == Some(&(t.clone(), b.clone())) { return; }
+    p.last_colors = Some((t, b));
+    let _ = save(&p);
+}
+
+/// Keeps a pair in 我的配色, at the end; false when it's there already, empty or the row is full.
+pub fn add_color_preset(c: ColorPreset) -> bool {
+    let mut p = prefs();
+    if (c.text.is_none() && c.bg.is_none()) || p.color_presets.contains(&c) || p.color_presets.len() >= COLOR_PRESETS { return false; }
+    p.color_presets.push(c);
+    save(&p).is_ok()
+}
+
+pub fn remove_color_preset(i: usize) {
+    let mut p = prefs();
+    if i < p.color_presets.len() { p.color_presets.remove(i); let _ = save(&p); }
 }
 
 /// A week between asks to move the library to real folders.
@@ -348,7 +427,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new(), custom_colors: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -378,6 +457,7 @@ pub(crate) fn show_lang(lang: Lang) {
 /// The preferences: this computer's (应用级), the document theme, font and
 /// 正文字号 the top-level folder in front's own (W21: they go with its folder).
 pub fn load() {
+    *STAMP.lock().unwrap() = stamp();
     let mut p = fdl_core::vfs::read(path()).ok().and_then(|b| serde_json::from_slice::<Preferences>(&b).ok()).unwrap_or_default();
     if let Some(root) = look_dir() {
         let look = crate::store::Store::look_at(&root);
@@ -426,6 +506,11 @@ static THEMES_DIR: std::sync::Mutex<std::path::PathBuf> = std::sync::Mutex::new(
 fn apply(p: Preferences) {
     FEISHU.store(p.feishu, Ordering::Relaxed);
     LANG.store(p.lang() as u8, Ordering::Relaxed);
+    // Names sort as the Finder lists them in this language (拼音 in 简体中文…).
+    if fdl_core::natural::collation() != fdl_core::natural::Collation::of(p.lang().code()) {
+        fdl_core::natural::set_language(p.lang().code());
+        crate::folder_page::names_resorted();
+    }
     // On the web a language's strings are a file of their own, here before the window opens and
     // before Settings switches (`pick_lang`); should one come up otherwise, it draws again once it's here.
     #[cfg(target_family = "wasm")]
@@ -437,8 +522,11 @@ fn apply(p: Preferences) {
     crate::home_shortcuts::install();
     crate::model::set_untitled(translate(crate::model::UNTITLED, p.lang()));
     MOTION_HIGH.store(p.motion == "high", Ordering::Relaxed);
+    SMOOTH_CARET.store(p.smooth_caret, Ordering::Relaxed);
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
+    fdl_core::model::set_code_wrap(p.code_wrap);
     DOC_INFO.store(p.doc_info, Ordering::Relaxed);
+    DOC_PROPS.store(p.doc_props, Ordering::Relaxed);
     PARAGRAPH_FOCUS.store(p.paragraph_focus, Ordering::Relaxed);
     INSERT_TILES.store(p.insert_menu == "tiles", Ordering::Relaxed);
     TITLE_MODE.store(title_mode_of(&p.title_size), Ordering::Relaxed);
@@ -594,6 +682,7 @@ pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
     f.write_all(&serde_json::to_vec_pretty(p)?)?;
     f.sync_all()?;
     fdl_core::vfs::rename(tmp, path())?;
+    *STAMP.lock().unwrap() = stamp();
     // The document theme, font and 正文字号 are the top-level folder in front's (W21).
     if let Some(root) = look_dir() {
         let look = crate::store::FolderLook { theme: Some(p.theme.clone()), feishu: Some(p.feishu), doc_family: Some(p.doc_family.clone()), doc_size: Some(p.doc_size.clone()) };
@@ -601,6 +690,29 @@ pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
     }
     apply(p.clone());
     Ok(())
+}
+
+/// When preferences.json was last read or written here.
+static STAMP: std::sync::Mutex<Option<std::time::SystemTime>> = std::sync::Mutex::new(None);
+fn stamp() -> Option<std::time::SystemTime> {
+    #[cfg(not(target_family = "wasm"))]
+    return std::fs::metadata(path()).and_then(|m| m.modified()).ok();
+    #[cfg(target_family = "wasm")]
+    None
+}
+
+/// The app coming forward: preferences `quiet settings --set` wrote meanwhile take over (and
+/// aren't overwritten by the next change made here).
+pub(crate) fn reread(this: &mut Workspace, cx: &mut Context<Workspace>) {
+    let now = stamp();
+    if now.is_none() || *STAMP.lock().unwrap() == now { return }
+    let old = prefs();
+    load();
+    let p = prefs();
+    if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &this.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
+    if (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang) { crate::spelling::bump(); }
+    if p.typewriter != old.typewriter && let Some(ed) = &this.editor { ed.update(cx, |e, cx| e.typewriter_changed(cx)); }
+    refresh_all(this, cx);
 }
 
 /// Redraw every window's document after the theme or language changed.
@@ -1277,7 +1389,7 @@ pub(crate) fn phone_sheet(id: &'static str, title: SharedString, tall: bool, bod
 }
 
 /// A short list of rows in a phone's sheet, scrolling when it runs long.
-fn sheet_rows(id: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+pub(crate) fn sheet_rows(id: &'static str, rows: Vec<AnyElement>) -> AnyElement {
     // Rows keep their height: a short sheet scrolls rather than squeezing them.
     div().id(id).min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).flex().flex_col().children(rows.into_iter().map(|r| div().flex_none().child(r))).into_any_element()
 }
@@ -1819,7 +1931,7 @@ impl Workspace {
         self.settings_page = page;
         self.settings_index = false;
         // 同步 opens on its home, not on the page it was left on
-        if page == Page::Sync { crate::cloud::Cloud::set_view(cx, |v| v.sub = None); }
+        if page == Page::Sync { crate::cloud::Cloud::set_view(cx, |v| v.sub = None); crate::cloud::Cloud::check_joins(cx); }
         self.theme_menu = None;
         self.lang_menu = None;
         self.pref_menu = None;
@@ -1904,6 +2016,8 @@ impl Workspace {
             View::Folder if self.folder_current.is_some() => View::Folder,
             _ => View::Default,
         };
+        // back to an open 画板: the keys are its again (its tool letters waited for a click on it)
+        if back == View::Doc && let Some(b) = self.editor.as_ref().and_then(|e| e.read(cx).board_view()) { b.update(cx, |b, cx| { b.refocus = true; cx.notify() }); }
         self.show_view(back, cx);
     }
 
@@ -2069,6 +2183,9 @@ impl Workspace {
                     switch("pref-update", p.auto_update).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.auto_update = !p.auto_update, cx)))).into_any_element()),
                 Some(row(tr("匿名使用统计", "Anonymous usage statistics"), desc(tr("Quiet 和命令行工具 quiet 每天发送一次匿名的使用次数，例如应用打开了几次、各命令运行了几次。只有计数，不含任何个人信息、文档内容或文件名。", "Quiet and the quiet command line tool send anonymous usage counts once a day, such as how often the app was opened and each command ran. Only counts: no personal information, documents or file names.")),
                     switch("pref-usage-stats", p.usage_stats.unwrap_or(p.auto_update)).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.usage_stats = Some(!p.usage_stats.unwrap_or(p.auto_update)), cx)))).into_any_element()),
+                // the web reports nothing (crash.rs)
+                (!cfg!(target_family = "wasm")).then(|| row(tr("发送崩溃报告", "Send crash reports"), desc(tr("Quiet 出错退出后，下次打开时发送一份报告，只包含出错位置和版本，不含文档内容。", "After Quiet quits on an error, it sends a report the next time it opens: only where it went wrong and the version, never your documents.")),
+                    switch("pref-crash-reports", p.crash_reports).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.crash_reports = !p.crash_reports, cx)))).into_any_element()),
             ].into_iter().flatten().collect()))
             // 网络代理: every request Quiet makes on its own goes through it (moved here from 同步, 2026-12-08)
             .when(!cfg!(target_family = "wasm") && !cfg!(target_os = "ios"), |d| d.child(self.proxy_group(cx)))
@@ -2092,6 +2209,15 @@ impl Workspace {
                     switch("pref-backspace-title", p.backspace_to_title).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.backspace_to_title = !p.backspace_to_title, cx)))).into_any_element(),
                 row(tr("中英文之间自动加空格", "Space between Chinese and English"), desc(cjk),
                     switch("pref-cjk-spacing", p.cjk_spacing).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.cjk_spacing = !p.cjk_spacing, cx)))).into_any_element(),
+                // 2026-12-12, from X feedback: the typing options Obsidian, Typora and Bear offer.
+                row(tr("Markdown 快捷输入", "Markdown shortcuts"), desc(tr("输入 #、-、>、``` 加空格变成标题、列表、引用、代码块，**粗体**、`代码` 等变成对应样式。", "Typing #, -, >, ``` and a space makes a heading, list, quote or code block; **bold**, `code` and the like take their style.")),
+                    switch("pref-md-shortcuts", p.md_shortcuts).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.md_shortcuts = !p.md_shortcuts, cx)))).into_any_element(),
+                row(tr("自动配对括号和引号", "Auto-pair brackets and quotes"), desc(tr("输入左括号或引号时补上右边的；选中文字时输入，会把它括起来。", "Typing an opening bracket or quote adds the closing one; with text selected, it wraps the text.")),
+                    switch("pref-auto-pair", p.auto_pair).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.auto_pair = !p.auto_pair, cx)))).into_any_element(),
+                row(tr("智能标点", "Smart punctuation"), desc(tr("直引号变成弯引号，-- 变成破折号 —，... 变成省略号 …，代码里保持原样。", "Straight quotes become curly ones, -- an em dash —, ... an ellipsis …; code stays as typed.")),
+                    switch("pref-smart-punct", p.smart_punct).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.smart_punct = !p.smart_punct, cx)))).into_any_element(),
+                row(tr("输入算式得出结果", "Work out sums"), desc(tr("在算式后面输入 = 时补上结果，如 3.14*2.5+144^0.5=。支持加减乘除、乘方（开方写 ^0.5 或 √）和括号，代码里不算。", "Typing = after a sum adds its answer, as in 3.14*2.5+144^0.5=. Takes + - * /, powers (a root is ^0.5 or √) and brackets; not in code.")),
+                    switch("pref-calc", p.calc).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.calc = !p.calc, cx)))).into_any_element(),
             ].into_iter().chain((!ios).then(|| {
                 // The "/" and "+" menus as a list or every block at once in columns (2026-12-11, from X feedback).
                 row(tr("插入菜单样式", "Insert menu style"), desc(tr("输入「/」或点块左侧的「+」时，可插入的块按列表显示，或按类别分列平铺、一屏看全。平铺时接着输入文字仍是单列筛选结果。", "How the blocks you can insert show after “/” or the “+” beside a block: a list, or tiled in columns by kind, all at once. Typing to filter still gives one list.")),
@@ -2114,6 +2240,31 @@ impl Workspace {
             ]))
             // the web has no note windows and no global shortcut
             .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx)))))
+            .child(group("group-code", Some(tr("代码块", "Code blocks")), vec![
+                // @zhijunio on X, 2026-12-12.
+                row(tr("代码块自动换行", "Wrap code blocks"), desc(tr("新建和粘贴的代码块把长行折到下一行显示，Markdown 文件里的代码块也是。单个代码块仍可在它的菜单里改。", "New and pasted code blocks show long lines wrapped, as do those in Markdown files. Each block can still change it from its menu.")),
+                    switch("pref-code-wrap", p.code_wrap).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.code_wrap = !p.code_wrap, cx)))).into_any_element(),
+                row(tr("代码缩进", "Code indent"), desc(tr("在代码块里按 Tab 插入的内容。", "What Tab puts in a code block.")),
+                    segmented("pref-code-indent", &[tr("4 个空格", "4 spaces"), tr("2 个空格", "2 spaces"), tr("制表符", "Tab")], match p.code_indent.as_str() { "2" => 1, "tab" => 2, _ => 0 },
+                        |w, i, cx| w.set_pref(|p| p.code_indent = ["", "2", "tab"][i].into(), cx), cx)).into_any_element(),
+            ]))
+            .child(group("group-paste", Some(tr("粘贴", "Paste")), vec![
+                row(tr("粘贴其他应用的内容", "Pasting from other apps"), desc(tr("从网页和其他应用复制的内容，保留标题、列表、粗体等格式，或只粘贴文字。从 Quiet 复制的和图片照原样粘贴。", "Content copied from web pages and other apps keeps its headings, lists, bold and so on, or comes in as text only. Copies from Quiet and pictures paste as they are.")),
+                    segmented("pref-paste-plain", &[tr("保留格式", "Keep formatting"), tr("只粘贴文字", "Text only")], usize::from(p.paste_plain),
+                        |w, i, cx| w.set_pref(|p| p.paste_plain = i == 1, cx), cx)).into_any_element(),
+            ]))
+            .when(crate::printing::SUPPORTED, |d| d.child(group("group-print", Some(tr("打印和 PDF", "Printing and PDF")), vec![
+                row(tr("页码", "Page numbers"), desc(tr("打印和导出 PDF 时，在每页底部中间写上页码。", "Printed pages and exported PDFs have their number at the bottom centre.")),
+                    switch("pref-page-numbers", p.page_numbers).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.page_numbers = !p.page_numbers, cx)))).into_any_element(),
+            ])))
+            .child(group("group-focus", Some(tr("专注写作", "Focused writing")), vec![
+                row(tr("平滑光标", "Smooth caret"), desc(tr("光标移动时滑到新位置，不直接跳过去。系统开启“减弱动态效果”时不滑动。", "The caret slides to where it goes instead of jumping there. Not while the system is set to reduce motion.")),
+                    switch("pref-smooth-caret", p.smooth_caret).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.smooth_caret = !p.smooth_caret, cx)))).into_any_element(),
+                row(tr("打字机模式", "Typewriter mode"), desc(tr("正在输入的一行始终停在页面中间。", "The line you’re typing stays in the middle of the page.")),
+                    switch("pref-typewriter", p.typewriter).on_click(cx.listener(|w, _, _, cx| w.set_typewriter(!typewriter(), false, cx)))).into_any_element(),
+                row(tr("段落聚焦", "Paragraph focus"), desc(tr("正在写的段落保持清晰，其余变淡。", "The paragraph you’re writing stays clear; the rest fade.")),
+                    switch("pref-paragraph-focus", p.paragraph_focus).on_click(cx.listener(|w, _, _, cx| w.set_paragraph_focus(!paragraph_focus(), false, cx)))).into_any_element(),
+            ]))
             .child(group("group-images", Some(tr("图片", "Pictures")), vec![
                 row(tr("插入图片的默认宽度", "Width of new pictures"), desc(tr("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "How wide a dropped, pasted or picked picture comes in. You can still drag its edges later; drag a picture to the left or right of another to put them side by side.")), {
                     // the toolbar's steps (#639, #640); "fit" and "half" are 100% and 50% as they were
@@ -2209,7 +2360,7 @@ impl Workspace {
                         segmented("appearance", &[tr("跟随系统", "System"), tr("浅色", "Light"), tr("深色", "Dark")], at,
                             |w, i, cx| w.set_pref(|p| p.appearance = ["", "light", "dark"][i].into(), cx), cx)
                     }).into_any_element()),
-                    Some(row(tr("动画", "Animation"), Some(tr("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Low: switching is instant, only dragging animates. High: folding, selection and hover animate too.").into()),
+                    Some(row(tr("动画", "Animation"), Some(tr("克制：切换即时，只有拖拽带动画。丰富：侧栏开合、展开收起、选中和悬停也带动画。", "Low: switching is instant, only dragging animates. High: showing the sidebar, folding, selection and hover animate too.").into()),
                         segmented("motion", &[tr("克制", "Low"), tr("丰富", "High")], usize::from(prefs().motion == "high"),
                             |w, i, cx| w.set_pref(|p| p.motion = ["", "high"][i].into(), cx), cx)).into_any_element()),
                     // 表情样式: Fluent Emoji's pictures, the same on every desktop, or the system's
@@ -2337,6 +2488,10 @@ impl Workspace {
                     // 文档信息: the row under the title, off by default (each document can still hide it or pick its items).
                     row(tr("文档信息", "Document info"), desc(tr("在标题下方显示创建时间和最近修改时间。", "Shows when a note was created and last modified, under its title.")),
                         switch("pref-doc-info", prefs().doc_info).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.doc_info = !p.doc_info, cx)))).into_any_element(),
+                    // 文档属性: the properties panel under the title, off by default; on, a document still shows it
+                    // only when it has some or one is added from the title's 添加属性.
+                    row(tr("文档属性", "Document properties"), desc(tr("在标题下方显示文档的属性，可以从标题的「添加属性」添加。关闭后属性仍保留在文件里。", "Shows a note's properties under its title; add them from Add property by the title. Off, they stay in the file.")),
+                        switch("pref-doc-props", prefs().doc_props).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.doc_props = !p.doc_props, cx)))).into_any_element(),
                     // 文档大纲 (#518): which margin the outline takes, or none (`hide_outline` stays the off switch).
                     row(tr("文档大纲", "Outline"), desc(tr("在正文旁显示标题目录。", "Shows the headings beside the text.")), {
                         let p = prefs();
@@ -2378,7 +2533,7 @@ impl Workspace {
     /// 设置 › 同步's part that only this computer has: each top-level folder's place and 添加文件夹. Every top-level folder alike, each with
     /// its own 回收站 and history.
     pub(crate) fn local_folders(&self, cx: &mut Context<Self>) -> crate::cloud::ui::page::Local {
-        let short = |root: &std::path::Path| if cfg!(target_os = "windows") { root.display().to_string() } else {
+        let short = |root: &std::path::Path| if cfg!(target_os = "windows") { root.display().to_string() } else if cfg!(target_os = "android") { crate::ui::tilde(root) } else {
             dirs::home_dir().and_then(|h| root.strip_prefix(h).ok().map(|r| format!("~/{}", r.display()))).unwrap_or_else(|| root.display().to_string())
         };
         let mut drives = std::collections::HashMap::new();
@@ -2691,6 +2846,8 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "更多类型" => "More blocks",
         "文字颜色" => "Text color",
         "背景颜色" => "Background color",
+        "我的配色" => "My colors",
+        "保存当前配色" => "Save these colors",
         "边框颜色" => "Border color",
         "添加图标" => "Add icon",
         "添加封面" => "Add cover",
@@ -2722,6 +2879,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "保存" => "Save",
         "关闭" => "Close",
         "缩进和对齐" => "Indent and align",
+        "显示行号" => "Line numbers",
         "缩进" => "Indent",
         "颜色" => "Color",
         "在下方添加" => "Add below",
@@ -3048,6 +3206,8 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "标题行" => "Header row",
         "标题列" => "Header column",
         "均分列宽" => "Distribute columns evenly",
+        "添加标题" => "Add caption",
+        "编辑标题" => "Edit caption",
         "粘贴或输入链接" => "Paste or enter a link",
         "输入文本" => "Enter text",
         "在文档内查找" => "Find in document",
@@ -3303,6 +3463,9 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "输入名称后回车新建选项" => "Type a name and press Enter to create an option",
         "过去 30 天内" => "Past 30 days",
         "过去 7 天内" => "Past 7 days",
+        "过去 N 天内" => "Past N days",
+        "未来 N 天内" => "Next N days",
+        "天数" => "Days",
         "还没有附件" => "No attachments yet",
         "进度" => "Progress",
         "选择一个单选或人员字段作为看板的分组依据" => "Choose a single select or person field to stack the kanban by",
@@ -3539,6 +3702,19 @@ mod tests {
 
     fn fonts(list: &[Choice]) -> Vec<String> { list.iter().filter_map(|c| match c { Choice::Font { .. } => c.key(), _ => None }).collect() }
     fn headers(list: &[Choice]) -> Vec<String> { list.iter().filter_map(|c| if let Choice::Header(h) = c { Some(h.to_string()) } else { None }).collect() }
+
+    /// Spell checking is off until turned on, also for settings from 0.2.4–0.2.10, which wrote
+    /// `spell_check: true` on every save; turned on, it stays on.
+    #[test]
+    fn spell_checking_is_off_until_turned_on() {
+        assert!(!Preferences::default().spell_check);
+        let old: Preferences = serde_json::from_str(r#"{"spell_check":true,"grammar_check":false}"#).unwrap();
+        assert!(!old.spell_check);
+        let on = Preferences { spell_check: true, ..Preferences::default() };
+        let saved = serde_json::to_string(&on).unwrap();
+        assert!(saved.contains(r#""check_spelling":true"#) && !saved.contains(r#""spell_check""#), "{saved}");
+        assert!(serde_json::from_str::<Preferences>(&saved).unwrap().spell_check);
+    }
 
     /// Sections by class in the interface language's order, the downloads in
     /// theirs (not listed twice), symbols folded, 收藏 / 最近使用 on top, and

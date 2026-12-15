@@ -58,7 +58,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
   quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
   quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|mirror [URL]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
-  quiet sync deploy|connect LINK|server [official|ADDR]|pair|rotate-key|upgrade-server
+  quiet sync deploy|connect LINK|recover ADDR|server [official|ADDR]|pair|rotate-key|upgrade-server
                                          Quiet's cloud sync (`quiet help sync`)
 
   quiet run [FILE|-] [-e CODE]           a JavaScript script, as one transaction
@@ -311,7 +311,7 @@ the field's type takes (the error lists them). Conditions hold together;
 --any: any of the given ones. A date compares with a day (2026-11-26) or one
 relative to today: today, yesterday, tomorrow, this_week, last_week,
 next_week, this_month, last_month, next_month, past_7, next_7, past_30,
-next_30 (今天, 本周, 过去 7 天内 …). Grouped output comes in sections (JSON:
+next_30, or any number: past_14 (今天, 本周, 过去 7 天内 …). Grouped output comes in sections (JSON:
 groups with field, value, count, rows). --stats gives each column's 统计
 (numbers sum/average/min/max, dates earliest/latest, checkboxes
 checked/unchecked, the rest filled/unique, or the view's own), or the ones
@@ -464,11 +464,22 @@ skipped; or 思源笔记 (a workspace, its data folder, a notebook, a .sy.zip),
 several notebooks inside one folder, each database a 数据表 (related ones in
 one file), with a report of what changed form (siyuan in the JSON: degraded,
 block_refs, broken_refs, tables, table_losses, databases …)."),
-    (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N]
+    (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N] [--set KEY=VALUE]…
 
 设置 › 文档库 for each top-level folder (or the one --in names): how many days
 the trash keeps things (1–30), how many versions each document keeps (1–30).
-Also shows where 快速笔记 go (the app's preference; set it in the app)."),
+Also shows where 快速笔记 go (the app's preference; set it in the app), and
+设置 › 编辑, which --set changes (the app takes it when it next comes forward):
+  backspace_to_title, cjk_spacing, markdown_shortcuts, auto_pair,
+  smart_punctuation, calculate, vim, vim_switch_input, code_wrap,
+  typewriter, smooth_caret, paragraph_focus, page_numbers, spell_check,
+  grammar_check   on | off
+  insert_menu list | tiles          quick_new last | document | markdown
+  code_indent 4 | 2 | tab           paste formatting | text
+  image_width original | 25 | 50 | 75 | 100
+  image_align center | left         comments_pane always | when_needed
+and 设置 › 网络与隐私 › 发送崩溃报告 (Send crash reports): crash_reports on | off
+e.g. quiet settings --set code_wrap=on --set code_indent=2"),
     (&["assets"], "quiet assets | quiet assets clean [NAME…]
 
 清理未使用的图片和附件: the files in .assets no document uses, with sizes;
@@ -600,10 +611,10 @@ quiet sync on FOLDER [--join LIBRARY [--merge]] | off FOLDER | now [FOLDER] [--m
 quiet sync conflicts [FOLDER] [--json] | resolve DOC --keep mine|theirs|both
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
 quiet sync deploy [--wrangler | --token-stdin] [--name N] [--domain HOST] [--storage auto|do|r2] [--region R] [--quota-gb N]
-quiet sync connect LINK | connect ADDR KEY | connect - | server [official|ADDR] | pair | rotate-key | upgrade-server [--name N] [--wrangler | --token-stdin]
+quiet sync connect LINK | connect ADDR KEY | connect - | recover ADDR [--wrangler | --token-stdin] | server [official|ADDR] | pair | rotate-key | upgrade-server [--name N] [--wrangler | --token-stdin]
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
-quiet sync mirror [URL --in FOLDER [--branch B] [--token -]] [--now] [--off] [--force]
+quiet sync mirror [URL --in FOLDER [--branch B] [--token -] | --in FOLDER [--repo OWNER/NAME | --create NAME] [--branch B]] [--now] [--off] [--force]
 quiet sync e2ee [status] | setup | recover [--code CODE] | recovery-code | pair [--qr] | join [CODE] | allow [ID] [--wait S] | request | remove DEVICE | encrypt FOLDER
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
@@ -646,7 +657,10 @@ there: `sync now` pushes what is new, at most every 10 seconds. One way only:
 nothing comes back from it. The folder must sync (its cloud history is what
 goes). The token (one that can write
 the repository) comes from QUIET_MIRROR_TOKEN or stdin with --token - and is
-kept in the system keychain; files over 100 MB stay out on GitHub. Without
+kept in the system keychain; files over 100 MB stay out on GitHub. With the
+GitHub CLI installed and signed in, `--repo OWNER/NAME` (a bare NAME is under
+your own account) or `--create NAME` (a new private repository) replaces both
+the URL and the token: gh's own sign-in is used, so nothing is copied. Without
 URL it lists the mirrors; --now pushes them now; --off stops (the repository
 stays); --force overwrites a branch something else pushed to, or starts over
 when the folder's history changed (a folder synced with another library).
@@ -666,8 +680,9 @@ written from then on it can't read);
 `encrypt FOLDER` encrypts a synced folder's cloud copy with its whole history
 (resumable), after which the service keeps none of it readable. With
 QUIET_E2EE=1, folders turned on from then are encrypted from the start.
-`check` says which proxy sync goes through and whether Quiet's server and
-Google's sign-in can be reached. The proxy is HTTPS_PROXY or ALL_PROXY when
+`check` says which proxy sync goes through and whether the server this
+computer syncs with (Quiet's, or your own) and Google's sign-in can be
+reached, with a hint when the server can't be. The proxy is HTTPS_PROXY or ALL_PROXY when
 set, else the system's (Windows's and macOS's proxy settings, an automatic
 PAC setup too); each proxy is tried in turn, then a direct connection.
 QUIET_CLOUD_API picks the service (default https://api.quiet.md).
@@ -684,7 +699,9 @@ eeur, apac, oc, afr, me; default: near this computer). It prints a link that
 connects any device: `connect LINK` on another computer (`connect -` reads it
 from stdin), or `pair` for a one-time code and a QR code to scan with a phone.
 `rotate-key` makes a new key (the old link stops working; connected devices
-stay). `upgrade-server` brings the server to this version. `server` says which
+stay). `recover ADDR` makes one with the Cloudflare account the server runs on,
+when no device is connected any more and the link is lost (the token kept from
+deploying here, else --token-stdin / --wrangler), and connects this computer. `upgrade-server` brings the server to this version. `server` says which
 server this computer syncs with; `server official` goes back to Quiet's, and
 `server ADDR` to an own one connected before. Each keeps its own sign-in and
 folders. `devices` lists and signs out devices of your server too.
@@ -693,6 +710,8 @@ folders. `devices` lists and signs out devices of your server too.
   npx wrangler login && quiet sync deploy --wrangler
   quiet sync on Notes
   QUIET_MIRROR_TOKEN=github_pat_… quiet sync mirror https://github.com/me/notes --in Notes
+  quiet sync mirror --in Notes --repo me/notes
+  quiet sync mirror --in Notes --create quiet-notes
   quiet sync history Notes/周报.xml && quiet sync restore Notes/周报.xml 2"),
     (&["open"], "quiet open DOC[#REF] [--dry-run] | quiet open --folder FOLDER | quiet open --trash
 

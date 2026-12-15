@@ -161,7 +161,7 @@ impl Workspace {
         self.row_menu = None;
         self.create_menu = None;
         self.doc_menu = false;
-        // The sidebar's folders stay as they are (#556); only a folder row's chevron folds it (`sidebar_click`, #623).
+        // The sidebar's folders stay as they are (#556); a click on the folder's own row unfolds it (`sidebar_click`).
         window.focus(&self.focus, cx);
         cx.notify();
         true
@@ -277,6 +277,7 @@ impl Workspace {
     /// Shuts a row's menu, or the 新建 menu unless it has the keys (its own Esc shuts its submenu
     /// first): whether one was open.
     pub(crate) fn close_list_menus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.folder_page.sort_sheet.take().is_some() { crate::phone::sheet_closed("folder-sort-sheet"); cx.notify(); return true }
         let create = self.create_menu.is_some() && !self.create_nav.focus.as_ref().is_some_and(|f| f.is_focused(window));
         // a row's menu with the keys shuts itself on Esc and gives the focus back (`Popover::keyboard`)
         let row = self.row_menu.is_some() && !crate::design::menu_has_focus(window);
@@ -459,7 +460,8 @@ impl Workspace {
 
     pub(crate) fn folder_row_menu(&self, m: crate::app::RowMenu, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (doc, folder, rename, dup, mv, del, win, cm) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
-        let tpl = m.id.clone();
+        let (tpl, pin) = (m.id.clone(), m.id.clone());
+        let pinned = self.entries.iter().any(|e| e.id == m.id && e.meta.pinned);
         let row = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
         let pos = m.pos;
         // The row's "…" only manages the folder (新建 is the "+" beside it); a
@@ -496,6 +498,9 @@ impl Workspace {
             .when(!page, |d| d.child(self.folder_sort_row("fr-sort", crate::settings::text("排序"), m.sub, sub.clone(), cx)))
             .when_some(self.store.folder_dir(Some(&m.id)).filter(|_| crate::local_folders::can_reveal()), |d, dir| d.child(row("fr-reveal", "folder", crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&dir); cx.notify(); }))))
             .children(crate::copy_path::items(&m.id, true, cx))
+            // 置顶 takes a folder as it takes a page: its row there opens the folder's page
+            .child(row("fr-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::settings::text("从“置顶”移除") } else { crate::settings::text("添加到“置顶”") })
+                .on_click(cx.listener(move |w, _, _, cx| w.toggle_pin(&pin, cx))))
             .child(row("fr-delete", "bin", tr("删除", "Delete")).on_click(cx.listener(move |w, _, _, cx| w.ask_delete(&del, cx))));
         let mut out = vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(2).into_any_element()];
         out.extend(self.folder_sort_sub(&m.id, m.sub, sub, cx));

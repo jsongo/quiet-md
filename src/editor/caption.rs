@@ -158,6 +158,7 @@ fn caption_label(id: BlockId, text: &str) -> RichTextElement {
         scroll: None,
         fit_content: false,
         inert: false,
+        glide: None,
     }
 }
 

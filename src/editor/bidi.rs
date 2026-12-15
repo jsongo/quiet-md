@@ -122,6 +122,18 @@ pub fn ranges_for(layout: &LineLayout, text: &str, span: Range<Pixels>, range: R
     out
 }
 
+/// Width to keep from the reading edge when clipping an overflowing bidi line
+/// to `room` for an ellipsis, stopping on a whole cluster boundary.
+pub fn ellipsis_keep(layout: &LineLayout, text: &str, room: Pixels, rtl: bool) -> Pixels {
+    if room <= Pixels::ZERO { return Pixels::ZERO }
+    let cs = clusters(layout, text, &(Pixels::ZERO..layout.width));
+    if rtl {
+        cs.iter().filter(|c| layout.width - c.x0 <= room).map(|c| layout.width - c.x0).fold(Pixels::ZERO, Pixels::max)
+    } else {
+        cs.iter().filter(|c| c.x1 <= room).map(|c| c.x1).fold(Pixels::ZERO, Pixels::max)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +220,19 @@ mod tests {
         assert_eq!(x_for_index(&l, text, px(0.)..px(20.), 0), Some(px(20.)));
         assert_eq!(x_for_index(&l, text, px(0.)..px(20.), 4), Some(px(0.)));
         assert_eq!(x_for_index(&l, text, px(20.)..px(40.), 4), Some(px(40.)));
+    }
+
+    #[test]
+    fn ellipsis_keep_stops_at_whole_clusters() {
+        // "ابتث": four 10pt Arabic letters, drawn right to left.
+        let text = "ابتث";
+        let l = layout(&[(6, 0.), (4, 10.), (2, 20.), (0, 30.)], 40., text.len());
+        assert_eq!(ellipsis_keep(&l, text, px(25.), true), px(20.));
+        assert_eq!(ellipsis_keep(&l, text, px(9.), true), px(0.));
+        // Mixed LTR-first line "ab ابت": Latin on left, Arabic on right.
+        let mixed = "ab ابت";
+        let lm = layout(&[(0, 0.), (1, 10.), (2, 20.), (7, 30.), (5, 40.), (3, 50.)], 60., mixed.len());
+        assert_eq!(ellipsis_keep(&lm, mixed, px(35.), false), px(30.));
+        assert_eq!(ellipsis_keep(&lm, mixed, px(45.), false), px(40.));
     }
 }

@@ -421,7 +421,7 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
         let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::table::DEFAULT_HEIGHT);
         let named = |k: &str| e.attr(k).filter(|v| !v.is_empty()).map(str::to_string);
         let width = e.attr("width").and_then(|v| v.parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.);
-        let mut b = Block::new(BlockKind::DataTable(crate::table::TableRef { src: src.to_string(), table: named("table"), view: named("view"), height, width }), RichText::default());
+        let mut b = Block::new(BlockKind::DataTable(crate::table::TableRef { doc_id: named("doc-id"), src: src.to_string(), table: named("table"), view: named("view"), height, width }), RichText::default());
         b.comments = ids_attr(e);
         out.push(b);
         return;
@@ -493,6 +493,7 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
                     wrap: e.attr("wrap") == Some("true"),
                     show_code: e.attr("view") == Some("code"),
                     raw: e.attr("md-raw") == Some("true"),
+                    lines: e.attr("line-numbers") != Some("false"),
                 },
                 RichText::plain(text),
             )
@@ -1154,7 +1155,7 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str("</checkbox>\n");
         }
         BlockKind::Bullet | BlockKind::Ordered { .. } => unreachable!("handled by write_blocks"),
-        BlockKind::Code { lang, caption, wrap, show_code, raw } => {
+        BlockKind::Code { lang, caption, wrap, show_code, raw, lines } => {
             s.push_str(&format!("<pre lang=\"{}\"", esc_attr(&crate::lang::to_token(lang))));
             if let Some(c) = caption {
                 s.push_str(&format!(" caption=\"{}\"", esc_attr(c)));
@@ -1167,6 +1168,9 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             }
             if *raw {
                 s.push_str(" md-raw=\"true\"");
+            }
+            if !*lines {
+                s.push_str(" line-numbers=\"false\"");
             }
             s.push_str(fo);
             s.push_str(&cm_attr(b));
@@ -1279,7 +1283,9 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str("</whiteboard>\n");
         }
         BlockKind::DataTable(t) => {
-            s.push_str(&format!("<datatable src=\"{}\"", esc_attr(&t.src)));
+            s.push_str("<datatable");
+            if let Some(id) = &t.doc_id { s.push_str(&format!(" doc-id=\"{}\"", esc_attr(id))); }
+            s.push_str(&format!(" src=\"{}\"", esc_attr(&t.src)));
             if let Some(n) = &t.table { s.push_str(&format!(" table=\"{}\"", esc_attr(n))); }
             if let Some(n) = &t.view { s.push_str(&format!(" view=\"{}\"", esc_attr(n))); }
             s.push_str(&format!(" height=\"{}\"", fmt_num(t.height)));
@@ -1671,6 +1677,16 @@ mod tests {
         assert_eq!(link.as_deref(), Some("#第-3-节"));
         assert_eq!(crate::markdown::find_heading(&doc, "#第-3-节"), Some(doc.blocks[0].id));
         assert_eq!(serialize(&doc), x);
+    }
+
+    #[test]
+    fn code_line_numbers_round_trip() {
+        let x = "<title>T</title>\n<pre lang=\"rust\" line-numbers=\"false\"><code>a</code></pre>\n<pre lang=\"rust\"><code>b</code></pre>\n";
+        let doc = parse(x).unwrap();
+        let lines: Vec<bool> = doc.blocks.iter().map(|b| matches!(b.kind, BlockKind::Code { lines: true, .. })).collect();
+        assert_eq!(lines, vec![false, true]);
+        assert_eq!(serialize(&parse(&serialize(&doc)).unwrap()), serialize(&doc));
+        assert!(serialize(&doc).contains("<pre lang=\"rust\" line-numbers=\"false\"><code>a</code></pre>"));
     }
 
     #[test]

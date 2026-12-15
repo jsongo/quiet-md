@@ -1,10 +1,13 @@
-"""The comment issues of 0.2.8 (#671, #670, #669, #668, #633). The top bar's 评论 on a page without comments
-opens 全文评论's box at the page's end and a second press puts it away (#671); its hint reads on the dark
-field (#668). With the pane folded (需要时打开) and the commented words far down the page, 评论 picks the
-first comment and brings its words into view (#633). Your 👍 given, the button is lit and the picker rings
-it (#669, #670). Deleting the commented paragraph takes its card out of the pane, kept in 所有评论 as
-原文已删除 (#633, 飞书's), a toast saying so with 撤销. Build with --features devtools, then run this file. FDL_BIN selects another build.
-Only a scratch library is used; SHOTS_DIR keeps the screenshots, APPEARANCE=dark takes them dark.
+"""Comments' ways in and their states (0.2.8). No 评论 in the top bar (飞书's): a page without comments
+shows no way in at all, 「…」› 全文评论 opens the box at the page's end, its hint reading on the dark field
+(#668); a page with comments folded shows 展开评论's tab at the right edge, a margin mark near the top slipping
+below it (its corner showed blue past the tab's), and a page with resolved comments only shows none. With
+the pane folded (需要时打开) and the commented words far down the page, the tab picks the first comment and
+brings its words into view (#633). Your 👍 given, the button is lit and the picker rings it (#669, #670).
+Deleting the commented paragraph takes its card out of the pane, kept in 所有评论 as 原文已删除 (#633,
+飞书's), a toast saying so with 撤销. A phone-wide window shows the tab too. Build with --features devtools,
+then run this file. FDL_BIN selects another build. Only a scratch library is used; SHOTS_DIR keeps the
+screenshots, APPEARANCE=dark takes them dark.
 """
 from pathlib import Path
 import json
@@ -50,13 +53,26 @@ def run(name, doc, steps, pane="", lang="zh"):
 def bounds(log, name):
     return [None if m.group(1) == "none" else tuple(float(v) for v in m.group(1).split()) for m in re.finditer(rf'bounds "{re.escape(name)}" (none|[\d. ]+)', log)]
 
-# #671: 评论 on a bare page opens the box at its end, a second press puts it away
-log, _ = run("toggle", BARE, ["bounds cm-page-box", "clickat doc-comments", "wait 500", "bounds cm-page-box", "shot open",
-    "clickat doc-comments", "wait 500", "bounds cm-page-box", "shot closed"], lang="en")
-b = bounds(log, "cm-page-box")
-assert b[0] is None and b[1] and b[2] is None, f"评论 didn't open and then put away the page's box: {b}"
+# no way in on a page without comments; 「…」› 全文评论 opens the box at its end
+log, _ = run("bare", BARE, ["bounds cm-unfold", "bounds cm-page-box", "shot clean", "clickat doc-more", "wait 400", "shot menu",
+    "clickat dm-page-comment", "wait 500", "bounds cm-page-box", "shot box"], lang="en")
+u, b = bounds(log, "cm-unfold"), bounds(log, "cm-page-box")
+assert u[0] is None and b[0] is None, f"a page without comments showed a way in: tab {u[0]}, box {b[0]}"
+assert b[1], "「…」› 全文评论 didn't open the box at the page's end"
+# folded: the tab at the right edge, the marks clear of it (one scrolled up to the top)
+log, _ = run("folded", NEAR, ["bounds cm-unfold", "shot unfolded", "clickat cm-fold", "wait 500", "bounds cm-unfold", "shot folded",
+    "scroll 860 400 -150 300", "wait 600", "bounds cm-unfold", "shot top"])
+u = bounds(log, "cm-unfold")
+assert u[0] is None and u[1] and u[2], f"展开评论's tab wasn't there just when folded: {u}"
+# resolved only: no way in (历史评论 is in 「…」)
+RESOLVED = NEAR.replace('<comment id="cstate000001" quote="协调法务">', '<comment id="cstate000001" quote="协调法务" solved-by="李雷" solved-at="2026-12-06T10:00:00.000Z">')
+log, _ = run("resolved", RESOLVED, ["bounds cm-unfold", "shot resolved"])
+assert bounds(log, "cm-unfold")[0] is None, "a page with resolved comments only showed the tab"
+# a phone-wide window: the tab, opening the sheet
+log, _ = run("phone", NEAR, ["resize 390 844", "wait 800", "bounds cm-unfold", "shot phone", "clickat cm-unfold", "wait 600", "shot sheet", "clickat doc-more", "wait 400", "shot phone-menu"])
+assert bounds(log, "cm-unfold")[0], "a phone-wide window showed no way to its comments"
 # #633: folded, the words far down; 评论 picks the first comment and brings its words into view
-log, _ = run("locate", FAR, ["bounds words 协调法务", "bounds cm-active", "clickat doc-comments", "wait 900", "bounds words 协调法务", "bounds cm-active", "shot located"], pane="demand")
+log, _ = run("locate", FAR, ["bounds words 协调法务", "bounds cm-active", "clickat cm-unfold", "wait 900", "move 700 500", "wait 300", "bounds words 协调法务", "bounds cm-active", "shot located"], pane="demand")
 w, a = bounds(log, "words 协调法务"), bounds(log, "cm-active")
 assert w[0] is None and a[0] is None, f"the words were in view or a card picked before: {w[0]} {a[0]}"
 assert w[1] and a[1], f"评论 didn't bring the comment's words into view and pick it: words {w[1]}, card {a[1]}"
@@ -69,4 +85,4 @@ log, _ = run("deleted", NEAR, ["bounds card 协调法务", "clickat words 协调
     "key cmd-z", "wait 700", "bounds card 协调法务", "shot undone"])
 c = bounds(log, "card 协调法务")
 assert c[0] and c[1] is None and c[2], f"the card didn't leave with its words and come back on undo: {c}"
-print(f"comment states: 评论 toggles the page's box; folded it finds the first comment; 👍 lit and ringed; a deleted paragraph's card leaves the pane and comes back on undo ({work})")
+print(f"comment states: no way in without comments, 「…」› 全文评论 opens the box, the tab only with open comments; folded it finds the first comment; 👍 lit and ringed; a deleted paragraph's card leaves the pane and comes back on undo ({work})")

@@ -1158,7 +1158,6 @@ mod tests {
             assert!(path.ends_with(std::path::Path::new(&format!("dir-{}", n % 253)).join(format!("{title}.md"))));
             assert_eq!(std::fs::read_to_string(path).unwrap().trim(), format!("body {n}"));
         }
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     /// #469 / #464: a Markdown file's pictures however it names them — relative, absolute, with
@@ -1200,7 +1199,6 @@ mod tests {
         assert_eq!(failed, 0);
         let inner = store.list().iter().find(|e| e.title == "Note" && e.meta.parent.as_deref() == Some(folder.as_str())).cloned().unwrap();
         check(&mut store, &inner.id);
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     /// An Obsidian vault imported: its `![[picture.png]]` embeds — in the
@@ -1235,7 +1233,6 @@ mod tests {
         let rel = store.file_path(&e.id).unwrap().parent().unwrap().strip_prefix(tmp.join("library")).unwrap().components().count();
         let up = "../".repeat(rel);
         assert!(!text.contains(&*tmp.to_string_lossy()) && text.matches(&format!("({up}.assets/")).count() == 3 && text.contains(&format!("src=\"{up}.assets/")), "{text}");
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
@@ -1257,7 +1254,6 @@ mod tests {
         assert!(super::import_problems(0, 0).is_none());
         assert!(super::import_problems(0, 2).is_some_and(|m| m.contains('2')));
         assert!(super::import_problems(3, 2).is_some_and(|m| m.contains('3') && m.contains('2')));
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     /// The guard turns iCloud downloads off for its thread only while it lives.
@@ -1346,7 +1342,6 @@ mod tests {
             let pic = text.rsplit("](").next().unwrap().split(')').next().unwrap();
             assert!(pic.contains(".assets/") && file.parent().unwrap().join(pic).is_file(), "{text}");
         }
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     /// A level's contents dropped together, files and folders: every folder comes in with all its
@@ -1363,7 +1358,6 @@ mod tests {
         assert_eq!(b.last.as_ref(), Some(&b.made[0].0));
         let got = landed(&mut store, &tmp.join("library"));
         assert_eq!(got, NESTED.iter().map(|p| p.strip_prefix("Notes/").unwrap()).collect::<Vec<_>>());
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     /// A temporary library and a folder of files to import.
@@ -1404,12 +1398,11 @@ mod tests {
         // Read again from disk, as the next launch does.
         let mut again = crate::store::Store::open_at(tmp.join("library")).unwrap();
         assert!(again.list().iter().all(|e| e.meta.folder.is_some() || (THEN..THEN + 5000).contains(&e.meta.created)));
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
     fn made_is_the_creation_time_where_the_system_keeps_one() {
-        let (tmp, from, mut store) = places("created");
+        let (_tmp, from, mut store) = places("created");
         let src = from.join("later.md");
         let later = fdl_core::time::now() + 86_400;
         aged(&src, "body", later);
@@ -1419,13 +1412,12 @@ mod tests {
         let m = store.list().iter().find(|e| e.id == id).cloned().unwrap().meta;
         assert_eq!((m.created, m.modified), (made.unwrap_or(later), later));
         if cfg!(any(target_os = "macos", windows)) { assert!(made.is_some() && m.created < later); }
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
     fn a_folder_import_keeps_each_files_times() {
         // 导入文件夹, a dropped folder, and 从其他应用导入's Obsidian / Typora import (import_tree).
-        let (tmp, from, mut store) = places("folder");
+        let (_tmp, from, mut store) = places("folder");
         aged(&from.join("vault/a.md"), "a", THEN);
         aged(&from.join("vault/sub/b.md"), "b", THEN + 60);
         aged(&from.join("vault/sub/c.xml"), "<doc><title>c</title><body><p>c</p></body></doc>", THEN + 120);
@@ -1439,13 +1431,12 @@ mod tests {
             assert_eq!((e.meta.created, e.meta.modified), (t, t), "{title}");
             assert_eq!(mtime(&store.file_path(&e.id).unwrap()), t);
         }
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
     fn a_copy_of_a_local_file_keeps_its_times() {
         // 导入到文档库 and a 本机文件 row dropped on the tree: a Markdown copy.
-        let (tmp, from, mut store) = places("local");
+        let (_tmp, from, mut store) = places("local");
         let src = from.join("本机.md");
         aged(&src, "# 本机\n\nbody\n", THEN);
         let local = store.open_local(&src).unwrap();
@@ -1456,7 +1447,6 @@ mod tests {
         let m = store.list().iter().find(|e| e.id == copy).cloned().unwrap().meta;
         assert_eq!((m.created, m.modified), (THEN, THEN));
         assert_eq!(mtime(&src), THEN, "the original is left alone");
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
@@ -1467,12 +1457,11 @@ mod tests {
         super::keep_times(&mut store, &id, &tmp.join("no such file.md"));
         let m = store.list().iter().find(|e| e.id == id).cloned().unwrap().meta;
         assert!(m.created >= before && m.modified >= before);
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
     fn front_matter_times_come_first() {
-        let (tmp, from, mut store) = places("front");
+        let (_tmp, from, mut store) = places("front");
         let t = |s| fdl_core::time::parse_date(s).unwrap();
         let import = |store: &mut crate::store::Store, name: &str, text: &str, changed: u64| {
             let src = from.join(name);
@@ -1500,7 +1489,6 @@ mod tests {
         assert_eq!(import(&mut store, "none.md", "body\n", THEN).0, (THEN, THEN));
         // Not Markdown: no front matter is read.
         assert_eq!(import(&mut store, "plain.txt", "---\ndate: 2024-03-05\n---\nbody\n", THEN).0, (THEN, THEN));
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
@@ -1528,8 +1516,6 @@ mod tests {
         let again = crate::store::Store::open_at(tmp.join("library")).unwrap().list();
         let vault = |l: &[crate::store::Entry]| l.iter().find(|e| e.meta.folder.is_some() && e.title == "vault").unwrap().meta.created;
         assert_eq!(vault(&again), vault(&entries));
-        // Best effort: the store's writers may still be finishing in there (DirectoryNotEmpty on CI).
-        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]
@@ -1550,12 +1536,11 @@ mod tests {
         let (doc, _) = super::read_markdown(&from.join("page.md"), None, &assets).unwrap();
         let BlockKind::Image { src, .. } = &doc.blocks[0].kind else { panic!("{:?}", doc.blocks[0].kind) };
         assert_eq!(mtime(std::path::Path::new(src)), THEN);
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
     fn siyuan_markdown_comes_in_as_plain_markdown_with_its_times() {
-        let (tmp, from, mut store) = places("siyuan-md");
+        let (_tmp, from, mut store) = places("siyuan-md");
         // 思源's 导出 Markdown of a notebook: pages in folders, pictures once in `assets/` at the top.
         let nb = from.join("笔记本");
         std::fs::create_dir_all(nb.join("assets")).unwrap();
@@ -1573,7 +1558,6 @@ mod tests {
         let BlockKind::Image { src, .. } = &doc.blocks[2].kind else { panic!("{:?}", doc.blocks[2].kind) };
         assert!(std::path::Path::new(src).is_file() && !src.contains("笔记本"), "{src}");
         assert!(matches!(&doc.blocks[3].kind, BlockKind::Code { lang, .. } if lang == "SQL"), "{:?}", doc.blocks[3].kind);
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
@@ -1586,6 +1570,5 @@ mod tests {
             let plain = crate::markdown::parse_file(text, &k.to_string(), Some(&from));
             assert_eq!(crate::docxml::serialize(&doc), crate::docxml::serialize(&plain), "{text}");
         }
-        std::fs::remove_dir_all(tmp).unwrap();
     }
 }

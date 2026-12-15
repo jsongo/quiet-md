@@ -118,7 +118,7 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("<h2>Move to another Mac</h2><ol><li>Quit Quiet on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet on the old computer with"),
     ("Copy the complete documents folder into Documents on the new Mac.", "Copy the complete documents folder into Documents on the new computer."),
     ("Press a new combination containing Command, Control or Option.", "Press a new combination containing Ctrl or Alt."),
-    ("Hold <code>⌥</code> to do the same for every folder inside.", "Hold <code>Alt</code> to do the same for every folder inside."),
+    ("Hold <code>⌥</code> while clicking the arrow to do the same for every folder inside.", "Hold <code>Alt</code> while clicking the arrow to do the same for every folder inside."),
     // ⌃⌘D is Ctrl+Shift+D there (Ctrl+Alt reads as AltGr, #290); this entry serves the Chinese guides too
     ("<code>⌃ ⌘ D</code>", "<code>Ctrl+Shift+D</code>"),
     ("<code>⌃ ⌘ T</code>", "<code>Alt+Shift+T</code>"),
@@ -149,7 +149,7 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("把完整的文档文件夹拷贝到新 Mac 的“文稿”文件夹中。", "把完整的文档文件夹复制到新电脑的“文档”文件夹中。"),
     ("只要“文稿”文件夹在时间机器的备份范围内，它也会一并受到保护。", "只要“文档”文件夹在你的备份范围内，它也会一并受到保护。"),
     ("按下新的组合键，需包含 Command、Control 或 Option。", "按下新的组合键，需包含 Ctrl 或 Alt。"),
-    ("按住 <code>⌥</code> 点击，可以一并展开或收起里面的所有文件夹。", "按住 <code>Alt</code> 点击，可以一并展开或收起里面的所有文件夹。"),
+    ("按住 <code>⌥</code> 点击箭头，可以一并展开或收起里面的所有文件夹。", "按住 <code>Alt</code> 点击箭头，可以一并展开或收起里面的所有文件夹。"),
     ("按 <code>⌘ ↑</code>（前往 › 上层文件夹）回到文档所在的文件夹，在文件夹页里按就回到上一层，和访达一样；在文档里打字时，<code>⌘ ↑</code> 仍是移到文首。",
      "按 <code>Alt+↑</code>（前往 › 上层文件夹）回到文档所在的文件夹，在文件夹页里按就回到上一层，和文件资源管理器一样。"),
     ("<code>⌘ ↑</code></p></td><td><p>上层文件夹", "<code>Alt+↑</code></p></td><td><p>上层文件夹"),
@@ -249,8 +249,24 @@ fn seed(root: &Path, chinese: bool) -> anyhow::Result<()> {
         if !dest.fs_exists() { fs::rename(pending.join(&name), dest)?; }
     }
     fs::remove_dir_all(pending)?;
+    FRESH.lock().unwrap_or_else(|e| e.into_inner()).push(root.to_path_buf());
     Ok(())
 }
+
+/// Libraries the guides just went into, until a window has unfolded their folders (`fresh`).
+static FRESH: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The libraries seeded since the last look, taken: a first launch shows the guides' folders
+/// open (the maintainer's call, 2026-12-12: more to see on the first look), once; after that they
+/// are folded and unfolded as any folder, and nothing else opens by itself.
+pub(crate) fn fresh() -> Vec<std::path::PathBuf> {
+    let mut f = FRESH.lock().unwrap_or_else(|e| e.into_inner());
+    if f.is_empty() { return vec![] }
+    std::mem::take(&mut *f)
+}
+
+/// A seeded library no window had listed yet goes back, for the next look.
+pub(crate) fn keep_fresh(root: std::path::PathBuf) { FRESH.lock().unwrap_or_else(|e| e.into_inner()).push(root) }
 
 #[cfg(test)]
 mod tests {

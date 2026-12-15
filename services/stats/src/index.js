@@ -24,6 +24,9 @@
 //     cli.commands           runs per command name  {command}
 //     cli.versions           installs per quiet version  {version}
 //     cli.wau, cli.mau       installs that ran quiet in the 7 / 30 days ending that day  {}
+//   crash       POST telemetry.quiet.md/v1/crash: one row per crash in crash_reports (src/crash.rs), grouped
+//               by `sig`; symbolicate.mjs fills crash_symbols from each release's debug files. The
+//               dashboard's 崩溃 page reads both; nothing here is summed into metrics.
 //   app         what the Quiet app reports to POST telemetry.quiet.md/v1/app (src/usage.rs),
 //               kept per day and random install id in app_reports, summed here
 //     app.users              installs opened that day (daily active)  {os}
@@ -54,13 +57,14 @@ export default {
   // and of the app (src/usage.rs).
   async fetch(req, env) {
     const url = new URL(req.url);
-    const kind = { '/v1/cli': 'cli', '/v1/app': 'app' }[url.pathname];
+    const kind = { '/v1/cli': 'cli', '/v1/app': 'app', '/v1/crash': 'crash' }[url.pathname];
     if (!kind) return new Response('Not found', { status: 404 });
     if (req.method !== 'POST') return new Response('POST only', { status: 405 });
     const text = await req.text();
     if (text.length > 32768) return new Response('Too large', { status: 413 });
     let body;
     try { body = JSON.parse(text); } catch { return new Response('Not JSON', { status: 400 }); }
+    if (kind === 'crash') return crashReport(env, body, new Date());
     const rows = kind === 'cli' ? cliRows(body, new Date()) : appRows(body, new Date());
     if (!rows) return new Response('Bad report', { status: 400 });
     const at = new Date().toISOString();
@@ -81,6 +85,61 @@ export default {
 };
 
 const CLI_OS = new Set(['macos', 'windows', 'linux', 'freebsd']);
+
+// ---- Crash reports (src/crash.rs; docs/design/TELEMETRY.md 第 10 节) ----
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const CRASH_KINDS = new Set(['panic', 'ips', 'signal', 'exception']);
+const CRASH_OS = new Set(['macos', 'windows', 'linux', 'android']);
+const short = (s, re) => typeof s === 'string' && re.test(s);
+
+/// A crash record, checked field by field (anything off is a 400): only the names src/crash.rs
+/// writes, each in its own narrow shape; free text only in a panic's message, which the app
+/// scrubbed and which is cut here again.
+export function crashRow(b, now) {
+  if (!b || b.v !== 1 || !short(b.id, UUID) || typeof b.rid !== 'string' || !/^[0-9a-f-]{8,40}$/.test(b.rid)) return null;
+  if (!short(b.version, /^\d+\.\d+\.\d+[\w.+-]{0,24}$/) || !CRASH_OS.has(b.os) || !short(b.arch, /^[a-z0-9_]{1,16}$/) || !CRASH_KINDS.has(b.kind)) return null;
+  if (!short(b.os_major, /^\d{0,3}$/) || !short(b.commit ?? '', /^[0-9a-f]{0,40}$/) || !short(b.code, /^[\w/: ]{1,40}$/) || !short(b.thread ?? 'other', /^[\w .:-]{1,40}$/)) return null;
+  const from = dayOf(new Date(now.getTime() - 40 * 86400e3)), to = dayOf(new Date(now.getTime() + 86400e3));
+  if (!short(b.day, /^\d{4}-\d{2}-\d{2}$/) || b.day < from || b.day > to) return null;
+  if (typeof (b.message ?? '') !== 'string' || !short(b.location ?? '', /^([\w.+-]+\/){0,6}[\w.+-]+:\d+:\d+$|^$/)) return null;
+  if (!Array.isArray(b.frames) || b.frames.length > 64 || b.frames.some((f) => !Array.isArray(f) || f.length !== 2 || !short(f[0], /^[\w.+?-]{1,64}$/) || !Number.isSafeInteger(f[1]) || f[1] < 0)) return null;
+  if (!Array.isArray(b.crumbs) || b.crumbs.length > 50 || b.crumbs.some((c) => !short(c, /^[a-z0-9_.]{1,48}$/))) return null;
+  const report = { v: 1, kind: b.kind, version: b.version, commit: b.commit || '', os: b.os, os_major: b.os_major, arch: b.arch, day: b.day,
+    code: b.code, thread: b.thread || 'other', message: String(b.message || '').slice(0, 300), location: b.location || '', frames: b.frames, crumbs: b.crumbs };
+  return report;
+}
+
+/// Quiet's own frames (the executable or the Android library), for grouping and the title.
+export const own = (m) => /^(lib)?quiet_md(\.exe|\.so)?$/.test(m);
+
+/// What makes two crashes the same, and a title until symbolicate.mjs gives a better one. A panic:
+/// where it happened and its message without numbers (across versions). Anything else: the signal or
+/// exception and Quiet's top five frames, for that version and architecture.
+export async function crashSig(r) {
+  let key, title;
+  if (r.kind === 'panic') {
+    const msg = r.message.replace(/0x[0-9a-f]+|\d+/gi, '#').slice(0, 80);
+    key = ['panic', r.location, msg].join('|');
+    title = `panic: ${msg || '(no message)'} @ ${r.location || '?'}`;
+  } else {
+    const top = r.frames.filter((f) => own(f[0])).slice(0, 5).map((f) => f[1].toString(16));
+    key = [r.kind, r.code, r.os, r.arch, r.version, ...top].join('|');
+    title = `${r.code}${top.length ? ` @ ${r.frames.find((f) => own(f[0]))[0]}+0x${top[0]}` : ''}`;
+  }
+  const hash = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(key));
+  return { sig: [...new Uint8Array(hash)].slice(0, 8).map((x) => x.toString(16).padStart(2, '0')).join(''), title: title.slice(0, 200) };
+}
+
+async function crashReport(env, body, now) {
+  const r = crashRow(body, now);
+  if (!r) return new Response('Bad report', { status: 400 });
+  const { sig, title } = await crashSig(r);
+  await env.DB.prepare(`INSERT INTO crash_reports (rid, install, day, version, os, os_major, arch, kind, sig, title, report, received_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (install, rid) DO NOTHING`)
+    .bind(body.rid, body.id, r.day, r.version, r.os, r.os_major, r.arch, r.kind, sig, title, JSON.stringify(r), dayOf(now)).run();
+  return new Response(null, { status: 204 });
+}
 const count = (n, max = 1e6) => Number.isInteger(n) && n >= 0 && n <= max;
 
 /// A report's days, checked; null when anything in it is off. Days run from 40 days
@@ -171,6 +230,42 @@ async function retention(env, day, upto) {
   const res = (await env.DB.batch(after.map((n) => env.DB.prepare(
     `SELECT COUNT(*) AS n FROM app_reports WHERE day = date(?, '+${n} day') AND install IN (${fresh})`).bind(day, day, day)))).map((r) => r.results[0]?.n || 0);
   return replace(env, day, 'retention', res[0] ? after.map((n, i) => ['app.retained', key({ after: n }), res[i]]) : []);
+}
+
+/// The day's cli_reports as cli.* metrics.
+async function cli(env, day) {
+  const q = (sql) => env.DB.prepare(sql).bind(day);
+  const [byOs, fresh, versions, commands, wau, mau] = (await env.DB.batch([
+    q('SELECT os, COUNT(*) AS users, SUM(runs) AS runs, SUM(errors) AS errors FROM cli_reports WHERE day = ? GROUP BY os'),
+    q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM cli_reports GROUP BY install) WHERE first = ?'),
+    q('SELECT version, COUNT(*) AS n FROM cli_reports WHERE day = ? GROUP BY version'),
+    q('SELECT j.key AS command, SUM(j.value) AS n FROM cli_reports, json_each(cli_reports.commands) AS j WHERE day = ? GROUP BY j.key'),
+    ...rolling(env, 'cli_reports', day),
+  ])).map((r) => r.results);
+  const rows = [];
+  for (const r of byOs) rows.push(['cli.users', key({ os: r.os }), r.users], ['cli.runs', key({ os: r.os }), r.runs]);
+  if (byOs.length) rows.push(['cli.errors', '{}', byOs.reduce((a, r) => a + r.errors, 0)], ['cli.new', '{}', fresh[0]?.n || 0]);
+  for (const r of versions) rows.push(['cli.versions', key({ version: r.version }), r.n]);
+  for (const r of commands) rows.push(['cli.commands', key({ command: r.command }), r.n]);
+  if (byOs.length) rows.push(['cli.wau', '{}', wau[0]?.n || 0], ['cli.mau', '{}', mau[0]?.n || 0]);
+  return replace(env, day, 'cli', rows);
+}
+
+/// The day's app_reports as app.* metrics.
+async function app(env, day) {
+  const q = (sql) => env.DB.prepare(sql).bind(day);
+  const [byOs, fresh, versions, wau, mau] = (await env.DB.batch([
+    q('SELECT os, COUNT(*) AS users, SUM(opens) AS opens FROM app_reports WHERE day = ? GROUP BY os'),
+    q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM app_reports GROUP BY install) WHERE first = ?'),
+    q('SELECT version, COUNT(*) AS n FROM app_reports WHERE day = ? GROUP BY version'),
+    ...rolling(env, 'app_reports', day),
+  ])).map((r) => r.results);
+  const rows = [];
+  for (const r of byOs) rows.push(['app.users', key({ os: r.os }), r.users], ['app.opens', key({ os: r.os }), r.opens]);
+  if (byOs.length) rows.push(['app.new', '{}', fresh[0]?.n || 0]);
+  for (const r of versions) rows.push(['app.versions', key({ version: r.version }), r.n]);
+  if (byOs.length) rows.push(['app.wau', '{}', wau[0]?.n || 0], ['app.mau', '{}', mau[0]?.n || 0]);
+  return replace(env, day, 'app', rows);
 }
 
 /// Distinct installs in the 7 and 30 days ending `day`: weekly and monthly active.

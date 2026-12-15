@@ -362,7 +362,8 @@ impl Writer<'_> {
             let eqs: Vec<_> = b.text.spans().filter_map(|(r, m)| m.inline.as_ref().and_then(Inline::equation).filter(|s| s.contains('\n')).map(|s| (r, s.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")))).collect();
             for (r, src) in eqs { one_line.update_marks(r, |m| m.inline = Some(crate::docxml::to_inline(InlineKind::Equation(src.clone())))) }
         }
-        let text = inline(&one_line, &mut |k| self.object_link(k));
+        // (`[TOC]` is a mark other editors read, not words: no backslashes)
+        let text = if b.is_toc() { b.text.text.clone() } else { inline(&one_line, &mut |k| self.object_link(k)) };
         let text = if !self.opts.file { text } else if b.kind == BlockKind::Text && b.text.is_empty() { BLANK.into() } else if text == BLANK { format!("\\{BLANK}") } else { hold_end(text) };
         let nested = |w: &mut Self, head: String| -> String {
             // (children written as nothing, a 电子表格 alone, add no line)
@@ -464,7 +465,7 @@ impl Writer<'_> {
             BlockKind::Image { src, caption, .. } => match self.opts.assets {
                 Some(dir) => {
                     let alt = caption.clone().unwrap_or_default();
-                    format!("![{}]({})", escape(&alt), self.image(src, dir).replace(' ', "%20"))
+                    format!("![{}]({})", escape(&alt), link_target(&self.image(src, dir)))
                 }
                 None => String::new(),
             },
@@ -792,15 +793,34 @@ pub fn wraps(blocks: &[Block]) -> Vec<String> {
     out
 }
 
+/// The code blocks of `blocks` set not to wrap, for a Markdown file's Meta when 代码块自动换行 is on
+/// (a file read wraps them all then): each known by its `fold_key`.
+pub fn unwraps(blocks: &[Block]) -> Vec<String> {
+    let mut out = vec![];
+    fold_keys(blocks, &mut std::collections::HashMap::new(), &mut |b, key| if matches!(b.kind, BlockKind::Code { wrap: false, .. }) { out.push(key) });
+    out
+}
+
+/// What a Markdown file's Meta keeps of its code blocks' wrapping, `(wraps, unwraps)`: only those
+/// set apart from 代码块自动换行 (`model::code_wrap`), which the rest follow when the file is read.
+pub fn wrap_marks(blocks: &[Block]) -> (Vec<String>, Vec<String>) {
+    if crate::model::code_wrap() { (vec![], unwraps(blocks)) } else { (wraps(blocks), vec![]) }
+}
+
 /// `wraps` given back to the code blocks of `blocks` that still say the same.
-pub fn apply_wraps(blocks: &mut [Block], wraps: &[String]) {
-    fn walk(blocks: &mut [Block], seen: &mut std::collections::HashMap<String, usize>, wraps: &std::collections::HashSet<&str>) {
+pub fn apply_wraps(blocks: &mut [Block], wraps: &[String]) { set_wraps(blocks, wraps, true) }
+
+/// `unwraps` given back.
+pub fn apply_unwraps(blocks: &mut [Block], unwraps: &[String]) { set_wraps(blocks, unwraps, false) }
+
+fn set_wraps(blocks: &mut [Block], keys: &[String], on: bool) {
+    fn walk(blocks: &mut [Block], seen: &mut std::collections::HashMap<String, usize>, keys: &std::collections::HashSet<&str>, on: bool) {
         for b in blocks {
-            if let Some(key) = fold_key(b, seen) && wraps.contains(key.as_str()) && let BlockKind::Code { wrap, .. } = &mut b.kind { *wrap = true; }
-            walk(&mut b.children, seen, wraps);
+            if let Some(key) = fold_key(b, seen) && keys.contains(key.as_str()) && let BlockKind::Code { wrap, .. } = &mut b.kind { *wrap = on; }
+            walk(&mut b.children, seen, keys, on);
         }
     }
-    walk(blocks, &mut std::collections::HashMap::new(), &wraps.iter().map(String::as_str).collect());
+    walk(blocks, &mut std::collections::HashMap::new(), &keys.iter().map(String::as_str).collect(), on);
 }
 
 /// The named code blocks of `blocks` for a Markdown file's Meta (#587), which its text cannot
@@ -1520,8 +1540,14 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
         });
     }
     let mut out = String::new();
+    // A paragraph's line whose `\` at its end is its break (`md_blocks`), the paragraph going on under it.
+    let breaks = |k: usize| tight_at(k + 1) && { let t = text_of(old[k].1); crate::paste::escaped(t.as_bytes(), t.len()) };
+    // What goes after the line just written if the paragraph goes on under it: the break's `\` it had, or one that
+    // keeps a `\` ending its words a character. Elsewhere a break would be a character shown, so it isn't written.
+    let mut hold_next = String::new();
     for (j, p) in pieces.iter().enumerate() {
         let m = matched[j];
+        let end = out.len();
         // A changed paragraph after a paragraph, where the file's are tight:
         // the gap it took over, the one after its neighbour, or at the end
         // the one before that neighbour.
@@ -1550,7 +1576,15 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
             }
             _ => out.push_str(sep),
         }
+        let hold = std::mem::take(&mut hold_next);
+        if p.para && &out[end..] == "\n" { out.insert_str(end, &hold); }
         match m {
+            Some(k) if breaks(k) => {
+                let t = text_of(old[k].1);
+                let words = t[..t.len() - 1].trim_end();
+                out.push_str(words);
+                hold_next = t[words.len()..].to_string();
+            }
             Some(k) => out.push_str(&text_of(old[k].1)),
             None => {
                 let was = at[j].map(|k| text_of(old[k].1)).unwrap_or_default();
@@ -1559,8 +1593,10 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
                     Some(s) => out.push_str(&s),
                     None => out.push_str(&edited(&p.text, &was)),
                 }
+                if p.para && at[j].is_some_and(breaks) { hold_next.push('\\'); }
             }
         }
+        if p.para && hold_next.is_empty() && crate::paste::escaped(out.as_bytes(), out.len()) { hold_next.push('\\'); }
     }
     // The file's own ending when its last block is still last.
     match (at.last().copied().flatten(), old.last()) {
@@ -2035,8 +2071,8 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             continue;
         }
         // A bare address reads back as this link (in bold or the like too): written so again.
-        // (an address with `)` in it, as written in a link, `%29`, is the same address)
-        let bare = m.link.as_ref().map(|url| url.replace("%29", ")")).is_some_and(|url| !m.code && !body.contains(char::is_whitespace)
+        // (an address with `(` or `)` in it, as written in a link, `%28`/`%29`, is the same address)
+        let bare = m.link.as_ref().map(|url| url.replace("%28", "(").replace("%29", ")")).is_some_and(|url| !m.code && !body.contains(char::is_whitespace)
             && (url == body && (body.starts_with("https://") || body.starts_with("http://")) || body.starts_with("www.") && url == format!("https://{body}")));
         // (an address in it written as a link: no words of one after for the next run to look at)
         let mut wrapped = false;
@@ -2051,7 +2087,7 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             format!("{tick}{pad}{body}{pad}{tick}")
         } else {
             // Embeds, and footnotes (`[^1]`, a definition's `[^1]:`), stay as written: escaped they would be text.
-            static EMBED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[\[[^\[\]\r\n]+\]\]|!\[[^\[\]\r\n]*\]\([^()\r\n]+\)|\[\^[^\[\]\^\\\s]+\]").unwrap());
+            static EMBED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[\[[^\[\]\r\n]+\]\]|!\[[^\[\]\r\n]*\]\((?:<[^<>\r\n]*>[^()\r\n]*|[^()\r\n]+)\)|\[\^[^\[\]\^\\\s]+\]").unwrap());
             let mut escaped = String::new();
             let mut end = 0;
             // `[^1](x)` would read back as a link: that one is escaped.
@@ -2077,7 +2113,7 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             x = format!("**{x}**");
         }
         if let Some(url) = m.link.as_ref().filter(|_| !bare) {
-            x = format!("[{x}]({})", url.replace(' ', "%20").replace(')', "%29"));
+            x = format!("[{x}]({})", link_target(url));
             if lead.is_empty() { bang(&mut out) }
         }
         // Bold right after bold (italic after italic, a strike after one) that differs inside stays
@@ -2134,7 +2170,7 @@ fn run_on(out: &mut String, from: usize, next: &str) -> Option<usize> {
     let href = if url.starts_with("www.") { format!("https://{url}") } else { url.clone() };
     // (a `!` before would make it a picture)
     if out.ends_with('!') && out.bytes().rev().skip(1).take_while(|&c| c == b'\\').count() % 2 == 0 { out.insert(out.len() - 1, '\\') }
-    out.push_str(&format!("[{}]({})", escape(&url), href.replace(' ', "%20").replace(')', "%29")));
+    out.push_str(&format!("[{}]({})", escape(&url), link_target(&href)));
     // (where the link ends: no words of an address before it)
     let end = out.len();
     out.push_str(&rest);
@@ -2186,7 +2222,7 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
                 if *level > 6 { add(Loss::DeepHeadings); }
                 if !b.children.is_empty() { add(Loss::Indent); }
             }
-            BlockKind::Code { caption, wrap, show_code, .. } if caption.is_some() || *wrap || *show_code => add(Loss::CodeOptions),
+            BlockKind::Code { caption, wrap, show_code, lines, .. } if caption.is_some() || *wrap != crate::model::code_wrap() || *show_code || !*lines => add(Loss::CodeOptions),
             BlockKind::Callout { .. } => add(Loss::Callout),
             BlockKind::Grid | BlockKind::Column { .. } => add(Loss::Grid),
             BlockKind::Table(t) => {
@@ -2222,6 +2258,42 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
 
 #[cfg(test)]
 mod tests {
+    /// Typora's `[TOC]` (#709): a line of its own is the page's headings, and is written back as it was.
+    #[test]
+    fn a_toc_line_is_told_and_kept() {
+        let md = "# A\n\n[TOC]\n\n## B\n\n[toc]\n\nsee \\[TOC\\] here\n\n`[TOC]`\n\n- \\[TOC\\]\n";
+        let mut doc = parse_file(md, "t", None);
+        let tocs = doc.blocks.iter().filter(|b| b.is_toc()).map(|b| b.text.text.clone()).collect::<Vec<_>>();
+        assert_eq!(tocs, ["[TOC]", "[toc]"]);
+        assert_eq!(write_file(&doc, "", None), md);
+        // another line changed, and all of it written anew
+        doc.blocks.last_mut().unwrap().text = RichText::plain("x");
+        assert!(write_file(&doc, "", None).starts_with("# A\n\n[TOC]\n\n## B\n\n[toc]\n\n"), "{}", write_file(&doc, "", None));
+        assert!(to_markdown(&doc).contains("\n\n[TOC]\n\n"), "{}", to_markdown(&doc));
+    }
+
+    /// What is and isn't a `[TOC]` line: spaces and case are let go, other words, marks, kinds of block and sub-blocks are not.
+    #[test]
+    fn a_toc_line_is_a_plain_line_of_its_own() {
+        use super::*;
+        for t in ["[TOC]", "[toc]", "[Toc]", " [TOC] "] { assert!(Block::text(t).is_toc(), "{t}") }
+        for t in ["", "TOC", "[TOC", "[ TOC ]", "[TOC].", "[TOC][TOC]", "[TOC]\n[TOC]", "［TOC］"] { assert!(!Block::text(t).is_toc(), "{t}") }
+        let mut bold = RichText::default();
+        bold.push("[TOC]", Marks { bold: true, ..Default::default() });
+        assert!(!Block::new(BlockKind::Text, bold).is_toc());
+        assert!(!Block::new(BlockKind::Quote, RichText::plain("[TOC]")).is_toc());
+        assert!(!Block::text("[TOC]").with_children(vec![Block::text("x")]).is_toc());
+        // a Quiet document keeps the line too
+        let doc = Document { blocks: vec![Block::text("[TOC]")], ..Default::default() };
+        assert!(crate::docxml::parse(&crate::docxml::serialize(&doc)).unwrap().blocks[0].is_toc());
+        // the first line of a file, the only one, and with Windows line ends
+        for md in ["[TOC]\n", "[TOC]\r\n\r\n# A\r\n"] {
+            let d = parse_file(md, "t", None);
+            assert!(d.blocks[0].is_toc(), "{md:?}");
+            assert_eq!(write_file_with(&d, "", &Options { original: Some(md), ..Default::default() }).text, md);
+        }
+    }
+
     /// What a page holds, as typed: an empty paragraph, a row of them, one of
     /// only spaces, spaces at the start, in the middle and at the end, a line
     /// break (and a blank line) inside a paragraph.
@@ -2250,6 +2322,37 @@ mod tests {
         // Another editor's spacer lines are empty paragraphs too; a paste, a copy are as before.
         assert_eq!(texts(&parse_file("a\n\n&nbsp;\n\nb\n", "t", None)), ["a", "", "b"]);
         assert_eq!(clipboard(None, &doc(&["a", "", "b "]).blocks, Path::new("/")), "a\n\nb\n");
+    }
+    /// A backslash ending a line with more under it is a line break (#676), not shown; the file keeps it,
+    /// its line edited or not. At a paragraph's end, or escaped, it is the character.
+    #[test]
+    fn a_backslash_at_a_lines_end_is_a_break() {
+        use super::*;
+        let texts = |d: &Document| d.blocks.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>();
+        let src = "one\\\ntwo \\\nthree\n\nend\\\n\nkept\\\\\nlast\n";
+        assert_eq!(texts(&parse_file(src, "t", None)), ["one", "two", "three", "end\\", "kept\\", "last"]);
+        let save = |edit: &dyn Fn(&mut Document)| { let mut d = parse_file(src, "t", None); edit(&mut d); write_file_with(&d, "", &Options { original: Some(src), ..Default::default() }).text };
+        assert_eq!(save(&|_| {}), src);
+        assert_eq!(save(&|d| d.blocks[5].text = RichText::plain("new")), src.replace("last", "new"));
+        assert_eq!(save(&|d| d.blocks[0].text = RichText::plain("ONE")), src.replace("one", "ONE"));
+        // Where the paragraph no longer goes on, the break goes, and only it; a `\` that was a character stays one.
+        for (src, left) in [("one \\\ntwo\n", "one\n"), ("one\\\ntwo\n\n- item  \n", "one\n\n- item  \n")] {
+            let mut d = parse_file(src, "t", None);
+            d.blocks.remove(1);
+            assert_eq!(write_file_with(&d, "", &Options { original: Some(src), ..Default::default() }).text, left, "the line under it gone");
+        }
+        assert_eq!(save(&|d| { d.blocks.remove(2); }), src.replace("three\n\n", ""), "the next paragraph takes its place");
+        assert_eq!(save(&|d| { d.blocks.remove(1); }), src.replace("two \\\n", ""), "the one between gone");
+        let more = save(&|d| d.blocks.insert(4, Block::text("new")));
+        assert_eq!(texts(&parse_file(&more, "t", None)), ["one", "two", "three", "end\\", "new", "kept\\", "last"], "{more}");
+        assert!(more.starts_with("one\\\ntwo \\\nthree\n\n") && more.ends_with("kept\\\\\nlast\n"), "{more}");
+        assert_eq!(texts(&parse_file("in C:\\dir\\\n- item\n", "t", None)), ["in C:\\dir\\", "item"], "a list ends the paragraph");
+        // Typed at the end of a line, it is written so that it reads back.
+        let d = Document { blocks: vec![Block::text("C:\\dir\\"), Block::text("next")], ..Default::default() };
+        for vault in [None, Some(Attach::of(Path::new("/no-such-vault")))] {
+            let md = write_file_with(&d, "", &Options { attach: vault.as_ref(), ..Default::default() }).text;
+            assert_eq!(texts(&parse_file(&md, "t", None)), ["C:\\dir\\", "next"], "{md}");
+        }
     }
     /// In an Obsidian vault, a paragraph typed after another is the next line of the file, as
     /// Obsidian writes lines, not one after an empty line (which Obsidian shows as one, #463):
@@ -2569,7 +2672,7 @@ mod tests {
                     .with_children(vec![Block::new(BlockKind::Bullet, RichText::plain("sub"))]),
                 Block::new(BlockKind::Ordered { seq: None }, RichText::plain("two")),
                 Block::new(BlockKind::Todo { done: true }, RichText::plain("done")),
-                Block::new(BlockKind::Code { lang: "Rust".into(), caption: None, wrap: false, show_code: false, raw: false }, RichText::plain("fn main() {}")),
+                Block::new(BlockKind::Code { lang: "Rust".into(), caption: None, wrap: false, show_code: false, raw: false, lines: true }, RichText::plain("fn main() {}")),
                 Block::new(BlockKind::Quote, RichText::default()).with_children(vec![Block::text("q")]),
                 Block::new(BlockKind::Divider, RichText::default()),
             ],
@@ -3324,7 +3427,7 @@ mod tests {
         let md = write_file(&doc, "", None);
         assert_eq!(md, "`` ` ``\n\n``` ``x ``` and ````a```b````\n\n`` x` ``\n");
         assert_eq!(crate::docxml::serialize(&parse_file(&md, "", None)), crate::docxml::serialize(&doc));
-        assert_eq!(parse_file("```rust\nx\n```\n", "", None).blocks[0].kind, BlockKind::Code { lang: "Rust".into(), caption: None, wrap: false, show_code: false, raw: false });
+        assert_eq!(parse_file("```rust\nx\n```\n", "", None).blocks[0].kind, BlockKind::Code { lang: "Rust".into(), caption: None, wrap: false, show_code: false, raw: false, lines: true });
     }
 
     /// Found by the format fuzzer: spaces around a table cell's words were lost on reading.
@@ -3978,5 +4081,66 @@ mod html_blocks {
         assert!(xml.contains("<pre lang=\"html\" md-raw=\"true\">"), "{xml}");
         let kinds = |bs: &[Block]| bs.iter().map(|b| (b.kind.clone(), b.text.text.clone())).collect::<Vec<_>>();
         assert_eq!(kinds(&crate::docxml::parse(&xml).unwrap().blocks), kinds(&doc.blocks));
+    }
+
+    #[test]
+    fn chinese_bold_in_markdown_edits_and_round_trips() {
+        use crate::editor::core::{Core, Pos, Selection};
+        // Typing `**中文**` and `**中文**，`
+        let mut c = Core::new(parse_file("", "t", None));
+        let b = c.doc.blocks[0].id;
+        c.sel = Selection::caret(Pos::new(b, 0));
+        for ch in "**中文**，".chars() {
+            c.insert_text(&ch.to_string());
+            c.markdown_inline_shortcut();
+        }
+        let t = c.text_of(b).unwrap();
+        assert_eq!(t.text, "中文，");
+        assert!(t.marks_at(1).bold && !t.marks_at(t.len()).bold, "{:?}", t.runs);
+        let saved = write_file(&c.doc, "", None);
+        assert_eq!(saved, "**中文**，\n");
+        let back = parse_file(&saved, "t", None);
+        assert_eq!(back.blocks[0].text.text, "中文，");
+        assert!(back.blocks[0].text.marks_at(1).bold && !back.blocks[0].text.marks_at(back.blocks[0].text.len()).bold);
+
+        // ⌘B (`toggle_mark`) on Chinese + ASCII in a .md document
+        let mut c = Core::new(parse_file("普通中文123abc", "t", None));
+        let b = c.doc.blocks[0].id;
+        c.sel = Selection { anchor: Pos::new(b, "普通".len()), head: Pos::new(b, "普通中文123abc".len()) };
+        c.toggle_mark(|m| m.bold, |m, v| m.bold = v);
+        let saved = write_file(&c.doc, "", None);
+        assert_eq!(saved, "普通**中文123abc**\n");
+        let back = parse_file(&saved, "t", None);
+        assert_eq!(back.blocks[0].text.text, "普通中文123abc");
+        assert!(!back.blocks[0].text.marks_at("普通".len()).bold && back.blocks[0].text.marks_at(back.blocks[0].text.len()).bold);
+    }
+
+    /// #747: CommonMark `<…>` link and image destinations with spaces and parentheses
+    /// parse, resolve on disk, preserve untouched on save, and export round-trip stably.
+    #[test]
+    fn angle_bracket_paths_with_spaces_parse_resolve_and_round_trip() {
+        let src = "[Local document](<./My Documents/example.md>)\n\n![Image](<./My Images/example.png>)\n\n![With parens](<./My Images/a (1).png> \"Title )\")\n\nSee ![Inline](<./My Images/a (1).png>) here.\n";
+        let doc = parse_file(src, "t", None);
+        assert_eq!(doc.blocks[0].text.text, "Local document");
+        assert_eq!(doc.blocks[0].text.runs[0].marks.link.as_deref(), Some("./My Documents/example.md"));
+        assert!(matches!(&doc.blocks[1].kind, BlockKind::Image { src, caption, .. } if src == "./My Images/example.png" && caption.as_deref() == Some("Image")));
+        assert!(matches!(&doc.blocks[2].kind, BlockKind::Image { src, caption, .. } if src == "./My Images/a (1).png" && caption.as_deref() == Some("With parens")));
+        assert_eq!(doc.blocks[3].text.text, "See ![Inline](<./My Images/a (1).png>) here.");
+        assert!(doc.blocks[3].text.runs.iter().all(|r| r.marks.link.is_none()));
+        // Saving with `original` preserves the `<…>` form verbatim.
+        assert_eq!(write_file_with(&doc, "", &Options { original: Some(src), ..Default::default() }).text, src);
+        // Fresh export encodes spaces and parentheses and round-trips stably.
+        let md = write_file(&doc, "", None);
+        assert_eq!(md, "[Local document](./My%20Documents/example.md)\n\n![Image](./My%20Images/example.png)\n\n![With parens](./My%20Images/a%20%281%29.png)\n\nSee ![Inline](<./My Images/a (1).png>) here.\n");
+        assert_eq!(write_file(&parse_file(&md, "t", None), "", None), md);
+        // With a base directory, relative `<…>` image paths resolve to disk.
+        let root = std::env::temp_dir().join(format!("quiet-md-angle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("My Images")).unwrap();
+        let img = root.join("My Images/example.png");
+        std::fs::write(&img, b"png").unwrap();
+        let resolved = parse_file("![Image](<./My Images/example.png>)\n", "t", Some(&root));
+        assert!(matches!(&resolved.blocks[0].kind, BlockKind::Image { src, .. } if Path::new(src) == img));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

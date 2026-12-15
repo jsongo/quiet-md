@@ -2,6 +2,28 @@
 
 Code style and commit conventions are in [AGENTS.md](AGENTS.md) (the same as CLAUDE.md). Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before you start.
 
+## What to work on
+
+Contributions are welcome, and some kinds are much more likely to be merged than others.
+
+**Most welcome:**
+
+- Bug fixes, including small UI fixes: a crash, a wrong result, a misaligned or clipped element, a wrong color in dark mode, a typo or a missing translation.
+- Performance, reliability and platform fixes (Windows, Linux, older macOS).
+- Features that leave the interface as it is: import and export formats, the `quiet` CLI, the document engine in `crates/core`, sync back ends, tests, tooling and documentation.
+
+**Please talk to us first:** changes to the UI or UX, which means how things look or how they behave when used. Examples: new buttons, menus, panels or settings; a different layout; changing what a click, drag or shortcut does; a different default order or default behavior. The interaction design is still changing quickly and is kept consistent across desktop, phone and web. Most large UI/UX changes we receive can't be merged as they are, even when the code is good, and we'd rather not waste your time. Open an issue describing the problem and your idea, and wait for a reply before writing the code.
+
+### Declare UI/UX impact in your pull request
+
+Every pull request says how much it changes the UI or UX, in the template's **UI/UX impact** line. Pick one:
+
+- `none`: nothing a user sees or does changes (engine, CLI, tests, docs, performance).
+- `fix`: puts the UI back to how it was meant to look or behave (a bug fix), with no new element or behavior.
+- `change`: adds, removes or changes something users see or do. Link the issue where it was discussed, list what changes, and attach before-and-after screenshots in light and dark mode for each platform affected.
+
+Reviews are grouped by this line: `none` and `fix` go through the usual code review and CI, while `change` also needs the maintainer's design review before merging. A pull request whose change is larger than it declares will be sent back to be declared again, so if you're unsure, choose the larger one.
+
 ## Building from source
 
 macOS needs the Xcode Command Line Tools; Windows needs the Visual Studio 2022 C++ Build Tools and the Windows SDK. The Rust version is pinned in `rust-toolchain.toml`, and rustup picks it up automatically.
@@ -115,6 +137,6 @@ For a new version, bump the version in both `Cargo.toml` files together, and wri
 
 Install Rust through rustup, then run `scripts/linux-deps.sh` on Ubuntu/Debian or Arch-based systems. Run `scripts/preview-linux.sh` for an isolated temporary library, or set `QUIET_MD_HOME` to reuse a test library. `scripts/package-linux.sh` produces a tarball and SHA-256 in `dist/linux`; it includes a desktop entry and a 512×512 icon generated with ImageMagick. The binary is dynamically linked; build on the oldest distribution you intend to support and check `runtime-libraries.txt` on the target system.
 
-The Linux build and full checks run on Ubuntu 22.04. `scripts/package-appimage.sh` also produces an x86_64 AppImage in `dist/linux`, using a pinned, SHA-256-verified linuxdeploy. It bundles shared dependencies and checks the payload against a glibc 2.35 baseline; graphics drivers remain system-provided. SHA-256 and dependency reports are generated alongside it. AppImage can be run after `chmod +x`; if FUSE is unavailable, use `--appimage-extract-and-run`. Linux updates are manual. Interactive testing has been done on Omarchy 4.5 with Wayland, floating windows and 250% scaling, including Chinese title input. GNOME Wayland, X11 and systems without Noto fonts still need interactive verification; this is not a claim of support for every desktop distribution. Software Vulkan (`vulkan-swrast` on Arch) is useful in VMs or when no hardware Vulkan driver is available. Global quick-note shortcuts and automatic updates are not supported on Linux yet.
+The Linux build and full checks run on Ubuntu 22.04. `scripts/package-appimage.sh` also produces an x86_64 AppImage in `dist/linux`, using a pinned, SHA-256-verified linuxdeploy. It bundles shared dependencies, checks the payload against a glibc 2.35 baseline (graphics drivers remain system-provided), embeds `gh-releases-zsync` update information and `X-AppImage-*` desktop metadata, and writes a `.AppImage.zsync` file alongside the AppImage. SHA-256 and dependency reports are generated alongside it; upload the `.AppImage.zsync` file to the GitHub Release alongside the AppImage (it does not need to be passed to `scripts/publish-downloads.sh`). AppImage can be run after `chmod +x`; if FUSE is unavailable, use `--appimage-extract-and-run`. Interactive testing has been done on Omarchy 4.5 with Wayland, floating windows and 250% scaling, including Chinese title input. GNOME Wayland, X11 and systems without Noto fonts still need interactive verification; this is not a claim of support for every desktop distribution. Software Vulkan (`vulkan-swrast` on Arch) is useful in VMs or when no hardware Vulkan driver is available. Global quick-note shortcuts are not supported on Linux yet.
 
 Linux support started in [PR #7](https://github.com/s1dashu/quiet-md/pull/7) by [VJ-2303](https://github.com/VJ-2303); maintainer follow-ups add desktop integration and runtime fixes.

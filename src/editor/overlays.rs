@@ -25,18 +25,36 @@ pub(super) const MENU_W: f32 = crate::design::menu_w::MD;
 /// Table handle: 44.5 left of the grid, centred on the column-dot row 16.5 above it.
 const TABLE_HANDLE_DX: f32 = 44.5;
 const TABLE_HANDLE_DY: f32 = 16.5 + 13.;
-/// The selection toolbar's items (design::toolbar): T▾, |, ≡▾, |, six marks and 转为公式, A▾, |, 评论, 更多; Markdown
-/// documents drop ≡▾ and A▾ (and the rule after ≡▾). In an agent's panel `agent` ends it with |, 问 Codex
-/// (agent_note.rs).
-fn toolbar_widths(md: bool, agent: bool) -> Vec<f32> {
+/// The selection toolbar's items, left to right; `Rule` the line between two groups.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Tool { Turn, Align, Bold, Strike, Italic, Underline, Link, Code, Equation, Color, Comment, More, Ask, Rule }
+
+/// Which go into 更多 where the pane is too narrow for the bar (#697), first to last: those least
+/// reached for and with a key of their own first. T▾, A▾, 更多 and 问 Codex stay on it.
+const TOOL_FOLDS: [Tool; 9] = [Tool::Equation, Tool::Code, Tool::Link, Tool::Underline, Tool::Strike, Tool::Align, Tool::Comment, Tool::Italic, Tool::Bold];
+
+/// The selection toolbar's items (design::toolbar) with their widths, and those folded into 更多 so it
+/// is at most `room` wide: T▾, |, ≡▾, |, six marks and 转为公式, A▾, |, 评论, 更多; Markdown documents drop ≡▾
+/// and A▾ (and the rule after ≡▾). In an agent's panel `agent` ends it with |, 问 Codex (agent_note.rs).
+fn toolbar_items(md: bool, agent: bool, room: f32) -> (Vec<(Tool, f32)>, Vec<Tool>) {
     use crate::design::toolbar::w;
-    let mut v = vec![w::DROPDOWN, w::SEPARATOR];
-    if !md { v.extend([w::DROPDOWN, w::SEPARATOR]) }
-    v.extend([w::TOGGLE; 7]);
-    if !md { v.push(w::SPLIT) }
-    v.extend([w::SEPARATOR, w::TOGGLE, w::BUTTON]);
-    if agent { v.extend([w::SEPARATOR, crate::agent_panel::ASK_W]) }
-    v
+    use Tool::*;
+    let all = [(Turn, w::DROPDOWN), (Rule, w::SEPARATOR), (Align, w::DROPDOWN), (Rule, w::SEPARATOR), (Bold, w::TOGGLE), (Strike, w::TOGGLE), (Italic, w::TOGGLE),
+        (Underline, w::TOGGLE), (Link, w::TOGGLE), (Code, w::TOGGLE), (Equation, w::TOGGLE), (Color, w::SPLIT), (Rule, w::SEPARATOR), (Comment, w::TOGGLE), (More, w::BUTTON),
+        (Rule, w::SEPARATOR), (Ask, crate::agent_panel::ASK_W)];
+    let n = if agent { all.len() } else { all.len() - 2 };
+    let has = |t: Tool| !md || !matches!(t, Align | Color);
+    let mut folded: Vec<Tool> = vec![];
+    loop {
+        let mut v: Vec<(Tool, f32)> = all[..n].iter().copied().filter(|(t, _)| has(*t) && !folded.contains(t)).collect();
+        v.dedup_by(|b, a| a.0 == Rule && b.0 == Rule);
+        let next = TOOL_FOLDS.into_iter().find(|t| has(*t) && !folded.contains(t));
+        match next {
+            Some(t) if toolbar_layout(&v.iter().map(|i| i.1).collect::<Vec<_>>()).1 > room => folded.push(t),
+            // in 更多 as they stood on the bar
+            _ => return (v, all.iter().map(|i| i.0).filter(|t| folded.contains(t)).collect()),
+        }
+    }
 }
 /// Callout hover bar: a toolbar with the palette button; it floats 9px
 /// above the callout, centred on it.
@@ -139,6 +157,15 @@ pub fn kind_color(k: &BlockKind) -> Hsla {
 
 /// A menu row: the editor's glyph (most aren't in the shell's set), the
 /// label, a chevron when it opens a submenu (lit while that is open).
+/// The block menu's 显示行号 switch and its state: code blocks (a Mermaid one only while its
+/// source shows), not in a Markdown file.
+fn menu_line_numbers(kind: &BlockKind, markdown: bool) -> Option<bool> {
+    match kind {
+        BlockKind::Code { lang, show_code, lines, .. } if !markdown && (lang != crate::mermaid::LANG || *show_code) => Some(*lines),
+        _ => None,
+    }
+}
+
 pub(super) fn row(id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, sub: bool, open: bool) -> MenuItem {
     MenuItem::new(id).editor_icon(icon_name.to_string()).label(crate::settings::label(label.into())).submenu(sub).open(open)
 }
@@ -927,6 +954,10 @@ impl Editor {
                 .on_mouse_move(set_sub(Some(BlockSub::Indent)))
                 .on_mouse_down(MouseButton::Left, super::touch::tap_sub(cx, BlockSub::Indent)),
         );
+        // 显示行号: a code block's own (not in a Markdown file, which has nowhere to keep it).
+        if let Some(on) = menu_line_numbers(&kind, self.markdown) {
+            m = m.child(row("bm-lines", "list-ordered", crate::settings::text("显示行号"), false, false).switch(on).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::LineNumbers)));
+        }
         let colorable = shape == menus::MenuShape::Text && !self.markdown;
         if colorable {
             m = m.child(row("bm-color", "palette", crate::settings::text("颜色"), true, sub == Some(BlockSub::Color)).on_mouse_move(set_sub(Some(BlockSub::Color))).on_mouse_down(MouseButton::Left, super::touch::tap_sub(cx, BlockSub::Color)));
@@ -1026,7 +1057,8 @@ impl Editor {
         let shape = menus::MenuShape::of(&b.kind);
         let grid = if shape.turn_items().is_empty() { 0. } else { 4. + 24. * 2. + 12. + 4. + SEP_H };
         let color = if shape == menus::MenuShape::Text { ROW_H } else { 0. };
-        PAD + grid + ROW_H + color + tail
+        let lines = if menu_line_numbers(&b.kind, self.markdown).is_some() { ROW_H } else { 0. };
+        PAD + grid + ROW_H + color + lines + tail
     }
 
     // ---- color panels
@@ -1076,6 +1108,9 @@ impl Editor {
         }
         let title = color_title;
         let cur_custom_t = cur_t.clone();
+        // 我的配色 once a colour has been applied or a pair kept (never before the first colour).
+        let mine = block.is_none() && { let p = crate::settings::prefs(); p.last_colors.is_some() || !p.color_presets.is_empty() };
+        let mine_cur = (cur_t.clone(), cur_b.clone());
         Popover::new("color-panel")
             .w(px(CALLOUT_PANEL_W))
             .pt(px(4.))
@@ -1088,6 +1123,7 @@ impl Editor {
             .child(title(crate::settings::text("背景颜色")))
             .child(bgs)
             .child(self.custom_colors(true, block, cur_b, cx))
+            .when(mine, |p| p.child(title(crate::settings::text("我的配色"))).child(self.my_colors(mine_cur, cx)))
             .child(
                 Button::outline("color-reset")
                     .sized(ButtonSize::Xs)
@@ -1108,6 +1144,65 @@ impl Editor {
                         }),
                     ),
             )
+    }
+
+    /// 我的配色 (under the backgrounds, from the first colour applied on): the pairs kept, each an "A" as it would show (⌃⌥ with its number puts it on,
+    /// × on hover lets it go), then "+", which keeps the selection's colours (the ones last
+    /// applied when it has none).
+    fn my_colors(&self, cur: (Option<ColorName>, Option<ColorName>), cx: &mut Context<Self>) -> Div {
+        use crate::ui::TipExt;
+        let kept = crate::settings::prefs().color_presets;
+        let slots = crate::settings::COLOR_PRESETS;
+        let name = |c: &Option<ColorName>| c.as_ref().map(|c| c.0.clone());
+        let mut row = div().flex().justify_between();
+        for (i, p) in kept.iter().enumerate().take(slots) {
+            let (t, b) = (p.text.clone().map(ColorName), p.bg.clone().map(ColorName));
+            let sel = name(&cur.0) == p.text && name(&cur.1) == p.bg;
+            let keys = crate::shortcuts::pretty(&crate::shortcuts::key_of(cx, &format!("editor::ApplyColorPreset{}", i + 1)));
+            let group: SharedString = format!("my-color-{i}").into();
+            row = row.child(
+                swatch(("mc", i), sel, b.is_none(), color_glyph(t.as_ref(), b.as_ref(), 22., 14.))
+                    .relative()
+                    .group(group.clone())
+                    .children(crate::devtools::anchor_probe(format!("color-preset-{i}")))
+                    .tip_above(crate::settings::text("我的配色"), Some(&keys))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                        cx.stop_propagation();
+                        e.apply_color(Some(t.clone()), Some(b.clone()), window, cx);
+                    }))
+                    .child(
+                        div().id(("mc-x", i)).absolute().top(px(-5.)).right(px(-5.)).size(px(14.)).rounded_full()
+                            .flex().items_center().justify_center()
+                            .bg(Theme::text_caption()).invisible().group_hover(group, |s| s.visible())
+                            .cursor_control()
+                            .child(icon("x", 10., Theme::bg_body()))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                crate::settings::remove_color_preset(i);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let shown = kept.len().min(slots);
+        if shown < slots {
+            let pick = if cur.0.is_some() || cur.1.is_some() { cur.clone() } else { super::view::last_color() };
+            let preset = crate::settings::ColorPreset { text: name(&pick.0), bg: name(&pick.1) };
+            let can = !kept.contains(&preset) && (preset.text.is_some() || preset.bg.is_some());
+            row = row.child(
+                swatch(("mc", slots), false, true, div().flex().items_center().justify_center().child(icon("plus", 14., if can { Theme::text_caption() } else { Theme::block_placeholder() })))
+                    .relative()
+                    .when(!can, |d| d.cursor_default())
+                    .tip_above(crate::settings::text("保存当前配色"), None)
+                    .children(crate::devtools::anchor_probe("color-preset-add"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        if crate::settings::add_color_preset(preset.clone()) { cx.notify(); }
+                    })),
+            );
+        }
+        for _ in shown + 1..slots { row = row.child(div().size(px(26.))); }
+        row
     }
 
     /// 自定义 under a colour row (#606): the colours of one's own used last (text ones as an
@@ -1147,6 +1242,8 @@ impl Editor {
                             e.color_field.update(cx, |f, cx| f.set_text("", cx));
                             let h = e.color_field.focus_handle(cx);
                             window.focus(&h, cx);
+                        } else {
+                            window.focus(&e.focus, cx);
                         }
                         cx.notify();
                     }),
@@ -1478,6 +1575,10 @@ impl Editor {
 
     // ---- floating text toolbar
 
+    fn toolbar_focused(&self, window: &Window, cx: &App) -> bool {
+        toolbar_may_show(self.focus.is_focused(window), self.color_field.focus_handle(cx).is_focused(window), self.custom_pick.is_some())
+    }
+
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Touch: the selection gets the edit menu alone; the formats are the keyboard bar's Aa.
         if self.touch.on { return None }
@@ -1490,7 +1591,7 @@ impl Editor {
         if self.core.cell_sel.is_some() || self.toolbar_hidden || matches!(self.menu, Some(Menu::Equation { .. })) || self.dragging || sel.is_collapsed() || self.core.in_block_mode() || self.slash.is_some() {
             return None;
         }
-        if !self.focus.is_focused(window) {
+        if !self.toolbar_focused(window, cx) {
             return None;
         }
         let (s, e) = self.core.ordered();
@@ -1504,13 +1605,14 @@ impl Editor {
         // above the first line box (below the last one when there is no room).
         let viewport = self.list.viewport_bounds();
         let view_top = viewport.top();
-        let pane_left = self.rel(point(viewport.left() + px(8.), px(0.))).x;
-        let pane_right = self.rel(point(viewport.right() - px(8.), px(0.))).x;
         // Keep the bar inside the pane on both sides: a selection near the right
         // edge used to push it, and its dropdowns, past the window (#95).
         let agent = self.agent_buttons();
-        let (at_x, tw) = toolbar_layout(&toolbar_widths(self.markdown, agent));
-        let x = (hp.x - px(tw / 2.)).max(pane_left).min((pane_right - px(tw)).max(pane_left));
+        let (items, folded) = toolbar_items(self.markdown, agent, f32::from(viewport.size.width) - 16.);
+        let (at_x, tw) = toolbar_layout(&items.iter().map(|i| i.1).collect::<Vec<_>>());
+        let on = |t: Tool| items.iter().any(|i| i.0 == t);
+        let x_of = |t: Tool| items.iter().position(|i| i.0 == t).map_or(0., |i| at_x[i]);
+        let x = bar_left(hp.x, px(tw), viewport, px(8.));
         let above = sp.y - px(45.) >= view_top;
         let pos = if above { point(x, sp.y - px(45.)) } else { point(x, ep.y + elh + px(5.)) };
 
@@ -1542,7 +1644,8 @@ impl Editor {
         let turn_above = (pos.y - px(8.)).max(px(0.));
         let turn_up = turn_below < px(338.) && turn_above > turn_below;
         let turn_height = if turn_up { turn_above } else { turn_below }.min(px(338.));
-        let more_height = px(2. * PAD + 2. * ROW_H);
+        let more_rows = 2 + folded.iter().map(|t| if *t == Tool::Align { self.align_rows(s.block).len() } else { 1 }).sum::<usize>();
+        let more_height = px(2. * PAD + more_rows as f32 * ROW_H + if folded.is_empty() { 0. } else { SEP_H });
         let more_above = (pos.y - px(10.)).max(px(0.));
         let more_below = (window.viewport_size().height - pos.y - px(52.)).max(px(0.));
         // Down unless it doesn't fit there, like the other dropdowns.
@@ -1570,23 +1673,22 @@ impl Editor {
         // Where the dropdowns' buttons start; the colour panel is wider than the
         // bar's right-hand section, so it is right-aligned inside the bar
         // instead of hanging past its edge (#95).
-        let x_turn = at_x[0];
-        let x_align = at_x[2];
-        // a Markdown page has no colour button (nor the ones before it): nothing to place
-        let x_color = at_x.get(11).map_or(0., |&x| f32::min(x, tw - CALLOUT_PANEL_W).max(0.));
+        let x_turn = x_of(Tool::Turn);
+        let x_align = x_of(Tool::Align);
+        let x_color = x_of(Tool::Color).min(tw - CALLOUT_PANEL_W).max(0.);
         let sep = ButtonGroupSeparator::new;
         let bar = Toolbar::new("toolbar")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(trigger("tb-turn", kind_icon(&head_kind), Menu::TurnInto).on_hover(hover(Menu::TurnInto)).on_mouse_down(MouseButton::Left, open(Menu::TurnInto)))
             .child(sep())
-            .when(!self.markdown, |d| d
+            .when(on(Tool::Align), |d| d
                 .child(trigger("tb-align", align_icon, Menu::Align).on_hover(hover(Menu::Align)).on_mouse_down(MouseButton::Left, open(Menu::Align)))
                 .child(sep()))
-            .child(mark_btn("tb-b", "bold", crate::settings::text("粗体"), crate::shortcuts::hint("editor::Bold", "⌘ + B"), Some(crate::settings::text("**文本** 空格")), Mark::Bold, |m| m.bold))
-            .child(mark_btn("tb-s", "strikethrough", crate::settings::text("删除线"), crate::shortcuts::hint("editor::Strike", "⌘ + Shift + X"), Some(crate::settings::text("~~文本~~ 空格")), Mark::Strike, |m| m.strike))
-            .child(mark_btn("tb-i", "italic", crate::settings::text("斜体"), crate::shortcuts::hint("editor::Italic", "⌘ + I"), Some(crate::settings::text("*文本* 空格")), Mark::Italic, |m| m.italic))
-            .child(mark_btn("tb-u", "underline", crate::settings::text("下划线"), crate::shortcuts::hint("editor::Underline", "⌘ + U"), Some(crate::settings::text("~文本~ 空格")), Mark::Underline, |m| m.underline))
-            .child(
+            .when(on(Tool::Bold), |d| d.child(mark_btn("tb-b", "bold", crate::settings::text("粗体"), crate::shortcuts::hint("editor::Bold", "⌘ + B"), Some(crate::settings::text("**文本** 空格")), Mark::Bold, |m| m.bold)))
+            .when(on(Tool::Strike), |d| d.child(mark_btn("tb-s", "strikethrough", crate::settings::text("删除线"), crate::shortcuts::hint("editor::Strike", "⌘ + Shift + X"), Some(crate::settings::text("~~文本~~ 空格")), Mark::Strike, |m| m.strike)))
+            .when(on(Tool::Italic), |d| d.child(mark_btn("tb-i", "italic", crate::settings::text("斜体"), crate::shortcuts::hint("editor::Italic", "⌘ + I"), Some(crate::settings::text("*文本* 空格")), Mark::Italic, |m| m.italic)))
+            .when(on(Tool::Underline), |d| d.child(mark_btn("tb-u", "underline", crate::settings::text("下划线"), crate::shortcuts::hint("editor::Underline", "⌘ + U"), Some(crate::settings::text("~文本~ 空格")), Mark::Underline, |m| m.underline)))
+            .when(on(Tool::Link), |d| d.child(
                 // 链接 makes one, so it is never pressed; a toggle for its size
                 Toggle::new("tb-link")
                     .editor_icon("link")
@@ -1598,9 +1700,9 @@ impl Editor {
                             e.link_from_selection(window, cx);
                         }),
                     ),
-            )
-            .child(mark_btn("tb-code", "code", crate::settings::text("代码"), crate::shortcuts::hint("editor::InlineCode", "⌘ + Control + C"), Some(crate::settings::text("`代码`")), Mark::Code, |m| m.code))
-            .child(
+            ))
+            .when(on(Tool::Code), |d| d.child(mark_btn("tb-code", "code", crate::settings::text("代码"), crate::shortcuts::hint("editor::InlineCode", "⌘ + Control + C"), Some(crate::settings::text("`代码`")), Mark::Code, |m| m.code)))
+            .when(on(Tool::Equation), |d| d.child(
                 // 转为公式 acts, it is never pressed; a toggle for its size, as 链接
                 Toggle::new("tb-equation")
                     .editor_icon("sigma")
@@ -1613,23 +1715,9 @@ impl Editor {
                             e.selection_to_equation(window, cx);
                         }),
                     ),
-            )
-            .when(!self.markdown, |d| d.child(self.color_split("tb-color", matches!(dropdown, Some(Menu::Color)), cx)))
-            .child(sep())
-            .child(
-                // 评论 (comments.md 5): a card for a new comment beside the page
-                Toggle::new("tb-comment")
-                    .editor_icon("comment")
-                    .tip_above(crate::settings::text("评论"), Some(crate::shortcuts::hint("editor::AddComment", "⌘ + Option + M")))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|e, _, window, cx| {
-                            cx.stop_propagation();
-                            e.menu = None;
-                            e.start_comment(window, cx);
-                        }),
-                    ),
-            )
+            ))
+            .when(on(Tool::Color), |d| d.child(self.color_split("tb-color", matches!(dropdown, Some(Menu::Color)), cx)))
+            .when(items.iter().any(|i| matches!(i.0, Tool::Bold | Tool::Strike | Tool::Italic | Tool::Underline | Tool::Link | Tool::Code | Tool::Equation | Tool::Color)), |d| d.child(sep()))
             .child(
                 Button::ghost("tb-more")
                     .sized(ButtonSize::Sm)
@@ -1645,6 +1733,20 @@ impl Editor {
                         }),
                     ),
             )
+            .when(on(Tool::Comment), |d| d.child(
+                // 评论 (comments.md 5): a card for a new comment beside the page
+                Toggle::new("tb-comment")
+                    .editor_icon("comment")
+                    .tip_above(crate::settings::text("评论"), Some(crate::shortcuts::hint("editor::AddComment", "⌘ + Option + M")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|e, _, window, cx| {
+                            cx.stop_propagation();
+                            e.menu = None;
+                            e.start_comment(window, cx);
+                        }),
+                    ),
+            ))
             .when(agent, |d| d.child(sep())
                 .child(crate::agent_panel::ask_button("tb-ask", crate::agent_panel::host_name()).on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| { cx.stop_propagation(); e.ask_agent(cx); }))));
 
@@ -1673,32 +1775,38 @@ impl Editor {
                 Some(drop(Menu::TurnInto, x_turn).child(list).into_any_element())
             }
             Some(Menu::Align) => {
-                let item = |id: &'static str, ic: &'static str, label: &'static str, keys: &'static str, a: Align| {
-                    row(id, ic, label, false, false).checked(align == a).tip_above(label, Some(keys)).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |e, _, window, cx| {
-                            cx.stop_propagation();
-                            e.menu = None;
-                            e.align(a, window, cx);
-                        }),
-                    )
-                };
-                let list = Popover::new("tb-align-menu")
-                    .menu()
-                    .w(px(crate::design::menu_w::SM))
-                    .child(item("ta-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
-                    .child(item("ta-c", "align-center", crate::settings::text("居中对齐"), crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E"), Align::Center))
-                    .child(item("ta-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R"), Align::Right))
-                    .when(menus::justify_offered(&self.core, s.block), |d| {
-                        d.child(item("ta-j", "align-justify", crate::settings::text("两端对齐"), crate::shortcuts::hint("editor::AlignJustify", "⌘ + Shift + J"), Align::Justify))
-                    });
+                let list = Popover::new("tb-align-menu").menu().w(px(crate::design::menu_w::SM)).children(self.align_rows(s.block).into_iter().map(|a| self.align_row(a, cx)));
                 Some(drop(Menu::Align, x_align).child(list).into_any_element())
             }
             Some(Menu::Color) => Some(drop(Menu::Color, x_color).child(self.color_panel(None, cx)).into_any_element()),
-            Some(Menu::TbMore) => Some(div().absolute().when(more_up, |d| d.bottom(px(TOOLBAR_H + 4.))).when(!more_up, |d| d.top(px(TOOLBAR_H + 4.))).right_0().child(self.tb_more_menu(cx)).into_any_element()),
+            Some(Menu::TbMore) => Some(div().absolute().when(more_up, |d| d.bottom(px(TOOLBAR_H + 4.))).when(!more_up, |d| d.top(px(TOOLBAR_H + 4.))).right_0().child(self.tb_more_menu(&folded, s.block, f32::from(if more_up { more_above } else { more_below }), cx)).into_any_element()),
             _ => None,
         };
         Some(at(self.rel(pos), Anchor::TopLeft, bar.overlays(drop_el)))
+    }
+
+    /// 对齐's choices for `block`.
+    pub(super) fn align_rows(&self, block: BlockId) -> Vec<Align> {
+        let mut v = vec![Align::Left, Align::Center, Align::Right];
+        if menus::justify_offered(&self.core, block) { v.push(Align::Justify) }
+        v
+    }
+
+    pub(super) fn align_row(&self, a: Align, cx: &Context<Self>) -> MenuItem {
+        let (id, ic, label, keys) = match a {
+            Align::Left => ("ta-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L")),
+            Align::Center => ("ta-c", "align-center", crate::settings::text("居中对齐"), crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E")),
+            Align::Right => ("ta-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R")),
+            Align::Justify => ("ta-j", "align-justify", crate::settings::text("两端对齐"), crate::shortcuts::hint("editor::AlignJustify", "⌘ + Shift + J")),
+        };
+        row(id, ic, label, false, false).checked(self.current_align() == a).tip_above(label, Some(keys)).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |e, _, window, cx| {
+                cx.stop_propagation();
+                e.menu = None;
+                e.align(a, window, cx);
+            }),
+        )
     }
 }
 
@@ -1715,38 +1823,41 @@ fn table_toolbar_widths(md: bool, whole: bool) -> Vec<f32> {
     v
 }
 
+/// An "A" in a text colour on a highlight, as the colours would show in a note: the toolbar's A
+/// and 我的配色's chips.
+fn color_glyph(t: Option<&ColorName>, b: Option<&ColorName>, side: f32, text: f32) -> Div {
+    let bg = b.and_then(|c| theme::bg_color(&c.0));
+    let ink = t.and_then(|c| theme::text_color(&c.0)).unwrap_or(Theme::text());
+    div()
+        .size(px(side))
+        .rounded(px(2.))
+        .when_some(bg, |d, c| d.bg(c))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(text))
+        .text_color(match bg { Some(b) => crate::theme::on_mark(ink, b), None => ink })
+        .child("A")
+}
+
 impl Editor {
     /// The toolbars' A▾: a split button (`ButtonGroup` of two ghost
     /// `icon-sm` buttons). The A applies the last used colors at once (by
     /// default the yellow highlight); the chevron opens the panel on hover.
     /// The A's colours are content and stay.
     fn color_split(&self, id: &'static str, open: bool, cx: &Context<Self>) -> ButtonGroup {
-        let (lt, lb) = self.last_color.clone();
+        let (lt, lb) = super::view::last_color();
         ButtonGroup::new()
             .child(
                 Button::ghost((id, 0usize))
                     .sized(ButtonSize::Sm)
-                    .child(
-                        div()
-                            .size(px(20.))
-                            .rounded(px(2.))
-                            .when_some(lb.as_ref().and_then(|c| theme::bg_color(&c.0)), |d, c| d.bg(c))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(16.))
-                            .text_color({
-                                let c = lt.as_ref().and_then(|c| theme::text_color(&c.0)).unwrap_or(Theme::text());
-                                match lb.as_ref().and_then(|b| theme::bg_color(&b.0)) { Some(b) => crate::theme::on_mark(c, b), None => c }
-                            })
-                            .child("A"),
-                    )
+                    .child(color_glyph(lt.as_ref(), lb.as_ref(), 20., 16.))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|e, _, window, cx| {
                             cx.stop_propagation();
                             e.menu = None;
-                            let (t, b) = e.last_color.clone();
+                            let (t, b) = super::view::last_color();
                             e.apply_color(Some(t), Some(b), window, cx);
                         }),
                     ),
@@ -1788,7 +1899,7 @@ impl Editor {
             Some(m @ (Menu::TurnInto | Menu::Align | Menu::Color | Menu::CellBg)) => Some(m.clone()),
             _ => return None,
         };
-        if self.toolbar_hidden || self.dragging || self.tables.drag.is_some() || !self.focus.is_focused(window) {
+        if self.toolbar_hidden || self.dragging || self.tables.drag.is_some() || !self.toolbar_focused(window, cx) {
             return None;
         }
         let (range_top, whole) = {
@@ -1801,10 +1912,8 @@ impl Editor {
         let md = self.markdown;
         let (at_x, w) = toolbar_layout(&table_toolbar_widths(md, whole));
         let viewport = self.list.viewport_bounds();
-        let pane_left = viewport.left() + px(12.);
-        let pane_right = viewport.right() - px(12.);
         // Same two-sided clamp as the text toolbar (#95).
-        let x = (rect.center().x - px(w / 2.)).max(pane_left).min((pane_right - px(w)).max(pane_left));
+        let x = bar_left(rect.center().x, px(w), viewport, px(12.));
         let bottom = if range_top == 0 { table_top - px(22.) } else { rect.top() - px(15.) };
         let y = if bottom - px(TOOLBAR_H) >= viewport.top() { bottom - px(TOOLBAR_H) } else { rect.bottom() + px(15.) };
 
@@ -2109,6 +2218,7 @@ impl Editor {
             row(id, ic, label, false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(a))
         };
         let toggle = |id: &'static str, ic: &'static str, label: &'static str, on: bool, a: BlockAct| plain(id, ic, label, a).switch(on);
+        let has_caption = self.core.block(block).is_some_and(|b| matches!(&b.kind, BlockKind::Table(t) if t.caption.as_deref().is_some_and(|c| !c.trim().is_empty())));
         let m = Popover::new("block-menu")
             .menu()
             .w(px(MENU_W))
@@ -2121,6 +2231,7 @@ impl Editor {
             .child(toggle("bm-hrow", "header-row", crate::settings::text("标题行"), hrow, BlockAct::HeaderRow))
             .child(toggle("bm-hcol", "header-col", crate::settings::text("标题列"), hcol, BlockAct::HeaderCol))
             .child(plain("bm-dist", "distribute-cols", crate::settings::text("均分列宽"), BlockAct::DistributeCols))
+            .child(plain("bm-caption", "caption", if has_caption { crate::settings::text("编辑标题") } else { crate::settings::text("添加标题") }, BlockAct::Caption))
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(add_below_row(matches!(sub, Some(BlockSub::Add(_))), cx));
         let sub_el = (sub == Some(BlockSub::Indent)).then(|| {
@@ -2148,5 +2259,105 @@ impl Editor {
             .child(m)
             .children(sub_el);
         Some(at(self.rel(origin), Anchor::TopLeft, el))
+    }
+}
+
+/// Whether the floating or table toolbar stays up: the editor has focus, or its custom-colour hex
+/// field does while the picker is open (#726).
+fn toolbar_may_show(editor_focused: bool, color_field_focused: bool, custom_pick_open: bool) -> bool {
+    editor_focused || (custom_pick_open && color_field_focused)
+}
+
+/// Where a bar `w` wide centred on `at` starts, kept `margin` inside its pane on both sides (the left one
+/// when it is wider than the pane). All in window coordinates, as the pane's bounds are: the text toolbar's
+/// limits were the page's own, so in a pane to the right it sat over the one on the left (#673).
+fn bar_left(at: Pixels, w: Pixels, pane: Bounds<Pixels>, margin: Pixels) -> Pixels {
+    let left = pane.left() + margin;
+    (at - w / 2.).max(left).min((pane.right() - margin - w).max(left))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tool::{self, *}, bar_left, toolbar_items, toolbar_may_show};
+    use crate::design::toolbar::toolbar_layout;
+    use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn a_narrow_pane_folds_the_toolbar_into_more() {
+        let at = |md, agent, room: f32| {
+            let (v, folded) = toolbar_items(md, agent, room);
+            let w = toolbar_layout(&v.iter().map(|i| i.1).collect::<Vec<_>>()).1;
+            (v.into_iter().map(|i| i.0).collect::<Vec<Tool>>(), folded, w)
+        };
+        // room for all of it: as it always was
+        let (all, none, full) = at(false, false, 2000.);
+        assert_eq!(all, [Turn, Rule, Align, Rule, Bold, Strike, Italic, Underline, Link, Code, Equation, Color, Rule, Comment, More]);
+        assert!(none.is_empty());
+        assert_eq!(at(false, false, full).0, all, "just enough");
+        assert_eq!(at(false, false, full - 1.).1, [Equation], "one point short: one goes");
+        // the narrowest window, the sidebar closed
+        let (v, folded, w) = at(false, false, 480. - 16.);
+        assert_eq!(folded, [Link, Code, Equation], "in the bar's order");
+        assert!(w <= 464. && v.contains(&Bold));
+        // every width down to the least: it fits, nothing is lost, no rule at an end or beside another
+        for (md, agent) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (all, ..) = at(md, agent, 2000.);
+            let least = at(md, agent, 0.).2;
+            for room in (least.ceil() as i32)..700 {
+                let (v, folded, w) = at(md, agent, room as f32);
+                assert!(w <= room as f32, "{w} in {room}");
+                let mut both: Vec<Tool> = v.iter().chain(&folded).copied().filter(|t| *t != Rule).collect();
+                both.sort_by_key(|t| all.iter().position(|a| a == t));
+                assert_eq!(both, all.iter().copied().filter(|t| *t != Rule).collect::<Vec<_>>());
+                assert!(v[0] == Turn && *v.last().unwrap() != Rule && v.windows(2).all(|p| p != [Rule, Rule]), "{v:?}");
+            }
+            assert!(least < 320., "{least}");
+        }
+    }
+
+    /// What never leaves the bar, the order things leave it in, and widths no pane has.
+    #[test]
+    fn the_narrow_toolbar_keeps_its_anchors() {
+        for (md, agent) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (v, folded) = toolbar_items(md, agent, 0.);
+            let stay: Vec<Tool> = v.iter().map(|i| i.0).filter(|t| *t != Rule).collect();
+            let want: Vec<Tool> = [Turn, Color, More, Ask].into_iter().filter(|t| !(md && *t == Color) && (agent || *t != Ask)).collect();
+            assert_eq!(stay, want);
+            assert!(!md || !folded.contains(&Align), "a Markdown page never had it");
+            for room in [-50., f32::NEG_INFINITY] { assert_eq!(toolbar_items(md, agent, room).1, folded, "{room}"); }
+            // narrower never brings one back
+            let mut gone: Vec<Tool> = vec![];
+            for room in (0..900).rev() {
+                let now = toolbar_items(md, agent, room as f32).1;
+                assert!(gone.iter().all(|t| now.contains(t)), "{room}: {gone:?} then {now:?}");
+                gone = now;
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_stays_in_its_own_pane() {
+        let pane = |x: f32, w: f32| Bounds::new(point(px(x), px(40.)), size(px(w), px(600.)));
+        let left = |at: f32, w: f32, p| f32::from(bar_left(px(at), px(w), p, px(8.)));
+        // the pane to the right of a split: over the words, not over the pane on the left
+        assert_eq!(left(1100., 500., pane(700., 700.)), 850.);
+        assert_eq!(left(720., 500., pane(700., 700.)), 708., "the pane's left edge");
+        assert_eq!(left(1390., 500., pane(700., 700.)), 892., "and its right one");
+        assert_eq!(left(1000., 900., pane(700., 700.)), 708., "wider than the pane: from its left");
+        // one pane from the window's edge, as before
+        assert_eq!(left(10., 500., pane(0., 700.)), 8.);
+    }
+
+    #[test]
+    fn toolbar_stays_visible_while_custom_color_field_is_focused() {
+        assert!(toolbar_may_show(true, false, false));
+        assert!(toolbar_may_show(true, false, true));
+        // Clicking "+" moves focus from the editor to the hex field (#726).
+        assert!(toolbar_may_show(false, true, true));
+        // Focus leaving both the editor and the hex field still hides the toolbar.
+        assert!(!toolbar_may_show(false, false, true));
+        assert!(!toolbar_may_show(false, false, false));
+        // Without the custom picker open, a stray focus on the hex field does not show the toolbar.
+        assert!(!toolbar_may_show(false, true, false));
     }
 }

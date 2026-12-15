@@ -380,11 +380,8 @@ fn file_block_from_path(p: &Path) -> Option<Block> {
     Some(Block::new(BlockKind::File(f), RichText::default()))
 }
 
-/// What a video's play does, on its button: Quick Look on the Mac, the system's player elsewhere.
-fn play_hint() -> &'static str {
-    if cfg!(target_os = "macos") { crate::settings::tr("点击播放（快速查看）", "Click to play (Quick Look)") }
-    else { crate::settings::tr("点击用系统播放器播放", "Click to play in your video player") }
-}
+/// What a video's play does, on its button: the system's player.
+fn play_hint() -> &'static str { crate::settings::tr("点击用系统播放器播放", "Click to play in your video player") }
 
 /// Previews the attachment right away (the card's 预览, the video's play).
 fn open_listener(p: Option<PathBuf>, cx: &mut Context<Editor>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
@@ -762,10 +759,13 @@ impl Editor {
         }
     }
 
-    /// 预览 (the eye, 全屏, a video's play): Quick Look, whatever the file is.
+    /// 预览 (the eye, 全屏, a video's play): Quick Look, or the system's player for a video.
     pub(super) fn preview_file(&mut self, p: Option<&Path>, cx: &mut Context<Self>) {
         // (a picture the web build hasn't read yet counts: it is read as it opens)
         match p.filter(|p| p.fs_is_file() || fdl_core::vfs::lazy(p)) {
+            // A video plays in the system's player, on the Mac too: `qlmanage`, a debugging tool, can quit on one
+            // with a crash report over the page and nothing played (#684).
+            Some(p) if cfg!(target_os = "macos") && !crate::devtools::scripted() && p.file_name().and_then(|n| n.to_str()).and_then(preview_of) == Some(Kind::Video) => cx.open_with_system(p),
             // Quick Look is the Mac's (`qlmanage`); elsewhere the system's own app for the file, or
             // the file shown in its folder when opening it would run a program
             Some(p) if cfg!(target_os = "macos") || crate::devtools::scripted() || cfg!(target_family = "wasm") => quick_look(p),
@@ -1228,5 +1228,13 @@ mod tests {
         assert!(!previewable("clip.ogg"));
         assert!(!previewable("archive.zip"));
         assert_eq!(clock(75.4), "01:15");
+    }
+
+    /// #684: the videos the play button opens in the system's player, by name alone; the rest keep Quick Look or no preview.
+    #[test]
+    fn videos_are_told_by_their_names() {
+        use super::preview_of;
+        for n in ["a.mp4", "A.MOV", "录屏 2026.m4v", "a.b.mp4"] { assert!(preview_of(n) == Some(Kind::Video), "{n}") }
+        for n in ["a.mkv", "a.avi", "a.webm", "mp4", "a.mp4.zip", "a.mp3", "a.pdf", "", "a."] { assert!(preview_of(n) != Some(Kind::Video), "{n}") }
     }
 }

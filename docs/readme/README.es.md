@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>Sincroniza gratis con tu propia cuenta de Cloudflare</b>: sin tarjeta de crédito, y el móvil y la web también se conectan. <a href="../../cloud/selfhost/README.md">Alójalo tú mismo en un clic →</a>
+  <b>Sincroniza gratis con tu propia cuenta de Cloudflare</b>: sin tarjeta de crédito, y la web también se conecta. <a href="../../cloud/selfhost/README.md">Alójalo tú mismo en un clic →</a>
 </p>
 
 <p align="center">
@@ -47,7 +47,7 @@
 
 ## Por qué Quiet
 
-**📁 Tus notas son archivos, sin más.** Sin cuenta, sin nube y, por defecto, nada sale a la red (salvo la comprobación opcional de actualizaciones, los recuentos de uso anónimos que la app y la herramienta de línea de comandos `quiet` envían una vez al día —solo recuentos, como cuántas veces se abrió la app, enviados con la versión, el sistema operativo, la arquitectura de CPU y un id aleatorio; mientras no lo cambies, están activados o no según Buscar actualizaciones automáticamente; se desactivan en Ajustes › Red y privacidad › Estadísticas de uso anónimas— y las fuentes que tú provocas: la manuscrita para chino, japonés y coreano la primera vez que una pizarra la necesita, y una fuente de documento descargable cuando la eliges). Cada carpeta de la barra lateral es una carpeta real de tu disco, y cada nota es un archivo con el nombre de su título: `.md` para Markdown y `.xml` para documentos enriquecidos. Sincronízalas con iCloud, Git o lo que prefieras. Si algún día dejas Quiet, tus archivos siguen exactamente donde estaban.
+**📁 Tus notas son archivos, sin más.** Sin cuenta, sin nube y, por defecto, nada sale a la red (salvo la comprobación opcional de actualizaciones, los recuentos de uso anónimos que la app y la herramienta de línea de comandos `quiet` envían una vez al día —solo recuentos, como cuántas veces se abrió la app, enviados con la versión, el sistema operativo, la arquitectura de CPU y un id aleatorio; mientras no lo cambies, están activados o no según Buscar actualizaciones automáticamente; se desactivan en Ajustes › Red y privacidad › Estadísticas de uso anónimas—, un informe de fallo la próxima vez que Quiet se abre tras cerrarse por un error —solo dónde falló, la versión y el sistema, nunca tus documentos; se desactiva en Ajustes › Red y privacidad › Enviar informes de fallos— y las fuentes que tú provocas: la manuscrita para chino, japonés y coreano la primera vez que una pizarra la necesita, y una fuente de documento descargable cuando la eliges). Cada carpeta de la barra lateral es una carpeta real de tu disco, y cada nota es un archivo con el nombre de su título: `.md` para Markdown y `.xml` para documentos enriquecidos. Sincronízalas con iCloud, Git o lo que prefieras. Si algún día dejas Quiet, tus archivos siguen exactamente donde estaban.
 
 **⚡ Nativa, y rápida.** Toda la interfaz la dibujan en la GPU Rust y [GPUI](https://www.gpui.rs/). Sin Electron, sin WebView. En una nota de un millón de caracteres, escribir cuesta unos 5 ms por fotograma, y una pantalla de 120 Hz da 8,3.
 
@@ -142,7 +142,7 @@ En el primer arranque, Quiet abre directamente una carpeta **Quiet Notes** en tu
 ¿Prefieres no usar una cuenta de Quiet? Pon el servicio de sincronización de Quiet en tu propia cuenta de Cloudflare. El plan gratuito basta, no hace falta cuenta de Quiet ni inicio de sesión con Google, y tus archivos solo pasan por tu cuenta.
 
 1. En Quiet, en un ordenador, abre Ajustes › Sincronización › **Tu propio servidor** › Desplegar en Cloudflare. **Abrir Cloudflare** crea un token de API con los permisos ya puestos. Pégalo y elige **Desplegar**. Tarda unos 20 segundos y el ordenador queda conectado.
-2. Para un móvil, elige **Añadir dispositivo** en el ordenador y escanea el código QR con la cámara. En otro ordenador, pega en la misma página el enlace que da Añadir dispositivo.
+2. En otro ordenador, elige **Añadir dispositivo** en este y pega en la misma página el enlace que da.
 
 En China continental, `workers.dev` no es accesible: al desplegar, indica un nombre de host de un dominio que tengas en Cloudflare. Desde la línea de comandos: `quiet sync deploy --token-stdin < token.txt` y luego `quiet sync pair`. También hay un botón [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost), y los detalles están en [cloud/selfhost](../../cloud/selfhost/README.md).
 
@@ -174,10 +174,13 @@ Gracias a todas las personas que han ayudado a construir Quiet. Los issues son b
 
 ## Novedades recientes
 
+- **0.2.12** (14 dic): una línea [TOC] muestra el índice; marca por dónde lees; el texto de derecha a izquierda (árabe y otros) se ve bien; nuevos ajustes de edición opcionales; nada se sale de la pantalla en ventanas estrechas.
+  - **Escritura**: tres interruptores en Ajustes › Edición, desactivados por defecto: calcular sumas tras = (#570), cursor suave (#672) y números de página al imprimir o exportar a PDF (#689); una línea con solo [TOC] muestra el índice del documento (#709); las fórmulas en línea toman el tamaño del texto que las rodea (#677).
+  - **Lectura**: «…» › Ver › Marcar posición, con Volver a la marca al desplazarte (#710); al salir se guarda dónde leías (#680); el menú «…» tiene como mucho dos niveles.
+  - **Diseño**: en texto de derecha a izquierda, citas, avisos y viñetas van a la derecha, el código sigue de izquierda a derecha y las exportaciones llevan la dirección; abrir la barra lateral junto al borde derecho ya no saca la ventana de la pantalla, y la barra flotante de un panel estrecho pasa lo que no cabe a Más (#697); la barra lateral se desliza con Animación en Alta.
+  - **Además**: las tablas de datos filtran por los últimos o próximos N días (#610); las tablas largas se desplazan con fluidez; los WebP animados se mueven (#674); los vídeos se abren en el reproductor del Mac (#684); una barra invertida al final de una línea de Markdown es un salto de línea (#676); ⌘B e ⌘I funcionan en Vim (#719); en Linux las ventanas cambian de tamaño desde sus bordes (#704).
+- **0.2.11** (13 dic): abrir una pizarra ya no cierra Quiet en macOS 26 y 27; recordatorios en Windows y Linux; corrector ortográfico desactivado por defecto; las actualizaciones reinician en un instante; también se pueden fijar carpetas.
 - **0.2.10** (11 dic): cifrar una biblioteca grande ya no agota el tiempo ni vuelve a empezar; botón de orden en la barra lateral con Carpetas primero; menús de la página de carpeta más ordenados; código de recuperación de letras y números.
-  - **Sincronización**: el cifrado de extremo a extremo de una biblioteca grande avanza por tandas y sigue donde se quedó; Espacio en la nube muestra la copia de ese paso como Subidas sin terminar en vez de historial, y una carpeta de más de la mitad de tu espacio ya no se queda a medias; el código de recuperación tiene 28 letras y números (las 24 palabras que guardaste siguen valiendo).
-  - **Barra lateral y carpetas**: botón de orden arriba en la barra lateral, las carpetas principales siguen el orden y Carpetas primero viene activado (gracias @jsongo, #646); el «…» de la página de carpeta ya no repite Ordenar, y las vistas son Cuadrícula, Lista, Tabla y Mosaico.
-  - **Además**: pegar desde DeepSeek y otros chats de IA en la web ya no añade líneas en blanco y conserva código, tablas y fórmulas; el «+» azul de una tabla solo aparece en el borde bajo el puntero; una forma con tamaño o posición no válidos ya no bloquea la pizarra; los emoji de teclas y compuestos se ven bien en Windows; Android dibuja los iconos en dispositivos solo con OpenGL ES y abre el teclado de correo al iniciar sesión; 153 textos más en vietnamita (gracias @dung997tb, #578).
 - **0.2.9** (11 dic): corrección urgente de la 0.2.8: las carpetas cuyo paso al cifrado se interrumpió vuelven a sincronizarse, y las atascadas se recuperan solas; los gráficos y diagramas Mermaid en el borde de un marco ya no se recortan; la línea de comandos muestra los nombres de las carpetas cifradas.
 - **0.2.8** (11 dic): sincronización gratis con tu propia cuenta de Cloudflare; plugins para Codex y Claude; pizarras a la par de Excalidraw; sincronización en la nube cifrada de extremo a extremo por defecto; imágenes SVG y ancho de imagen en un clic; plantillas; un .deb para Linux y una versión portable para Windows.
 - **0.2.7** (11 dic): bandeja del sistema en Windows y Linux; emoji Fluent 3D en todos los escritorios; un nombre y una imagen propios; un panel de comentarios que se abre cuando hace falta, con comentarios al pasar el puntero; novedades con opción de volver a una versión anterior; los archivos Markdown abiertos desde fuera se abren en una pestaña.

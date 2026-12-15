@@ -110,7 +110,7 @@ impl Editor {
                 TableEvent::Shown => {
                     let Some(BlockKind::DataTable(old)) = e.core.block(id).map(|b| b.kind.clone()) else { return };
                     let (table, shown) = view.read(cx).shown(cx);
-                    let new = TableRef { src: old.src.clone(), table, view: shown, height: view.read(cx).height, width: old.width };
+                    let new = TableRef { table, view: shown, height: view.read(cx).height, ..old };
                     if !e.table_file && e.core.set_table_ref(id, new) { e.changed_preserving_viewport(window, cx); }
                 }
                 // 笔记 cells: the workspace opens, lists and keeps the notes
@@ -246,6 +246,11 @@ impl Editor {
     /// Keep what the page's tables have in progress (a cell being edited): the page is being saved or left.
     pub fn commit_tables(&mut self, cx: &mut Context<Self>) {
         for (view, _) in self.datatables.views.values() { view.update(cx, |v, cx| v.commit_pending(cx)); }
+    }
+
+    /// Keep the notes typed in the tables' record panels, a cell being edited left as it is (`Workspace::flush_in_use`).
+    pub fn save_table_notes(&mut self, cx: &mut Context<Self>) {
+        for (view, _) in self.datatables.views.values() { view.update(cx, crate::table::save_notes); }
     }
 
     /// ⌘F with a 数据库 in front: its own 查找 (the table full-pane, a database file's page, or a table

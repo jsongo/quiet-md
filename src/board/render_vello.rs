@@ -286,7 +286,7 @@ fn shape(t: &dl::TextRun, zoom: f32, window: &Window) -> VText {
         if l.text.is_empty() { continue; }
         let lay = window.text_system().layout_line(&l.text, px(size), &runs(&l.text, t.font_family, gpui::black()), None);
         let w = f32::from(lay.width) as f64 * k;
-        let x = match t.align { TextAlign::Left => l.x, TextAlign::Center => l.x - w / 2., TextAlign::Right => l.x - w };
+        let x = match t.align { TextAlign::Left if t.rtl => l.x - w, TextAlign::Left => l.x, TextAlign::Center => l.x - w / 2., TextAlign::Right => l.x - w };
         let base = l.baseline;
         for r in &lay.runs {
             let gs = r.glyphs.iter().filter(|g| !g.is_emoji).map(|g| (g.id, [x + f32::from(g.position.x) as f64 * k, base + f32::from(g.position.y) as f64 * k]));

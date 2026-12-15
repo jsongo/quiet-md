@@ -1356,4 +1356,32 @@ mod board {
         let n = get(&scene, &nid);
         assert_eq!((n.width, n.x), (STICKY_NOTE_MIN_SIZE, 100. - STICKY_NOTE_MIN_SIZE));
     }
+
+    #[test]
+    fn rtl_text_aligns_right_in_display_svg_and_caret() {
+        use fdl_core::board::color::Rgba;
+        use fdl_core::board::display::{Paint, text_run};
+        use fdl_core::board::export_svg::{SvgExportOpts, export_to_svg};
+        use fdl_core::board::text_edit::{TextBox, caret_index_at};
+        use std::collections::BTreeMap;
+
+        let run = text_run("مرحبا", 200., 5, 20., 1.25, TextAlign::Left, Paint::Color(Rgba::rgb(0, 0, 0)));
+        assert!(run.rtl);
+        assert_eq!(run.lines[0].x, 200.);
+        let ltr = text_run("hello", 200., 5, 20., 1.25, TextAlign::Left, Paint::Color(Rgba::rgb(0, 0, 0)));
+        assert!(!ltr.rtl);
+        assert_eq!(ltr.lines[0].x, 0.);
+
+        // SVG export puts text-anchor="end" at x = width (not x = 0).
+        let mut el = new_text_element(TextOpts { text: "مرحبا".into(), text_align: Some(TextAlign::Left), ..Default::default() }, ElementOpts::at(10., 20.), M);
+        el.width = 200.;
+        let svg = export_to_svg(&[el], &BTreeMap::new(), M, &SvgExportOpts::default());
+        assert!(svg.contains(r#"x="200""#), "{svg}");
+        assert!(svg.contains(r#"text-anchor="end""#), "{svg}");
+        assert!(svg.contains(r#"direction="rtl""#), "{svg}");
+
+        // Clicking near the right edge of a left-aligned RTL box lands at byte 0.
+        let tb = TextBox { x: 0., y: 0., width: 200., height: 25., angle: 0., align: TextAlign::Left, font: Font { size: 20., family: 5 }, line_height_px: 25. };
+        assert_eq!(caret_index_at(M, &tb, "مرحبا", [199., 10.], false), 0);
+    }
 }

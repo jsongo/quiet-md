@@ -155,9 +155,14 @@ fn remove_cond(v: &mut TableView, kind: Kind, i: usize, window: &mut Window, cx:
 fn sync_inputs(v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>) {
     let Some(kind) = panel_mut(v).map(|p| p.kind) else { return };
     if !matches!(kind, Kind::Filter | Kind::Color) { return; }
-    let want: Vec<(String, bool)> = peek(v, cx, |t, view| {
+    let want: Vec<(String, &'static str)> = peek(v, cx, |t, view| {
         let n = if kind == Kind::Color { view.opts.colors.len() } else { view.opts.filter.conds.len() };
-        (0..n).map(|i| { let c = cond(view, kind, i); (c.map(|c| c.value.clone()).unwrap_or_default(), c.and_then(|c| t.field(c.field)).is_some_and(|f| f.ty.is_date())) }).collect()
+        (0..n).map(|i| { 
+            let Some(c) = cond(view, kind, i) else { return (String::new(), "请输入") };
+            if !t.field(c.field).is_some_and(|f| f.ty.is_date()) { (c.value.clone(), "请输入") }
+            else if let Some(n) = c.days() { (if n == Cond::NO_DAYS { String::new() } else { c.value.clone() }, "天数") }
+            else { (c.value.clone(), "yyyy/mm/dd") }
+        }).collect()
     }).unwrap_or_default();
     let mut inputs = panel_mut(v).map(|p| std::mem::take(&mut p.inputs)).unwrap_or_default();
     inputs.truncate(want.len());
@@ -166,8 +171,8 @@ fn sync_inputs(v: &mut TableView, window: &mut Window, cx: &mut Context<TableVie
         let sub = cx.subscribe_in(&input, window, input_event);
         inputs.push((input, sub));
     }
-    for ((input, _), (text, date)) in inputs.iter().zip(&want) {
-        input.update(cx, |t, cx| { t.set_placeholder(if *date { "yyyy/mm/dd" } else { "请输入" }, cx); if t.text != *text { t.set_text(text, cx); } });
+    for ((input, _), (text, hint)) in inputs.iter().zip(&want) {
+        input.update(cx, |t, cx| { t.set_placeholder(*hint, cx); if t.text != *text { t.set_text(text, cx); } });
     }
     if let Some(p) = panel_mut(v) { p.inputs = inputs; }
 }
@@ -178,7 +183,9 @@ fn input_event(v: &mut TableView, input: &Entity<TextField>, ev: &TextFieldEvent
         TextFieldEvent::Cancel => v.close_popup(window, cx),
         TextFieldEvent::Changed => {
             let Some((kind, i)) = panel_mut(v).and_then(|p| Some((p.kind, p.inputs.iter().position(|(e, _)| e == input)?))) else { return };
-            let text = input.read(cx).text.clone();
+            let mut text = input.read(cx).text.clone();
+            // 过去 / 未来 N 天内 with its box emptied waits for a number: it isn't the 7 days an empty value means
+            if text.trim().is_empty() && peek(v, cx, |_, view| cond(view, kind, i).is_some_and(|c| c.days().is_some())) == Some(true) { text = Cond::NO_DAYS.into(); }
             if peek(v, cx, |_, view| cond(view, kind, i).is_some_and(|c| c.value != text)) == Some(true) {
                 v.edit_view(cx, |view| if let Some(c) = cond_mut(view, kind, i) { c.value = text; });
             }
@@ -260,6 +267,11 @@ fn op_label(op: FilterOp) -> String {
     label(match op { FilterOp::Gt => "大于", FilterOp::Ge => "大于或等于", FilterOp::Lt => "小于", FilterOp::Le => "小于或等于", op => op.label() })
 }
 
+/// A relative day's words; `days`: the 7 is a number typed beside it.
+fn ref_label(d: DateRef, days: bool) -> &'static str {
+    match d { DateRef::Past7 if days => "过去 N 天内", DateRef::Next7 if days => "未来 N 天内", d => d.label() }
+}
+
 /// 分组 / 排序's two directions, worded by what the field holds.
 fn order_words(ty: Option<FieldType>) -> (&'static str, &'static str) {
     match ty {
@@ -307,11 +319,20 @@ fn cond_controls(t: &Table, kind: Kind, i: usize, c: &Cond, panel: &Panel, field
         return row.child({ let (mk, at) = TableView::mark(); pick_box(("tb-pc-opts", i), body).child(mk).flex_1().min_w_0().on_click(cx.listener(move |v, _: &ClickEvent, _, cx| pick_options(v, kind, i, at.get(), cx))) });
     }
     if f.ty.is_date() {
-        let (cur, exact, near) = (c.date, c.date == DateRef::Exact, matches!(c.op, FilterOp::Before | FilterOp::After));
-        let row = row.child({ let (mk, at) = TableView::mark(); select_box(("tb-pc-date", i), label(cur.label())).child(mk).map(|d| if exact { d.flex_none().w(px(104.)) } else { d.flex_1().min_w_0() }).on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-            let refs: &'static [DateRef] = if near { &DateRef::ALL[..4] } else { DateRef::ALL };
-            let items = refs.iter().map(|r| DropItem::new(label(r.label())).on(*r == cur)).collect();
-            v.open_dropdown(at.get(), 160., items, move |v, k, window, cx| if let Some(r) = refs.get(k).copied() { set_cond(v, kind, i, window, cx, |c| c.date = r) }, cx);
+        let (days, near) = (c.days().is_some(), matches!(c.op, FilterOp::Before | FilterOp::After));
+        let exact = c.date == DateRef::Exact || days;
+        let row = row.child({ let (mk, at) = TableView::mark(); select_box(("tb-pc-date", i), label(ref_label(c.date, days))).child(mk).map(|d| if exact { d.flex_none().w(px(if days { 132. } else { 104. })) } else { d.flex_1().min_w_0() }).on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+            let Some((cur, value)) = peek(v, cx, |_, view| cond(view, kind, i).map(|c| ((c.date, c.days().is_some()), c.value.clone()))).flatten() else { return };
+            let mut refs: Vec<(DateRef, bool)> = if near { &DateRef::ALL[..4] } else { DateRef::ALL }.iter().map(|r| (*r, false)).collect();
+            if !near { refs.extend([(DateRef::Past7, true), (DateRef::Next7, true)]); }
+            let items = refs.iter().map(|r| DropItem::new(label(ref_label(r.0, r.1))).on(*r == cur)).collect();
+            v.open_dropdown(at.get(), 160., items, move |v, k, window, cx| if let Some((date, days)) = refs.get(k).copied() {
+                set_cond(v, kind, i, window, cx, |c| {
+                    // a number of days carries over between the two, a day stays for 具体日期 to come back to
+                    c.value = match (days, cur.1) { (true, false) => "14".into(), (false, true) => String::new(), _ => value.clone() };
+                    c.date = date;
+                });
+            }, cx);
         })) });
         return if exact { typed(row) } else { row };
     }

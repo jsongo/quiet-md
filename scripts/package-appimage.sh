@@ -21,14 +21,6 @@ echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $tool" |
 chmod +x "$tool"
 appdir="$stage/Quiet.AppDir"
 mkdir -p "$appdir/usr/share/doc/quiet-md"
-# The web build for Quiet in an agent's side panel, where `quiet mcp --app` looks (../share/quiet/web beside usr/bin/quiet):
-# QUIET_WEB_BUILD, else web/build.sh (wasm-bindgen-cli, wasm-opt, zsh); WEB_PANEL=0 leaves it out (fetched on first use).
-if [ "${WEB_PANEL:-1}" != 0 ]; then
-  web="${QUIET_WEB_BUILD:-$stage/web}"
-  [ -n "${QUIET_WEB_BUILD:-}" ] || zsh web/build.sh "$web" >/dev/null
-  mkdir -p "$appdir/usr/share/quiet" && cp -R "$web" "$appdir/usr/share/quiet/web"
-  rm -rf "$appdir/usr/share/quiet/web/libraries" "$appdir/usr/share/quiet/web/index.html"
-fi
 cp LICENSE THIRD_PARTY.md "$appdir/usr/share/doc/quiet-md/"
 mkdir -p "$appdir/usr/share/X11"
 cp -a /usr/share/X11/locale "$appdir/usr/share/X11/"
@@ -37,19 +29,42 @@ for package in libxkbcommon0 libxkbcommon-x11-0 libxau6 libxdmcp6 libxcb-xkb1 li
   install -Dm644 "/usr/share/doc/$package/copyright" "$appdir/usr/share/doc/$package/copyright"
 done
 convert assets/branding/app-icon.png -resize 512x512 "$stage/com.s1dashu.quietmd.png"
+desktop="$stage/com.s1dashu.quietmd.desktop"
+cat packaging/linux/com.s1dashu.quietmd.desktop - <<DESKTOP > "$desktop"
+X-AppImage-Name=Quiet
+X-AppImage-Version=$version
+X-AppImage-Arch=x86_64
+X-AppImage-Homepage=https://github.com/s1dashu/quiet-md
+X-AppImage-UpdateURL=https://github.com/s1dashu/quiet-md
+DESKTOP
+update_info="gh-releases-zsync|s1dashu|quiet-md|latest|quiet-md-*-x86_64.AppImage.zsync"
 export APPIMAGE_EXTRACT_AND_RUN=1
 export OUTPUT="$out/quiet-md-$version-x86_64.AppImage"
 export VERSION="$version"
+export LDAI_UPDATE_INFORMATION="$update_info"
 "$tool" --appdir "$appdir" --executable "${CARGO_TARGET_DIR:-target}/dist/quiet_md" --executable "${CARGO_TARGET_DIR:-target}/dist/quiet" \
-  --desktop-file packaging/linux/com.s1dashu.quietmd.desktop \
+  --desktop-file "$desktop" \
   --icon-file "$stage/com.s1dashu.quietmd.png" --custom-apprun packaging/linux/AppRun --output appimage
 chmod +x "$OUTPUT"
+if [ ! -f "$OUTPUT.zsync" ]; then
+  if [ -f "$(basename "$OUTPUT").zsync" ]; then
+    mv "$(basename "$OUTPUT").zsync" "$OUTPUT.zsync"
+  else
+    (cd "$out" && zsyncmake -u "$(basename "$OUTPUT")" "$(basename "$OUTPUT")")
+  fi
+fi
+test -s "$OUTPUT.zsync"
+readelf -p .upd_info "$OUTPUT" | grep -qF "$update_info"
 # Inspect the packaged payload, not only the original executable.
 (cd "$stage" && "$OUTPUT" --appimage-extract >/dev/null)
 test -x "$stage/squashfs-root/AppRun"
+for line in "X-AppImage-Name=Quiet" "X-AppImage-Version=$version" "X-AppImage-Arch=x86_64" \
+  "X-AppImage-Homepage=https://github.com/s1dashu/quiet-md" "X-AppImage-UpdateURL=https://github.com/s1dashu/quiet-md"; do
+  grep -qxF "$line" "$stage/squashfs-root/com.s1dashu.quietmd.desktop" \
+    || { echo "Missing desktop metadata: $line" >&2; exit 1; }
+done
 # The CLI inside, reached through a link named quiet and through --cli.
 test -x "$stage/squashfs-root/usr/bin/quiet"
-[ "${WEB_PANEL:-1}" = 0 ] || test -f "$stage/squashfs-root/usr/share/quiet/web/quiet_md_bg.wasm"
 ln -s "$OUTPUT" "$stage/quiet"
 QUIET_NO_TELEMETRY=1 "$stage/quiet" version | grep -q '^quiet '
 QUIET_NO_TELEMETRY=1 "$OUTPUT" --cli version | grep -q '^quiet '

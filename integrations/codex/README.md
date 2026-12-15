@@ -44,8 +44,8 @@ How it works: [PANEL.md](PANEL.md).
 
 ## Install (local, for testing)
 
-1. The web build: `web/build.sh <dir>` (or `FAST=1`). A Quiet.app built with `WEB_PANEL=1
-   scripts/release.sh` carries it in `Contents/Resources/web`, where `quiet mcp --app` looks by default.
+1. The web build: `quiet mcp --app` fetches the published one (PANEL.md, "The web build"); for your own,
+   `web/build.sh <dir>` (or `FAST=1`) and `QUIET_WEB_DIR` (step 3).
 2. The `quiet` command: Quiet's 设置 › 连接 Agent installs it in `~/.local/bin`, or `cargo build
    --release -p quiet_cli` and set `QUIET_BIN`.
 3. To use a build folder or a test library, add an `env` to the server in `plugins/quiet/.mcp.json`

@@ -274,6 +274,37 @@ impl VimState {
         Some(ra..rb)
     }
 
+    /// What ⌘B and the other format keys work on outside Insert: the Visual selection with the character under the
+    /// caret (whole lines in `V`), else the word the caret is on. None in Insert, and on a blank.
+    pub fn format_range(&self, core: &Core) -> Option<Selection> {
+        let (a, b) = match self.mode {
+            VimMode::Insert => return None,
+            VimMode::Normal => resolve_text_object(core, 'w', true).filter(|(a, b)| core.text_of(a.block).is_some_and(|t| !t.text[a.offset..b.offset].trim().is_empty()))?,
+            VimMode::VisualChar | VimMode::VisualLine => {
+                let (a, b) = order_pair(core, core.sel.anchor, core.sel.head);
+                if self.mode == VimMode::VisualLine { (line_start_pos(core, a), line_end_pos(core, b)) } else { (a, inclusive_visual_end(core, a, b)) }
+            }
+        };
+        (a != b).then_some(Selection { anchor: a, head: b })
+    }
+
+    /// `f` with the selection on [`format_range`](Self::format_range), which goes back to what it was after: Visual stays
+    /// up, so ⌘B then ⌘I make it both. In Insert `f` as it is; with nothing to format, nothing.
+    pub fn format(&mut self, core: &mut Core, f: impl FnOnce(&mut Core)) {
+        if self.mode == VimMode::Insert { return f(core) }
+        self.clear_pending();
+        let Some(range) = self.format_range(core) else { return };
+        let was = std::mem::replace(&mut core.sel, range);
+        f(core);
+        core.sel = was;
+    }
+
+    /// After an undo or redo by ⌘Z / ⌘⇧Z: Normal has no selection, so the caret is where the change starts, as after `u`.
+    pub fn after_undo(&self, core: &mut Core) {
+        if self.mode == VimMode::Normal && !core.sel.is_collapsed() && core.block_sel.is_none() && core.cell_sel.is_none() { core.sel = Selection::caret(core.ordered().0); }
+        if self.mode == VimMode::Normal { self.clamp_normal_caret(core); }
+    }
+
     pub fn clear_pending(&mut self) {
         self.count = None;
         self.op_count = None;
@@ -2324,16 +2355,19 @@ fn indent_code_lines(core: &mut Core, a: Pos, b: Pos, indent: bool) {
     // A range running past the code block (`>j` on its last line) indents to the block's end.
     let le = if b.block == a.block { line_bounds(&t, b.offset.min(t.len())).1 } else { t.len() }.max(ls);
     let slice = &t[ls..le];
-    // Four spaces a level; empty lines stay empty (as Vim's `>`), `<` takes a tab too.
+    // A level as 设置 › 编辑 › 代码缩进 says (four spaces unless set); empty lines stay empty (as
+    // Vim's `>`), `<` takes a tab or up to a level of spaces.
+    let unit = core.typing.indent();
+    let w = unit.len().max(2);
     let out: String = slice
         .split('\n')
         .map(|line| {
             if indent {
-                if line.is_empty() { String::new() } else { format!("    {line}") }
+                if line.is_empty() { String::new() } else { format!("{unit}{line}") }
             } else if let Some(rest) = line.strip_prefix('\t') {
                 rest.to_string()
             } else {
-                let n = line.chars().take(4).take_while(|c| *c == ' ').count();
+                let n = line.chars().take(if unit == "\t" { 4 } else { w }).take_while(|c| *c == ' ').count();
                 line[n..].to_string()
             }
         })
@@ -2542,7 +2576,7 @@ mod tests {
     fn code_block_logical_line_dd_and_o() {
         let mut core = Core::new(Document {
             title: RichText::plain("T"),
-            blocks: vec![Block::new(BlockKind::Code { lang: "rust".into(), caption: None, wrap: false, show_code: false, raw: false }, RichText::plain("  let a = 1;\n  let b = 2;"))],
+            blocks: vec![Block::new(BlockKind::Code { lang: "rust".into(), caption: None, wrap: false, show_code: false, raw: false, lines: true }, RichText::plain("  let a = 1;\n  let b = 2;"))],
             ..Default::default()
         });
         let id = core.doc.blocks[0].id;

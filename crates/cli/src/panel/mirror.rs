@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -20,6 +21,9 @@ const REMOTE_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif",
 const LEASE: Duration = Duration::from_secs(30);
 /// A whole look at the disk, besides the watched changes: what a watcher may have missed (none: every tick).
 const WHOLE: Duration = Duration::from_secs(30);
+/// How long a lock waits for the watcher to tell what came before it (`Mirror::told`; a few ms, more on a busy
+/// computer). Not told by then, the whole disk is looked at.
+const TOLD: Duration = Duration::from_secs(1);
 
 pub struct Mount { pub virt: String, pub real: PathBuf, pub rw: bool, kind: MountKind, canon: PathBuf }
 #[derive(Clone, Copy, PartialEq)]
@@ -39,7 +43,15 @@ struct State {
 
 /// What the watcher saw change since the last look: virtual paths, or everything (it lost track).
 #[derive(Default)]
-struct Dirty { paths: BTreeSet<String>, all: bool }
+struct Dirty { paths: BTreeSet<String>, all: bool, marks: HashMap<u64, bool> }
+
+/// The names of the files `Mirror::told` writes in the local data's `locks/` (never listed: no library's key).
+const MARK: &str = ".panel-mark-";
+
+fn mark_name(pid: u32, n: u64) -> String { format!("{MARK}{pid}-{n}") }
+
+/// The mark file `name` is, if this process wrote it: Codex's panel and Claude's share the local data.
+fn own_mark(name: &str) -> Option<u64> { name.strip_prefix(MARK)?.strip_prefix(&format!("{}-", std::process::id()))?.parse().ok() }
 
 pub struct Mirror {
     pub mounts: Vec<Mount>,
@@ -49,6 +61,10 @@ pub struct Mirror {
     owners: Vec<(String, Vec<String>)>,
     state: Mutex<State>,
     dirty: Arc<Mutex<Dirty>>,
+    /// The watcher told of a mark (`told`).
+    marked: Arc<Condvar>,
+    /// Every folder watched is on the local data's disk, with one queue of changes for them all: a mark comes after them.
+    in_order: bool,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     whole_at: Mutex<Instant>,
     moved: Condvar,
@@ -65,6 +81,20 @@ impl From<std::io::Error> for Fail {
 pub fn virt_of(p: &Path) -> String {
     let s = p.to_string_lossy();
     if cfg!(windows) { format!("/{}", s.replace('\\', "/")) } else { s.into_owned() }
+}
+
+/// Whether the changes of every mount come through one queue, in order: on one disk. Not on Windows, where each
+/// folder watched has its own.
+fn one_queue(mounts: &[Mount]) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut disks = mounts.iter().filter_map(|m| fs::metadata(&m.real).ok()).map(|m| m.dev());
+        let first = disks.next();
+        disks.all(|d| Some(d) == first)
+    }
+    #[cfg(not(unix))]
+    { let _ = mounts; false }
 }
 
 /// `<mtime ns>-<size>` of a file, `-` when there is none.
@@ -104,7 +134,10 @@ impl Mirror {
             keys.extend(mine.iter().cloned());
             owners.push((virt_of(p), mine));
         }
-        let m = Mirror { mounts, keys, owners, state: Mutex::new(State::default()), dirty: Arc::default(), watcher: Mutex::new(None), whole_at: Mutex::new(Instant::now()), moved: Condvar::new(), locks: Mutex::new(HashMap::new()) };
+        // there before it is watched, for the marks
+        if let Some(l) = mounts.iter().find(|m| m.kind == MountKind::Local) { let _ = fs::create_dir_all(l.real.join("locks")); }
+        let in_order = one_queue(&mounts);
+        let m = Mirror { mounts, keys, owners, state: Mutex::new(State::default()), dirty: Arc::default(), marked: Arc::default(), in_order, watcher: Mutex::new(None), whole_at: Mutex::new(Instant::now()), moved: Condvar::new(), locks: Mutex::new(HashMap::new()) };
         // Watching before the first look: nothing changed meanwhile is missed.
         *m.watcher.lock().unwrap_or_else(|e| e.into_inner()) = m.watch();
         { let mut st = m.st(); m.apply(&mut st, None, None); }
@@ -116,7 +149,7 @@ impl Mirror {
     fn watch(&self) -> Option<notify::RecommendedWatcher> {
         use notify::Watcher;
         let roots: Vec<(PathBuf, PathBuf, String)> = self.mounts.iter().map(|m| (m.canon.clone(), m.real.clone(), m.virt.clone())).collect();
-        let dirty = self.dirty.clone();
+        let (dirty, marked) = (self.dirty.clone(), self.marked.clone());
         let mut w = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
             let mut d = dirty.lock().unwrap_or_else(|e| e.into_inner());
             let e = match r { Ok(e) => e, Err(_) => { d.all = true; return } };
@@ -124,6 +157,10 @@ impl Mirror {
             if matches!(e.kind, notify::EventKind::Access(k) if k != notify::event::AccessKind::Close(notify::event::AccessMode::Write)) { return }
             if e.need_rescan() { d.all = true; return }
             for p in &e.paths {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()).filter(|n| n.starts_with(MARK)) {
+                    if let Some(m) = own_mark(name).and_then(|n| d.marks.get_mut(&n)) { *m = true; marked.notify_all(); }
+                    continue
+                }
                 // the longest root holding it (a top-level folder can sit inside another)
                 let hit = roots.iter().filter_map(|(c, r, v)| p.strip_prefix(c).or_else(|_| p.strip_prefix(r)).ok().map(|rest| (c.as_os_str().len(), v, rest))).max_by_key(|h| h.0);
                 let Some((_, v, rest)) = hit else { continue };
@@ -133,6 +170,24 @@ impl Mirror {
         }).ok()?;
         for m in &self.mounts { if m.real.is_dir() && w.watch(&m.real, notify::RecursiveMode::Recursive).is_err() { return None } }
         Some(w)
+    }
+
+    /// Wait until the watcher has told every change made before now: it tells them in the order they were made, so
+    /// a file written now and told of means all those before it were (as Watchman does). False: it wasn't told in time.
+    fn told(&self) -> bool {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let Some(l) = self.mounts.iter().find(|m| m.kind == MountKind::Local) else { return false };
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mark = l.real.join("locks").join(mark_name(std::process::id(), n));
+        let dirty = || self.dirty.lock().unwrap_or_else(|e| e.into_inner());
+        dirty().marks.insert(n, false);
+        let made = fs::write(&mark, "").is_ok();
+        let mut d = dirty();
+        if made { d = self.marked.wait_timeout_while(d, TOLD, |d| !d.all && d.marks.get(&n) == Some(&false)).unwrap_or_else(|e| e.into_inner()).0; }
+        let told = d.marks.remove(&n) == Some(true);
+        drop(d);
+        let _ = fs::remove_file(&mark);
+        told
     }
 
     fn st(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -473,14 +528,15 @@ impl Mirror {
             }
             self.locks.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (f, Instant::now()));
         }
-        // The watcher tells a change a few ms after it is made (FSEvents): what was written just before the
-        // lock was had is given that long to be told.
-        if self.watcher.lock().unwrap_or_else(|e| e.into_inner()).is_some() { std::thread::sleep(Duration::from_millis(25)); }
+        // The watcher tells a change a while after it is made (FSEvents: mostly a few ms, over 25 now and then,
+        // 300 on a busy Mac): what was written before the lock was had is waited for. Where a mark can't say that
+        // it all came (`one_queue`), it is given those 25 ms.
+        let mut watched = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if watched && self.in_order { watched = self.told() } else if watched { std::thread::sleep(Duration::from_millis(25)); }
         let mut st = self.st();
         // What changed on disk until now: what the watcher saw, and the library's own records (its
         // index, metadata) looked at whole, for a change the watcher hasn't told yet (its owner wrote
         // them under this lock just before letting go). Without a watcher, or one that lost track, all.
-        let watched = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if watched && !self.dirty.lock().unwrap_or_else(|e| e.into_inner()).all {
             self.settle(&mut st);
             let name = p.rsplit('/').next().unwrap_or("");
@@ -488,8 +544,9 @@ impl Mirror {
                 if names.iter().any(|k| name.starts_with(&format!("{k}."))) { self.apply(&mut st, Some(&format!("{top}/{}", fdl_core::store::INTERNAL)), None); }
             }
         } else {
+            // forgotten before the look: what the watcher notes during it is looked at again
+            { let mut d = self.dirty.lock().unwrap_or_else(|e| e.into_inner()); (d.paths, d.all) = (BTreeSet::new(), false); }
             self.apply(&mut st, None, None);
-            *self.dirty.lock().unwrap_or_else(|e| e.into_inner()) = Dirty::default();
         }
         let list = Self::since(&st, client, since);
         let seq = st.seq;
@@ -566,5 +623,52 @@ mod tests {
         let (b, _) = m.changes("x", n, Duration::from_millis(100));
         assert!(paths(&b).iter().all(|(_, p)| p != &v("c.md")), "{:?}", paths(&b));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A lock's answer holds what was written anywhere in the library just before it, however late the watcher
+    /// tells it (a fixed 25 ms was too short about once in a hundred on a busy Mac); the marks are never listed or left.
+    #[test]
+    fn a_lock_sees_what_came_before_it() {
+        let d = fdl_core::vfs::TestDir::new("quiet-mirror-lock");
+        let top = d.join("top");
+        for i in 0..20 { fs::create_dir_all(top.join(format!("f{i}"))).unwrap(); }
+        let m = Mirror::new(&[("k".into(), top.clone())], d.join("local"), d.join("settings"));
+        let mut since = m.cursor();
+        for r in 0..200 {
+            let rel = format!("f{}/n{}.md", r * 7 % 20, r % 50);
+            fs::write(top.join(&rel), format!("text {r}")).unwrap();
+            let Ok(Some((b, n))) = m.lock("x", "/tmp/quiet-md/locks/other.lock", since, Duration::ZERO) else { panic!("no lock") };
+            let got = paths(&b);
+            assert!(got.contains(&(1, format!("{}/{rel}", virt_of(&top)))), "{r}: {got:?}");
+            assert!(!got.iter().any(|(_, p)| p.contains(MARK)), "{got:?}");
+            since = n;
+            m.unlock("x", "/tmp/quiet-md/locks/other.lock");
+        }
+        assert!(!paths(&m.snapshot().0).iter().any(|(_, p)| p.contains(MARK)));
+        assert!(fs::read_dir(d.join("local/locks")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(MARK)));
+    }
+
+    /// A watcher that tells nothing more: the lock looks at the whole disk, after waiting for it. Only where a
+    /// mark can say all came (`one_queue`): Windows keeps the 25 ms and nothing more.
+    #[test]
+    fn a_silent_watcher_costs_a_whole_look() {
+        let d = fdl_core::vfs::TestDir::new("quiet-mirror-silent");
+        let top = d.join("top");
+        fs::create_dir_all(&top).unwrap();
+        let m = Mirror::new(&[("k".into(), top.clone())], d.join("local"), d.join("settings"));
+        if !m.in_order { return; }
+        *m.watcher.lock().unwrap() = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).ok();
+        fs::write(top.join("a.md"), "a").unwrap();
+        let Ok(Some((b, _))) = m.lock("x", "/tmp/quiet-md/locks/other.lock", 0, Duration::ZERO) else { panic!("no lock") };
+        assert!(paths(&b).contains(&(1, format!("{}/a.md", virt_of(&top)))));
+    }
+
+    /// Another panel's mark, in the same folder, says nothing about this one's changes.
+    #[test]
+    fn only_its_own_marks_count() {
+        let me = std::process::id();
+        assert_eq!(own_mark(&mark_name(me, 7)), Some(7));
+        assert_eq!(own_mark(&mark_name(me + 1, 7)), None);
+        assert_eq!((own_mark(&format!("{MARK}{me}1-7")), own_mark("k.lock")), (None, None));
     }
 }

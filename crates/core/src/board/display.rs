@@ -235,11 +235,12 @@ pub fn is_rtl(text: &str) -> bool {
 /// A text run laid out as upstream draws text: one line per `\n`.
 pub fn text_run(text: &str, width: f64, font_family: u32, font_size: f64, line_height: f64, align: TextAlign, paint: Paint) -> TextRun {
     let lh = get_line_height_in_px(font_size, line_height);
-    let x = match align { TextAlign::Center => width / 2., TextAlign::Right => width, TextAlign::Left => 0. };
+    let rtl = is_rtl(text);
+    let x = match align { TextAlign::Center => width / 2., TextAlign::Right => width, TextAlign::Left if rtl => width, TextAlign::Left => 0. };
     let vo = get_vertical_offset(font_family, font_size, lh);
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines = normalized.split('\n').enumerate().map(|(i, l)| TextLine { text: l.into(), x, top: i as f64 * lh, baseline: i as f64 * lh + vo }).collect();
-    TextRun { lines, font_family, font_size, color: paint, align, line_height: lh, rtl: is_rtl(text) }
+    TextRun { lines, font_family, font_size, color: paint, align, line_height: lh, rtl }
 }
 
 fn text_items(e: &Element) -> Vec<DisplayItem> {

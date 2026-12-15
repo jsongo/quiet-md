@@ -9,6 +9,7 @@ use super::*;
 use crate::design::{Notice, Popover, Spinner, StatusDot, color, icon};
 use crate::ui::TipExt;
 use crate::design::Pointer;
+use gpui::prelude::FluentBuilder as _;
 
 thread_local! {
     /// Since when each top-level folder (by key) has been syncing, for `SETTLE`.
@@ -41,13 +42,20 @@ pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) 
         SyncState::Syncing { .. } => slot().child(Spinner::new(12.).id(SharedString::from(format!("{id}-spin")))).tip(&line, None).into_any_element(),
         SyncState::Paused { .. } => slot().child(icon("sync-ring", 12., color::muted_foreground())).tip(&line, None).into_any_element(),
         SyncState::Offline => slot().child(icon("cloud-slash", 12., color::muted_foreground())).tip(&line, None).into_any_element(),
-        SyncState::Attention(_) => {
+        SyncState::Attention(r) => {
             // hung on the dot itself (Radix: bottom, start, sideOffset 4), wherever on it the click landed
             let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
             let set = at.clone();
-            slot().relative().cursor_control().rounded(px(5.)).hover(|s| s.bg(crate::theme::Theme::sidebar_hover())).child(StatusDot::new().size(px(7.)))
+            let dot_tip: String = match r {
+                Reason::Locked => tr("本机文件完好，只是这台设备还不能同步这个加密文件夹", "Local files are safe; this device can’t sync this encrypted folder yet").into(),
+                // a file or a few left out: the folder syncs, orange
+                Reason::Missing { files } => super::missing_line(files.len()),
+                _ => tr("需要处理", "Needs attention").into(),
+            };
+            let missing = matches!(r, Reason::Missing { .. });
+            slot().relative().child(StatusDot::new().size(px(7.)).when(missing, |d| d.color(color::warning())))
             .child(canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().inset_0())
-            .tip(tr("需要处理", "Needs attention"), None)
+            .tip(&dot_tip, None)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| { cx.stop_propagation(); let b = at.get(); open(point(b.left(), b.bottom() + px(4.)), window, cx) })
             .into_any_element()

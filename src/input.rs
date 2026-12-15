@@ -411,51 +411,34 @@ impl TextField {
         self.replace(self.sel.clone(), "", cx);
     }
 
-    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        if self.sel.is_empty() && self.cursor() == 0 {
-            cx.emit(TextFieldEvent::LeftEdge);
+    fn line_rtl(&self) -> bool {
+        !self.masked && line_rtl_at(&self.text, self.cursor())
+    }
+
+    fn move_h(&mut self, right: bool, word: bool, extend: bool, cx: &mut Context<Self>) {
+        let forward = right != self.line_rtl();
+        if !extend && !word && self.sel.is_empty() && (if forward { self.cursor() == self.text.len() } else { self.cursor() == 0 }) {
+            cx.emit(if right { TextFieldEvent::RightEdge } else { TextFieldEvent::LeftEdge });
         }
-        let o = if self.sel.is_empty() { self.prev(self.cursor()) } else { self.sel.start };
-        self.move_to(o, cx);
+        let o = move_h_offset(&self.text, &self.sel, self.cursor(), forward, word, extend);
+        if extend { self.select_to(o, cx) } else { self.move_to(o, cx) }
     }
 
-    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        if self.sel.is_empty() && self.cursor() == self.text.len() {
-            cx.emit(TextFieldEvent::RightEdge);
-        }
-        let o = if self.sel.is_empty() { self.next(self.cursor()) } else { self.sel.end };
-        self.move_to(o, cx);
-    }
+    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) { self.move_h(false, false, false, cx); }
 
-    fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        let p = self.prev(self.cursor());
-        self.select_to(p, cx);
-    }
+    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) { self.move_h(true, false, false, cx); }
 
-    fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        let n = self.next(self.cursor());
-        self.select_to(n, cx);
-    }
+    fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) { self.move_h(false, false, true, cx); }
 
-    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        let o = if self.sel.is_empty() { prev_word(&self.text, self.cursor()) } else { self.sel.start };
-        self.move_to(o, cx);
-    }
+    fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) { self.move_h(true, false, true, cx); }
 
-    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        let o = if self.sel.is_empty() { next_word(&self.text, self.cursor()) } else { self.sel.end };
-        self.move_to(o, cx);
-    }
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) { self.move_h(false, true, false, cx); }
 
-    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        let p = prev_word(&self.text, self.cursor());
-        self.select_to(p, cx);
-    }
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) { self.move_h(true, true, false, cx); }
 
-    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        let n = next_word(&self.text, self.cursor());
-        self.select_to(n, cx);
-    }
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) { self.move_h(false, true, true, cx); }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) { self.move_h(true, true, true, cx); }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, cx);
@@ -845,6 +828,7 @@ impl Render for TextField {
             caret_row_end: false,
             fit_content: false,
             inert: false,
+            glide: None,
             marked: if self.masked { None } else { self.marked8() },
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
@@ -946,6 +930,24 @@ impl Render for TextField {
     }
 }
 
+fn line_rtl_at(text: &str, offset: usize) -> bool {
+    let o = offset.min(text.len());
+    let start = text[..o].rfind('\n').map_or(0, |i| i + 1);
+    crate::editor::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
+}
+
+fn move_h_offset(text: &str, sel: &Range<usize>, cursor: usize, forward: bool, word: bool, extend: bool) -> usize {
+    if !extend && !sel.is_empty() {
+        return if forward { sel.end } else { sel.start };
+    }
+    match (forward, word) {
+        (true, false) => text[cursor..].chars().next().map_or(cursor, |c| cursor + c.len_utf8()),
+        (false, false) => text[..cursor].chars().next_back().map_or(0, |c| cursor - c.len_utf8()),
+        (true, true) => next_word(text, cursor),
+        (false, true) => prev_word(text, cursor),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // (`test` here is GPUI's, through the glob)
@@ -1013,5 +1015,25 @@ mod tests {
         assert_eq!(compose_range("中文", &(9..9), Some(1..4), None), 6..6);
         assert_eq!((to16("中文", 4), from16("中文", 9), range8("中文", &back(9, 1))), (1, 6, 3..3));
         assert_eq!(clamp_range("", 1..2), 0..0);
+    }
+
+    #[core::prelude::v1::test]
+    fn rtl_arrow_keys_follow_visual_direction() {
+        let text = "مرحبا عالم\nhello world";
+        // Line 1 is RTL: pressing Left (right=false) moves logically forward, Right (right=true) backward.
+        let rtl = line_rtl_at(text, 0);
+        assert!(rtl);
+        assert_eq!(move_h_offset(text, &(0..0), 0, rtl, false, false), 2);
+        // Word left on RTL line advances to end of "مرحبا" (10 bytes).
+        assert_eq!(move_h_offset(text, &(0..0), 0, true, true, false), 10);
+        // Word right from end of "مرحبا" returns to 0.
+        assert_eq!(move_h_offset(text, &(10..10), 10, false, true, false), 0);
+        // Collapsing a selection with Left (forward=true in RTL) goes to sel.end; Right goes to sel.start.
+        assert_eq!(move_h_offset(text, &(0..10), 10, true, false, false), 10);
+        assert_eq!(move_h_offset(text, &(0..10), 10, false, false, false), 0);
+        // Line 2 is LTR: line_rtl_at is false.
+        let line2 = text.find("hello").unwrap();
+        assert!(!line_rtl_at(text, line2));
+        assert_eq!(move_h_offset(text, &(line2..line2), line2, true, false, false), line2 + 1);
     }
 }

@@ -116,7 +116,9 @@ describe("api", () => {
     expect((await call(t, "POST", "/v1/objects/upload", body)).status).toBe(200);
     expect(await (await call(t, "POST", "/v1/objects/missing", { shas: [await objectSha("blob", a), await objectSha("tree", tree)] })).json()).toEqual({ missing: [] });
     const bad = encodeBatch([[await objectSha("blob", a), "blob", b]]);
-    expect((await call(t, "POST", "/v1/objects/upload", bad)).status).toBe(400);
+    expect((await call(t, "POST", "/v1/objects/upload", bad)).status).toBe(400);    // a file of 32 MiB, the most that is one blob, goes in one upload with its framing (12-13)
+    const whole = new Uint8Array(P.max_request_bytes).fill(7);
+    expect((await call(t, "POST", "/v1/objects/upload", encodeBatch([[await objectSha("blob", whole), "blob", whole]]))).status).toBe(200);
   });
 
   it("keeps small blobs in the account and bigger ones in R2, read back the same way", async () => {

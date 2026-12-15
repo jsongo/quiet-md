@@ -620,6 +620,11 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     out.push(code(n, None));
                 }
+                // a picture with its caption (Notion's, Medium's, our own copy): the caption is the picture's
+                "figure" if let Some(b) = figure(n) => {
+                    flush(para, ctx, out);
+                    out.push(b);
+                }
                 "div" | "section" | "figure" if let Some((pre, lang)) = code_box(n) => {
                     flush(para, ctx, out);
                     out.push(code(&pre, lang));
@@ -998,7 +1003,7 @@ fn code(pre: &Handle, label: Option<String>) -> Block {
     let text = text[..text.len() - text.trim_start_matches(['\n', ' ', '\t']).len()].rfind('\n').map_or(text, |i| &text[i + 1..]).to_string();
     let lang = code_lang(pre).or_else(|| inner.as_ref().and_then(code_lang)).or(label);
     let lang = lang.map_or(crate::lang::from_token(""), |l| crate::lang::resolve(&l).to_string());
-    Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(text))
+    Block::new(BlockKind::code(lang), RichText::plain(text))
 }
 
 /// Language from `language-x` / `lang-x` / `highlight-source-x` classes or a
@@ -1077,6 +1082,25 @@ pub fn html_to_blocks_in(html: &str, dir: Option<&std::path::Path>) -> Vec<Block
     let out = html_to_blocks(html);
     PAGE_DIR.with(|d| *d.borrow_mut() = None);
     out
+}
+
+/// `<figure>` of one picture and a `<figcaption>`, nothing else in it: that picture captioned.
+fn figure(n: &Handle) -> Option<Block> {
+    let (img, cap) = (find(n, "img")?, find(n, "figcaption")?);
+    let mut all = String::new();
+    raw_text(n, &mut all);
+    let mut text = String::new();
+    raw_text(&cap, &mut text);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one = n.children.borrow().iter().map(|c| count(c, "img")).sum::<usize>() == 1;
+    if !one || text.is_empty() || all.split_whitespace().collect::<Vec<_>>().join(" ") != text { return None }
+    let mut b = image(&img)?;
+    if let BlockKind::Image { caption, .. } = &mut b.kind { *caption = Some(text) }
+    Some(b)
+}
+
+fn count(n: &Handle, name: &str) -> usize {
+    usize::from(tag(n).as_deref() == Some(name)) + n.children.borrow().iter().map(|c| count(c, name)).sum::<usize>()
 }
 
 fn image(n: &Handle) -> Option<Block> {
@@ -1515,13 +1539,10 @@ pub fn link_def(line: &str) -> Option<(String, &str)> {
     if line.len() - t.len() > 3 { return None }
     let (label, n) = ref_label_at(t)?;
     let rest = t[n..].strip_prefix(':')?.trim_start();
-    let (url, after) = match rest.strip_prefix('<') {
-        Some(r) => { let e = r.find('>')?; (&r[..e], &r[e + 1..]) }
-        None => { let e = rest.find(char::is_whitespace).unwrap_or(rest.len()); (&rest[..e], &rest[e..]) }
-    };
+    let (url, used) = link_dest(rest)?;
+    let after = &rest[used..];
     let title = after.trim();
-    let titled = title.is_empty() || (after.starts_with(char::is_whitespace) && title.len() >= 2
-        && [('"', '"'), ('\'', '\''), ('(', ')')].iter().any(|&(a, b)| title.starts_with(a) && title.ends_with(b)));
+    let titled = title.is_empty() || (after.starts_with(char::is_whitespace) && link_title(title) == Some(title.len()));
     (titled && !url.is_empty() && (link_ok(url) || relative_link(url) || url.starts_with("www.") || outside_link(url))).then(|| (ref_label(label), url))
 }
 
@@ -1874,7 +1895,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             // (`dataview`, `query`, a plugin's): guessing one would rewrite it on the next save.
             let word = info.split_whitespace().next().unwrap_or("");
             let lang = if off.file { crate::lang::from_token(word) } else { crate::lang::resolve(word).to_string() };
-            out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(code.join("\n"))));
+            out.push(Block::new(BlockKind::code(lang), RichText::plain(code.join("\n"))));
             i = j + 1;
             last_list = false;
             continue;
@@ -1886,7 +1907,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         if off.file && let Some(n) = html_block_len(&lines[i..], para).filter(|&n| !(n == 1 && html_image_line(body).is_some())) {
             let lang = if esm_line(body) { "JavaScript" } else { "HTML" };
             let text = lines[i..i + n].join("\n");
-            out.push(Block::new(BlockKind::Code { lang: lang.into(), caption: None, wrap: false, show_code: false, raw: true }, RichText::plain(text)));
+            out.push(Block::new(BlockKind::Code { lang: lang.into(), caption: None, wrap: crate::model::code_wrap(), show_code: false, raw: true, lines: true }, RichText::plain(text)));
             i += n;
             last_list = false;
             continue;
@@ -2026,6 +2047,10 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         }
         // Leading spaces stay literal; so do a file's tabs (a paste's runs of them are one space).
         let line = line.trim_end();
+        // A file's `\` at the end of a line, the paragraph going on under it, is the break itself, not a character
+        // (CommonMark's hard break, #676): each line is a paragraph here already.
+        let goes_on = |l: &&str| matches!(&md_blocks(&[*l], off, None)[..], [b] if b.kind == BlockKind::Text);
+        let line = if off.file && escaped(line.as_bytes(), line.len()) && lines.get(i + 1).is_some_and(goes_on) { line[..line.len() - 1].trim_end() } else { line };
         out.push(Block::new(BlockKind::Text, md_inline(&if off.file { line.to_string() } else { tabs(line) })));
         i += 1;
     }
@@ -2175,11 +2200,9 @@ fn image_line(s: &str) -> Option<(&str, &str)> {
     let rest = s.strip_prefix("![")?;
     // (the first `](` not escaped: `\]` is the alt's own bracket, as the writer escapes it)
     let at = rest.match_indices("](").map(|(k, _)| k).find(|&k| !escaped(rest.as_bytes(), k))?;
-    let (alt, tail) = (&rest[..at], &rest[at + 2..]);
-    let inner = tail.strip_suffix(')')?;
-    let src = inner.split_once([' ', '\t']).map_or(inner, |(a, _)| a);
-    let src = src.trim_start_matches('<').trim_end_matches('>');
-    (!src.is_empty() && !inner.contains(')')).then_some((alt, src))
+    let (alt, tail) = (&rest[..at], &rest[at + 1..]);
+    let (src, used) = link_parens(tail)?;
+    (!src.is_empty() && used == tail.len()).then_some((alt, src))
 }
 
 /// Obsidian's `![alt|300](…)` / `![alt|300x200](…)`: the alt without its size, and the width.
@@ -2845,7 +2868,7 @@ fn code_span_end(b: &[u8], at: usize) -> usize {
 }
 
 /// Whether the byte at `at` follows an odd number of backslashes.
-fn escaped(b: &[u8], at: usize) -> bool {
+pub(crate) fn escaped(b: &[u8], at: usize) -> bool {
     b[..at].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
 }
 
@@ -2867,6 +2890,70 @@ fn find_closer(s: &str, delim: &str, ch: u8) -> Option<usize> {
         from = at + len.max(1);
     }
     None
+}
+
+/// A CommonMark link destination at the start of `s`: `<…>` (spaces and `()` allowed,
+/// no line breaks or unescaped `<`/`>`) or a bare destination with balanced `()`.
+fn link_dest(s: &str) -> Option<(&str, usize)> {
+    let b = s.as_bytes();
+    if b.first() == Some(&b'<') {
+        let mut k = 1;
+        while k < b.len() {
+            match b[k] {
+                b'\n' | b'\r' => return None,
+                b'<' if !escaped(b, k) => return None,
+                b'>' if !escaped(b, k) => return Some((&s[1..k], k + 1)),
+                _ => k += 1,
+            }
+        }
+        return None;
+    }
+    let (mut k, mut depth) = (0, 0usize);
+    while k < b.len() {
+        let c = b[k];
+        if c <= 0x20 || c == 0x7f { break }
+        match c {
+            b'(' if !escaped(b, k) => depth += 1,
+            b')' if !escaped(b, k) => {
+                if depth == 0 { break }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    (depth == 0).then_some((&s[..k], k))
+}
+
+/// Optional CommonMark link title (`"…"`, `'…'` or `(…)`) at the start of `s`: bytes used.
+fn link_title(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let close = match *b.first()? { b'"' => b'"', b'\'' => b'\'', b'(' => b')', _ => return None };
+    let mut k = 1;
+    while k < b.len() {
+        let c = b[k];
+        if c == close && !escaped(b, k) { return Some(k + 1) }
+        if close == b')' && c == b'(' && !escaped(b, k) { return None }
+        k += 1;
+    }
+    None
+}
+
+/// `(dest)` or `(dest "title")` at the start of `s`: (dest, bytes used).
+fn link_parens(s: &str) -> Option<(&str, usize)> {
+    let rest = s.strip_prefix('(')?.trim_start_matches([' ', '\t']);
+    let (dest, n) = link_dest(rest)?;
+    let tail = &rest[n..];
+    let after_ws = tail.trim_start_matches([' ', '\t']);
+    let close = if let Some(r) = after_ws.strip_prefix(')') {
+        r
+    } else if after_ws.len() < tail.len() {
+        let t = link_title(after_ws)?;
+        after_ws[t..].trim_start_matches([' ', '\t']).strip_prefix(')')?
+    } else {
+        return None;
+    };
+    Some((dest, s.len() - close.len()))
 }
 
 /// `[label](url "title")` at the start of `s`: (label, url, bytes used).
@@ -2898,15 +2985,11 @@ fn link_at(s: &str) -> Option<(&str, &str, usize)> {
         }
     }
     let close = close?;
-    let rest = &s[close + 1..];
-    let inner = rest.strip_prefix('(')?;
-    let end = inner.find(')')?;
-    let target = inner[..end].trim();
-    let url = if let Some(inner) = target.strip_prefix('<').and_then(|s| s.split_once('>')) { inner.0 } else { target.split_whitespace().next().unwrap_or("").trim_matches(['<', '>']) };
+    let (url, used) = link_parens(&s[close + 1..])?;
     if url.is_empty() || !(link_ok(url) || relative_link(url) || url.starts_with("www.") || outside_link(url)) {
         return None;
     }
-    Some((&s[1..close], url, close + 1 + 1 + end + 1))
+    Some((&s[1..close], url, close + 1 + used))
 }
 
 /// The length of the bare address `s` starts with, as read in a line's words (`https://…`, `www.…`).
@@ -3525,5 +3608,37 @@ mod code_paste_tests {
         // An unclosed fence in a whole file still runs to the end.
         let file = super::markdown_to_blocks("```\ncode", super::Off { file: true, ..Default::default() });
         assert_eq!(kinds(&file), [true]);
+    }
+
+    #[test]
+    fn angle_bracket_link_and_image_destinations() {
+        use super::{image_line, link_at, link_def};
+        // #747: CommonMark `<…>` destinations may hold spaces and parentheses, with optional titles.
+        assert_eq!(image_line("![Image](<./My Images/example.png>)"), Some(("Image", "./My Images/example.png")));
+        assert_eq!(image_line("![Pic]( <./My Images/a (1).png> \"Title ) here\" )"), Some(("Pic", "./My Images/a (1).png")));
+        assert_eq!(image_line("![Pic](<./My Images/a.png> 'single')"), Some(("Pic", "./My Images/a.png")));
+        assert_eq!(image_line("![Pic](<./My Images/a.png> (paren))"), Some(("Pic", "./My Images/a.png")));
+        assert_eq!(image_line("![Pic](https://example.com/a_(1).png)"), Some(("Pic", "https://example.com/a_(1).png")));
+        // Two images on one line are not a lone image block.
+        assert_eq!(image_line("![a](<./My Images/a.png>) ![b](<./My Images/b.png>)"), None);
+        // Invalid `<…>` destinations: unclosed, unescaped `<`, line break, trailing garbage without space.
+        assert_eq!(image_line("![a](<./My Images/a.png)"), None);
+        assert_eq!(image_line("![a](<./My <Images/a.png>)"), None);
+        assert_eq!(image_line("![a](<./My\nImages/a.png>)"), None);
+        assert_eq!(image_line("![a](<./My Images/a.png>extra)"), None);
+
+        assert_eq!(link_at("[Local document](<./My Documents/example.md>)"), Some(("Local document", "./My Documents/example.md", 45)));
+        assert_eq!(link_at("[Doc](<./My Documents/a (1).md> \"T )\") tail"), Some(("Doc", "./My Documents/a (1).md", 38)));
+        assert_eq!(link_at("[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language))"), Some(("Rust", "https://en.wikipedia.org/wiki/Rust_(programming_language)", 65)));
+        assert_eq!(link_at("[Doc](<./My <Docs/a.md>)"), None);
+        assert_eq!(link_at("[Doc](<./My\nDocs/a.md>)"), None);
+        assert_eq!(link_at("[Doc](<./My Docs/a.md>extra)"), None);
+        assert_eq!(link_at("[Doc](<https://example.com/a\\>b>)"), Some(("Doc", "https://example.com/a\\>b", 33)));
+        assert_eq!(link_at("[Doc](<https://example.com/a\\\\>)"), Some(("Doc", "https://example.com/a\\\\", 32)));
+
+        assert_eq!(link_def("[doc]: <./My Documents/example.md> \"Title\""), Some(("doc".into(), "./My Documents/example.md")));
+        assert_eq!(link_def("[img]: <./My Images/a (1).png>"), Some(("img".into(), "./My Images/a (1).png")));
+        assert_eq!(link_def("[bad]: <./My <Docs/a.md>"), None);
+        assert_eq!(link_def("[bad]: <./My Docs/a.md>extra"), None);
     }
 }

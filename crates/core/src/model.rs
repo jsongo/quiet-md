@@ -793,7 +793,8 @@ pub enum BlockKind {
     /// `raw`: an HTML block of a Markdown file (`<div>`, `<details>`, a JSX `<Note>`,
     /// MDX's `import` / `export` lines), its source shown here and written back as it
     /// is, without a fence (DocxXML `md-raw="true"`).
-    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool, raw: bool },
+    /// `lines`: the line-number gutter shows (the default; off is `line-numbers="false"`).
+    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool, raw: bool, lines: bool },
     Quote,
     Callout {
         emoji: String,
@@ -842,7 +843,29 @@ pub enum BlockKind {
     Raw { tag: String, xml: String },
 }
 
+/// 设置 › 编辑 › 代码块自动换行: whether a code block made now (typed, inserted, pasted, imported,
+/// read from a Markdown file, which can't say) wraps its long lines. One a document already keeps
+/// says for itself.
+static CODE_WRAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_code_wrap(on: bool) {
+    CODE_WRAP.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    CODE_WRAP_HERE.with(|c| c.set(on));
+}
+#[cfg(not(test))]
+pub fn code_wrap() -> bool { CODE_WRAP.load(Ordering::Relaxed) }
+// Tests run side by side: each its own.
+#[cfg(test)]
+thread_local! { static CODE_WRAP_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+pub fn code_wrap() -> bool { CODE_WRAP_HERE.with(|c| c.get()) }
+
 impl BlockKind {
+    /// A new code block in `lang`, wrapping as 设置 says (`code_wrap`).
+    pub fn code(lang: impl Into<String>) -> BlockKind {
+        BlockKind::Code { lang: lang.into(), caption: None, wrap: code_wrap(), show_code: false, raw: false, lines: true }
+    }
+
     /// Blocks that own a rich-text line that the caret can enter.
     pub fn has_text(&self) -> bool {
         matches!(
@@ -971,6 +994,11 @@ pub struct Block {
 }
 
 impl Block {
+    /// A line of only `[TOC]`, Typora's 目录 (either case): drawn as the page's headings, kept as it is.
+    pub fn is_toc(&self) -> bool {
+        self.kind == BlockKind::Text && self.children.is_empty() && self.text.text.trim().eq_ignore_ascii_case("[toc]") && self.text.runs.iter().all(|r| r.marks == Marks::default())
+    }
+
     pub fn new(kind: BlockKind, text: RichText) -> Self {
         Block {
             id: BlockId::new(),

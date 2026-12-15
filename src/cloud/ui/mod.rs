@@ -92,6 +92,8 @@ pub enum Act {
     DeleteAccount,
     /// Sync on or off for a top-level folder (key).
     Toggle(String, bool),
+    /// 设置 › 同步's 云同步 switch (turned off signed in: asked first, `space::Ask::SyncOff`).
+    SyncSwitch(bool),
     /// A library from the cloud into a new folder here (library id, its name): pick where.
     /// Pick where, then bring the cloud folder here (a folder that also has files of its own).
     Download(String, String),
@@ -104,6 +106,8 @@ pub enum Act {
     /// Pause (true) or resume a first upload or download.
     Pause(String, bool),
     SyncNow(String),
+    /// A folder's 复制同步日志: what its sync did lately, for a bug report (no document contents).
+    CopyLog(String),
     /// First sync with files on both sides: put the two together.
     Merge(String),
     /// A file in a top-level folder (key, path in it) shown in the file manager.
@@ -135,6 +139,12 @@ pub enum Act {
     UpgradeServer,
     /// Close a link shown or a failure.
     DismissSetup,
+    /// 用 Cloudflare 找回: a new key for the server at this address, made with its Cloudflare account.
+    Recover(String),
+    /// 重新连接 a server connected before: its session when still here, else where its key comes from.
+    Reconnect(String),
+    /// 存成文件…: the server's connection link, with how to use it, in a text file picked.
+    SaveLink(String),
     /// To one of 设置 › 同步's pages, or back to its home (None).
     Go(Option<page::Sub>),
     /// Open or close one of the home's folded rows.
@@ -221,6 +231,7 @@ pub fn state_line(f: &FolderSync) -> String {
         // no network, or the service's own trouble (a 5xx): either way it passes and sync goes on
         SyncState::Offline => tr("暂时连不上云端 · 改动稍后自动补传", "Can’t reach the cloud right now · changes upload automatically").to_string(),
         SyncState::Paused { done, total } => crate::localized_format!("已暂停 · {} / {}", "Paused · {} of {}", count(*done), count(*total)),
+        SyncState::Attention(Reason::Locked) => tr("本机文件完好 · 暂不能同步", "Local files are safe · can’t sync yet").to_string(),
         SyncState::Attention(_) => tr("需要处理", "Needs attention").to_string(),
     };
     if f.conflicts > 0 && matches!(f.state, SyncState::Synced { .. }) {
@@ -246,6 +257,22 @@ fn fix(label: &str, act: Act, primary: bool) -> Fix { Fix { label: label.to_stri
 /// The file named in a path, for a sentence.
 fn file_name(p: &str) -> &str { p.rsplit(['/', '\\']).next().unwrap_or(p) }
 
+/// Why one file didn't come, in a few words.
+/// A folder that syncs with a file or a few left out (`Reason::Missing`): orange, not red — red is a folder
+/// that stopped (the user, 12-14: 「已同步 · 1 个文件没下载」).
+pub fn missing_line(n: usize) -> String {
+    format!("{} · {}", tr("已同步", "Synced"), crate::localized_count!(n, "{} 个文件没下载", "{} file not downloaded", "{} files not downloaded", n))
+}
+
+pub fn missing_why(w: &fdl_core::remote::engine::Why) -> &'static str {
+    use fdl_core::remote::engine::Why;
+    match w {
+        Why::Gone => tr("云端缺少它的内容", "its contents are missing from the cloud"),
+        Why::Unwritable(_) => tr("这台设备写不进这个文件", "this device can’t write it"),
+        Why::Failed(_) => tr("下载多次失败", "its download kept failing"),
+    }
+}
+
 /// Why a folder needs the person, in one plain sentence, and what to do about it (`quota`: the
 /// account's space, for the full-space sentence).
 pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fix>) {
@@ -270,8 +297,15 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
             },
             vec![again()],
         ),
+        Reason::Missing { files } => (
+            match files.as_slice() {
+                [(p, why)] => crate::localized_format!("「{}」没能下载到这台设备（{}），其他文件照常同步，稍后会自动重试。", "“{}” couldn’t be downloaded to this device ({}). Everything else syncs, and it’s retried automatically.", file_name(p), missing_why(why)),
+                _ => crate::localized_count!(files.len(), "{} 个文件没能下载到这台设备，其他文件照常同步，稍后会自动重试。", "{} file couldn’t be downloaded to this device. Everything else syncs, and it’s retried automatically.", "{} files couldn’t be downloaded to this device. Everything else syncs, and they’re retried automatically.", files.len()),
+            },
+            vec![again(), fix(tr("复制同步日志", "Copy Sync Log"), Act::CopyLog(key.clone()), false)],
+        ),
         Reason::Locked => (
-            tr("这个文件夹已端到端加密。和另一台设备配对，或输入恢复码，就能在这台设备上同步。", "This folder is end-to-end encrypted. Pair this device with another one, or enter your recovery code, to sync it here.").to_string(),
+            tr("本机文件都完好，只是这台设备还不能同步这个加密文件夹。在另一台已登录的设备上允许，或输入恢复码，就能恢复同步。", "Your local files are safe; this device just can’t sync this encrypted folder yet. Allow this device on another signed-in device, or enter your recovery code, to start syncing.").to_string(),
             vec![fix(tr("输入恢复码…", "Enter Recovery Code…"), Act::RecoverWords, true), again()],
         ),
         Reason::SignIn => (
@@ -365,6 +399,7 @@ impl Workspace {
             Act::CancelAdd => Cloud::cancel_add(cx),
             Act::RemoveSignIn(p) => Cloud::remove_sign_in(&p, cx),
             Act::CancelSignIn => Cloud::cancel_sign_in(cx),
+            Act::SyncSwitch(on) => Cloud::set_sync(on, cx),
             Act::SignOut => Cloud::sign_out(cx),
             Act::SignOutEverywhere => Cloud::sign_out_everywhere(cx),
             Act::SignOutDevice(id) => Cloud::revoke_session(&id, cx),
@@ -488,12 +523,44 @@ impl Workspace {
             Act::OpenTokenPage => { let url = fdl_core::remote::cloud::deploy::token_page(); if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) } }
             #[cfg(target_family = "wasm")]
             Act::OpenTokenPage => {}
-            Act::Deploy => { let (t, d) = (own::text(own::Input::Token, cx), own::text(own::Input::Domain, cx)); if !t.trim().is_empty() { Cloud::deploy(&t, Some(d.trim().to_string()).filter(|d| !d.is_empty()), cx); own::clear(own::Input::Token, cx) } }
+            Act::Deploy => {
+                let (t, d) = (own::text(own::Input::Token, cx), own::text(own::Input::Domain, cx));
+                if !t.trim().is_empty() {
+                    match Cloud::status(cx).setup.clone() { Some(Setup::Token { recover: Some(base), .. }) => Cloud::recover(Some(&t), &base, cx), _ => Cloud::deploy(&t, Some(d.trim().to_string()).filter(|d| !d.is_empty()), cx) }
+                    own::clear(own::Input::Token, cx)
+                }
+            }
+            Act::Recover(base) => Cloud::recover(None, &base, cx),
+            Act::Reconnect(base) => Cloud::reconnect(&base, cx),
+            #[cfg(not(target_family = "wasm"))]
+            Act::SaveLink(link) => {
+                let base = fdl_core::remote::cloud::local::Connection::parse(&link).map(|c| c.base).unwrap_or_default();
+                let text = own::link_file(&link, &base);
+                let name = crate::localized_format!("Quiet 服务器连接链接（{}）.txt", "Quiet server link ({}).txt", own::host(&base));
+                let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
+                let docs = dirs::document_dir().or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"))).unwrap_or_default();
+                let prompt = picked.is_none().then(|| cx.prompt_for_new_path(&docs, Some(&name)));
+                cx.spawn_in(window, async move |this, cx| {
+                    let into = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
+                    let Some(into) = into else { return };
+                    let t = match std::fs::write(&into, text.as_bytes()) {
+                        Ok(()) => crate::design::Toast::new(crate::design::ToastTone::Success, crate::localized_format!("已存到 {}", "Saved to {}", into.display())),
+                        Err(e) => crate::design::Toast::new(crate::design::ToastTone::Error, e.to_string()),
+                    };
+                    let _ = this.update(cx, |w, cx| w.show_toast_with(t, cx));
+                }).detach();
+            }
+            #[cfg(target_family = "wasm")]
+            Act::SaveLink(_) => {}
             Act::PairDevice => Cloud::pair_device(cx),
             Act::RotateKey => self.confirm = Some(crate::app::Confirm::RotateKey),
             Act::UpgradeServer => Cloud::upgrade_server(cx),
             Act::DismissSetup => Cloud::dismiss_setup(cx),
             Act::SyncNow(key) => Cloud::sync_now(Some(&key), cx),
+            Act::CopyLog(key) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(Cloud::sync_log(&key, cx)));
+                self.show_toast_with(crate::design::Toast::new(crate::design::ToastTone::Success, tr("已复制同步日志", "Sync log copied")), cx);
+            }
             Act::Merge(key) => Cloud::merge_first(&key, cx),
             Act::Go(sub) => {
                 self.pref_menu = None;

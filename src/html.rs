@@ -31,23 +31,23 @@ h1.title { font-size: $title.size:21px$; line-height: $title.line:27px$; font-we
 .h3 { font-size: $h3.size:18px$; line-height: $h3.line:24px$; margin-top: $h3.mt:28px$; margin-bottom: $h3.mb:12px$; }
 .h4 { font-size: $h4.size:16px$; line-height: $h4.line:25px$; margin-top: $h4.mt:16px$; margin-bottom: $h4.mb:16px$; }
 .h5, .h6, .h7, .h8, .h9 { font-size: $h5.size:15px$; margin-top: $h5.mt:13px$; }
-.hn { margin-right: 6px; color: #737477; }
+.hn { margin-inline-end: 6px; color: #737477; }
 .li { display: flex; margin: $p.gap:13px$ 0; }
-.mk { flex: none; min-width: 18px; margin-right: 6px; color: $number.color|inherit:#1f2225$; white-space: nowrap; }
-.dot { flex: none; width: 24px; display: flex; padding-left: 5px; align-items: center; height: $page.line:22px$; }
+.mk { flex: none; min-width: 18px; margin-inline-end: 6px; color: $number.color|inherit:#1f2225$; white-space: nowrap; }
+.dot { flex: none; width: 24px; display: flex; padding-inline-start: 5px; align-items: center; height: $page.line:22px$; }
 .dot i { display: block; width: 5px; height: 5px; border-radius: 50%; background: $bullet.color|page.color:#1f2225$; }
 .dot i.d1 { background: none; border: 1px solid $bullet.color|page.color:#1f2225$; }
 .dot i.d2 { border-radius: 1px; width: 4.5px; height: 4.5px; }
-.box { flex: none; width: $task.size:17px$; height: $task.size:17px$; margin: 2.5px 8px 0 0; border: 1px solid $task.border|page.color:rgba(0,0,0,0.22)$; border-radius: $task.radius:5px$; }
+.box { flex: none; width: $task.size:17px$; height: $task.size:17px$; margin-top: 2.5px; margin-inline-end: 8px; border: 1px solid $task.border|page.color:rgba(0,0,0,0.22)$; border-radius: $task.radius:5px$; }
 .box.on { background: $task.checked|transparent:#3a85f7$; border-color: $task.checked|task.border:#3a85f7$; position: relative; }
 .box.on::after { content: ""; position: absolute; left: 5px; top: 2px; width: 4px; height: 8px; border: solid $task.check|currentColor:#fff$; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .done { color: $done.color|inherit:rgba(31,34,37,0.5)$; text-decoration: $done.strike:line-through$; }
 .lb { flex: 1; min-width: 0; }
 .lb > .li:first-child, .lb > .b:first-child { margin-top: 0; }
-.kids { padding-left: $list.indent:25px$; }
-.quote { border-left: $quote.bar:4px$ solid $quote.bar-color|page.color:rgba(31,34,37,0.82)$; padding-left: $quote.indent:12px$; margin: $p.gap:13px$ 0; }
+.kids { padding-inline-start: $list.indent:25px$; }
+.quote { border-inline-start: $quote.bar:4px$ solid $quote.bar-color|page.color:rgba(31,34,37,0.82)$; padding-inline-start: $quote.indent:12px$; margin: $p.gap:13px$ 0; }
 .callout { display: flex; border: $callout.border:1px$ solid; border-radius: $callout.radius:4px$; padding: $callout.pad-y:12px$ $callout.pad-x:14px$; margin: 16px 0; }
-.callout .em { flex: none; width: 22px; margin-right: 10px; font-size: 18px; }
+.callout .em { flex: none; width: 22px; margin-inline-end: 10px; font-size: 18px; }
 .callout .cb { flex: 1; min-width: 0; }
 .callout .cb > :first-child { margin-top: 0; } .callout .cb > :last-child { margin-bottom: 0; }
 pre { margin: 16px 0; padding: 12px 16px; background: $pre.bg|transparent:#fbfbfb$; border: 1px solid $pre.border|transparent:#eaebeb$; border-radius: $pre.radius:6px$; font: $pre.size:13px$/$pre.line:20px$ $pre.font:ui-monospace, "SF Mono", Menlo, monospace$; color: $pre.color|inherit:#4c4d50$; white-space: pre-wrap; word-break: break-all; }
@@ -61,7 +61,7 @@ hr { border: none; height: 2px; margin: 11px 0; background: radial-gradient(circ
 .crop { display: inline-block; overflow: hidden; max-width: 100%; vertical-align: top; border-radius: 5px; }
 .crop img { max-width: none; border-radius: 0; }
 table { border-collapse: separate; border-spacing: 0; margin: 16px 0; table-layout: fixed; max-width: 100%; }
-td, th { border-right: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; border-bottom: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; padding: 9px 10px; font-size: $table.size:14px$; line-height: $table.line-height:20px$; vertical-align: top; text-align: left; font-weight: normal; }
+td, th { border-right: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; border-bottom: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; padding: 9px 10px; font-size: $table.size:14px$; line-height: $table.line-height:20px$; vertical-align: top; text-align: start; font-weight: normal; }
 tr:first-child > * { border-top: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; }
 tr > :first-child { border-left: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; }
 tr:first-child > :first-child { border-top-left-radius: 5px; } tr:first-child > :last-child { border-top-right-radius: 5px; }
@@ -87,11 +87,24 @@ a { color: $a.color|inherit:#0f5492$; text-decoration: $a.underline:underline$; 
 /// The document as a standalone page, always in the light colours (it is printed or opened elsewhere).
 pub fn to_html(doc: &Document, opts: &Options) -> String { crate::theme::light(|| page(doc, opts)) }
 
+fn html_lang(lang: crate::settings::Lang) -> &'static str {
+    match lang { crate::settings::Lang::Zh => "zh-CN", l => l.code() }
+}
+
+fn first_line_rtl(text: &str) -> bool {
+    crate::editor::bidi::rtl_line(text.split('\n').next().unwrap_or(""))
+}
+
+fn container_rtl(children: &[Block]) -> bool {
+    children.first().is_some_and(|c| first_line_rtl(&c.text.text))
+}
+
 fn page(doc: &Document, opts: &Options) -> String {
     let title = crate::settings::display_title(&doc.title.text);
     let sheet = sheet(opts.style);
+    let lang = html_lang(crate::settings::lang());
     let mut out = String::new();
-    let _ = write!(out, "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{sheet}</style></head><body>", esc(&title));
+    let _ = write!(out, "<!DOCTYPE html>\n<html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{sheet}</style></head><body>", esc(&title));
     if let Some(c) = &doc.cover
         && let Some(uri) = data_uri(&c.src)
     {
@@ -100,8 +113,8 @@ fn page(doc: &Document, opts: &Options) -> String {
     if let Some(i) = &doc.icon {
         let _ = write!(out, "<div class=\"icon\">{}</div>", esc(i));
     }
-    let _ = write!(out, "<h1 class=\"title\">{}</h1>", esc(&title));
-    let w = Writer { opts, headings: crate::editor::core::heading_orders(&doc.blocks) };
+    let _ = write!(out, "<h1 class=\"title\" dir=\"auto\">{}</h1>", esc(&title));
+    let w = Writer { opts, headings: crate::editor::core::heading_orders(&doc.blocks), toc: crate::editor::catalogue::entries(doc) };
     w.blocks(&doc.blocks, 0, &mut out);
     out.push_str("</body></html>\n");
     out
@@ -226,6 +239,7 @@ fn font_stack(f: &str, mono: bool) -> String {
 struct Writer<'a> {
     opts: &'a Options<'a>,
     headings: rustc_hash::FxHashMap<BlockId, String>,
+    toc: Vec<crate::editor::catalogue::CatEntry>,
 }
 
 impl Writer<'_> {
@@ -261,14 +275,17 @@ impl Writer<'_> {
                     && crate::editor::math::is_block(&src)
                 {
                     let _ = write!(out, "<div class=\"mathb\">{}</div>", math(&src));
+                } else if b.is_toc() && self.toc.len() > 1 {
+                    // `[TOC]`: the page's headings, as the page shows them
+                    for h in self.toc.iter().skip(1) { let _ = write!(out, "<div class=\"b\" dir=\"auto\" style=\"padding-inline-start:{}em\">{}</div>", css_num((h.level.max(1) - 1) as f32 * 1.5), esc(&h.text)); }
                 } else {
-                    let _ = write!(out, "<div class=\"b\"{align}>{}</div>", inline(&b.text, self.opts.style));
+                    let _ = write!(out, "<div class=\"b\" dir=\"auto\"{align}>{}</div>", inline(&b.text, self.opts.style));
                 }
                 self.kids(b, depth, out);
             }
             BlockKind::Heading { level, .. } => {
                 let n = self.headings.get(&b.id).map(|n| format!("<span class=\"hn\">{}</span>", esc(n))).unwrap_or_default();
-                let _ = write!(out, "<div class=\"b h h{}\"{align}>{n}{}</div>", level.clamp(&1, &9), inline(&b.text, self.opts.style));
+                let _ = write!(out, "<div class=\"b h h{}\" dir=\"auto\"{align}>{n}{}</div>", level.clamp(&1, &9), inline(&b.text, self.opts.style));
                 self.kids(b, depth, out);
             }
             BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => {
@@ -284,7 +301,8 @@ impl Writer<'_> {
                     BlockKind::Todo { done } => (format!("<span class=\"box{}\"></span>", if done { " on" } else { "" }), if done { " done" } else { "" }),
                     _ => unreachable!(),
                 };
-                let _ = write!(out, "<div class=\"li\">{marker}<div class=\"lb\"><div class=\"{}\"{align}>{}</div>", body_class.trim(), inline(&b.text, self.opts.style));
+                let dir = if first_line_rtl(&b.text.text) { "rtl" } else { "auto" };
+                let _ = write!(out, "<div class=\"li\" dir=\"{dir}\">{marker}<div class=\"lb\"><div class=\"{}\" dir=\"auto\"{align}>{}</div>", body_class.trim(), inline(&b.text, self.opts.style));
                 if !b.children.is_empty() {
                     out.push_str("<div>");
                     self.blocks(&b.children, depth + 1, out);
@@ -293,18 +311,19 @@ impl Writer<'_> {
                 out.push_str("</div></div>");
             }
             BlockKind::Code { lang, caption, .. } => {
-                out.push_str("<pre>");
+                out.push_str("<pre dir=\"ltr\">");
                 if lang != "Plain Text" {
                     let _ = write!(out, "<div class=\"lang\">{}</div>", esc(lang));
                 }
                 out.push_str(&code(lang, &b.text.text));
                 out.push_str("</pre>");
                 if let Some(c) = caption.as_ref().filter(|c| !c.is_empty()) {
-                    let _ = write!(out, "<div class=\"cap\">{}</div>", esc(c));
+                    let _ = write!(out, "<div class=\"cap\" dir=\"auto\">{}</div>", esc(c));
                 }
             }
             BlockKind::Quote => {
-                out.push_str("<div class=\"quote\">");
+                let dir = if container_rtl(&b.children) { "rtl" } else { "auto" };
+                let _ = write!(out, "<div class=\"quote\" dir=\"{dir}\">");
                 self.blocks(&b.children, depth, out);
                 out.push_str("</div>");
             }
@@ -315,9 +334,10 @@ impl Writer<'_> {
                 let fill = bg.as_ref().and_then(|c| st.named("callout", &c.0)).or(fill).unwrap_or(theme::c(theme::craft::O50));
                 let line = border.as_ref().and_then(|c| st.callout_border(&c.0)).or(line).unwrap_or(theme::c(theme::craft::O200));
                 let color = text_color.as_ref().and_then(|c| self.opts.style.named("color", &c.0)).map(|c| format!("color:{};", css(c))).unwrap_or_default();
+                let dir = if container_rtl(&b.children) { "rtl" } else { "auto" };
                 let _ = write!(
                     out,
-                    "<div class=\"callout\" style=\"background:{};border-color:{};{color}\"><span class=\"em\">{}</span><div class=\"cb\">",
+                    "<div class=\"callout\" dir=\"{dir}\" style=\"background:{};border-color:{};{color}\"><span class=\"em\">{}</span><div class=\"cb\">",
                     css(fill),
                     css(line),
                     esc(emoji)
@@ -363,7 +383,7 @@ impl Writer<'_> {
                     out.push_str("<table>");
                     for (i, row) in grid.iter().enumerate() {
                         out.push_str("<tr>");
-                        for cell in row { let _ = write!(out, "<{0}>{1}</{0}>", if i == 0 { "th" } else { "td" }, esc(cell)); }
+                        for cell in row { let _ = write!(out, "<{0} dir=\"auto\">{1}</{0}>", if i == 0 { "th" } else { "td" }, esc(cell)); }
                         out.push_str("</tr>");
                     }
                     out.push_str("</table>");
@@ -391,7 +411,7 @@ impl Writer<'_> {
             BlockKind::SubPageList => {
                 out.push_str("<div class=\"subpages\">");
                 for t in self.opts.sub_pages {
-                    let _ = write!(out, "<div>📄 {}</div>", esc(&crate::settings::display_title(t)));
+                    let _ = write!(out, "<div dir=\"auto\">📄 {}</div>", esc(&crate::settings::display_title(t)));
                 }
                 out.push_str("</div>");
             }
@@ -412,7 +432,8 @@ impl Writer<'_> {
         if b.children.is_empty() {
             return;
         }
-        out.push_str("<div class=\"kids\">");
+        let dir = if first_line_rtl(&b.text.text) { "rtl" } else { "auto" };
+        let _ = write!(out, "<div class=\"kids\" dir=\"{dir}\">");
         self.blocks(&b.children, depth + 1, out);
         out.push_str("</div>");
     }
@@ -447,7 +468,7 @@ impl Writer<'_> {
                 if let Some(v) = cell.valign.as_ref().filter(|v| matches!(v.as_str(), "top" | "center" | "middle" | "bottom")) {
                     let _ = write!(style, "vertical-align:{};", if v == "center" { "middle" } else { v.as_str() });
                 }
-                let _ = write!(out, "<{tag}");
+                let _ = write!(out, "<{tag} dir=\"auto\"");
                 if cell.rowspan > 1 {
                     let _ = write!(out, " rowspan=\"{}\"", cell.rowspan);
                 }
@@ -629,6 +650,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_toc_line_prints_the_headings() {
+        let html = |md: &str| to_html(&crate::markdown::parse_file(md, "t", None), &Options { sub_pages: &[], style: crate::themes::active() });
+        let h = html("[TOC]\n\n# One\n\n## Two & more\n\ntext\n");
+        assert!(!h.contains("[TOC]"), "{h}");
+        assert!(h.contains("padding-inline-start:0em\">One</div>") && h.contains("padding-inline-start:1.5em\">Two &amp; more</div>"), "{h}");
+        // nothing to list: the line as it is
+        assert!(html("[TOC]\n\ntext\n").contains("[TOC]"));
+    }
+
+    /// Two `[TOC]` lines list the same headings; one in a code block is the code it is; a heading's markup is never spliced in.
+    #[test]
+    fn toc_lines_print_safely_wherever_they_stand() {
+        let html = |md: &str| to_html(&crate::markdown::parse_file(md, "t", None), &Options { sub_pages: &[], style: crate::themes::active() });
+        let h = html("[TOC]\n\n# One\n\n[toc]\n\n```\n[TOC]\n```\n");
+        assert_eq!(h.matches("padding-inline-start:0em\">One</div>").count(), 2, "{h}");
+        assert_eq!(h.matches("[TOC]").count(), 1, "{h}");
+        let h = html("[TOC]\n\n# a \\<img src=x onerror=alert(1)\\>\n");
+        assert!(!h.contains("<img src=x"), "{h}");
+    }
+
+    #[test]
     fn exports_reject_active_data_and_unsafe_links() {
         assert!(data_uri("data:text/html;base64,PHNjcmlwdD4=").is_none());
         assert!(data_uri("data:image/svg+xml;base64,PHN2Zz4=").is_none());
@@ -708,7 +750,42 @@ mod tests {
         p.align = Align::Justify;
         let doc = Document { title: RichText::plain("T"), blocks: vec![p], ..Default::default() };
         let h = to_html(&doc, &Options { sub_pages: &[], style: crate::themes::active() });
-        assert!(h.contains("<div class=\"b\" style=\"text-align:justify\">x</div>"), "{h}");
+        assert!(h.contains("<div class=\"b\" dir=\"auto\" style=\"text-align:justify\">x</div>"), "{h}");
+    }
+
+    #[test]
+    fn exports_rtl_direction_and_logical_css() {
+        let mut quote = Block::new(BlockKind::Quote, RichText::default());
+        quote.children.push(Block::new(BlockKind::Text, RichText::plain("اقتباس عربي")));
+        let mut callout = Block::new(BlockKind::Callout { emoji: "💡".into(), bg: None, border: None, text_color: None, md: None }, RichText::default());
+        callout.children.push(Block::new(BlockKind::Text, RichText::plain("تنبيه مهم")));
+        let mut list = Block::new(BlockKind::Ordered { seq: None }, RichText::plain("عنصر أول"));
+        list.children.push(Block::new(BlockKind::Ordered { seq: None }, RichText::plain("عنصر فرعي")));
+        let doc = Document {
+            title: RichText::plain("ملاحظة عربية"),
+            blocks: vec![
+                Block::new(BlockKind::Text, RichText::plain("فقرة عربية")),
+                quote,
+                callout,
+                list,
+                Block::new(BlockKind::code("Rust"), RichText::plain("// تعليق")),
+            ],
+            ..Default::default()
+        };
+        let h = to_html(&doc, &Options { sub_pages: &[], style: crate::themes::active() });
+        assert!(h.contains(&format!("<html lang=\"{}\">", html_lang(crate::settings::lang()))));
+        assert_eq!(html_lang(crate::settings::Lang::Zh), "zh-CN");
+        assert_eq!(html_lang(crate::settings::Lang::Ar), "ar");
+        assert!(h.contains("border-inline-start:"));
+        assert!(h.contains("padding-inline-start:"));
+        assert!(h.contains("margin-inline-end:"));
+        assert!(h.contains("text-align: start;"));
+        assert!(h.contains("<h1 class=\"title\" dir=\"auto\">ملاحظة عربية</h1>"));
+        assert!(h.contains("<div class=\"b\" dir=\"auto\">فقرة عربية</div>"));
+        assert!(h.contains("<div class=\"quote\" dir=\"rtl\">"));
+        assert!(h.contains("<div class=\"callout\" dir=\"rtl\""));
+        assert!(h.contains("<div class=\"li\" dir=\"rtl\">"));
+        assert!(h.contains("<pre dir=\"ltr\">"));
     }
 }
 

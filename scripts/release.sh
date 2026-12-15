@@ -34,6 +34,8 @@ case "$target" in
   x86_64-apple-darwin) arch=x86_64 ;;
   *) echo "Unsupported macOS target: $target" >&2; exit 1 ;;
 esac
+# The commit a crash report names (src/crash.rs), so its stack can be read against this source.
+export QUIET_COMMIT=$(git rev-parse HEAD)
 # The dist profile (Cargo.toml): LTO, no symbols, line tables in a dSYM.
 binary="${CARGO_TARGET_DIR:-target}/dist/quiet_md"
 if [ -n "${MACOS_TARGET:-}" ]; then
@@ -61,16 +63,8 @@ ln -s quiet_md "$app/Contents/MacOS/quiet"
 # (`atos -o <dSYM> -l <base> <addresses>`) and crash reports, matched by UUID.
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$binary.dSYM/" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
 cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
-# The web build in Resources/web, for Quiet in an agent's side panel (`quiet mcp --app`, integrations/codex/PANEL.md):
-# installed, it opens at once (31 MB, ~9 MB more in the DMG, ~14 in the update zip; 0.2.11 on). WEB_PANEL=0 leaves it
-# out: `quiet` then fetches the signed build `scripts/publish-downloads.sh --web` puts on download.quiet.md.
-# QUIET_WEB_BUILD: a build made already (CI's web-panel job), copied in place of building one.
-if [ "${WEB_PANEL:-1}" != 0 ]; then
-  rm -rf "$out/web"
-  if [ -n "${QUIET_WEB_BUILD:-}" ]; then cp -R "$QUIET_WEB_BUILD" "$out/web"; else web/build.sh "$out/web"; fi
-  rm -rf "$out/web/libraries" "$out/web/index.html"
-  mv "$out/web" "$app/Contents/Resources/web"
-fi
+# No web build in the app (0.2.11–0.2.12 carried one, ~9 MB of the DMG): Quiet in an agent's side panel
+# fetches it once from download.quiet.md, published apart (scripts/publish-web-panel.sh, integrations/codex/PANEL.md).
 icons="$out/AppIcon.iconset"
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do
@@ -181,4 +175,11 @@ codesign --verify --deep --strict "$mount/Quiet.app" && [ -L "$mount/Application
 hdiutil detach -quiet "$mount"; rmdir "$mount"
 [ $check = 0 ] || { echo "$dmg: the app inside does not verify" >&2; exit 1; }
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+# The dSYM to the private symbols bucket, where services/stats/symbolicate.mjs reads the crash reports'
+# stacks against it (macos-aarch64 / macos-x86_64, as the reports name the arch). SKIP_SYMBOLS=1 leaves it.
+if [ "$SIGNING_IDENTITY" != - ] && [ "${SKIP_SYMBOLS:-0}" != 1 ]; then
+  # Not $(case …) inline: macOS's bash 3.2 reads the pattern's ) as the substitution's end (0.2.11's first build).
+  symbols_arch=$arch; [ "$arch" = arm64 ] && symbols_arch=aarch64
+  scripts/upload-symbols.sh "$version" "macos-$symbols_arch" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
+fi
 printf 'Release artifacts: %s (download), %s (in-app update)\nDebug symbols (keep, do not publish): %s\n' "$dmg" "$archive" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
