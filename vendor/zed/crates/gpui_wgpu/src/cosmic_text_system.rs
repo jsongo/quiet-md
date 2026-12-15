@@ -865,8 +865,16 @@ impl CosmicTextSystemState {
             )
         });
 
+        // quiet.md: cosmic-text lays a right-to-left paragraph out from its right end and hands
+        // the glyphs over in that order. Core Text and DirectWrite give them left to right, which
+        // wrapping and painting count on: a row starts where its first glyph is.
+        let mut glyphs: Vec<_> = layout.glyphs.iter().collect();
+        if glyphs.iter().any(|glyph| glyph.level.is_rtl()) {
+            glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        }
+
         let mut runs: Vec<ShapedRun> = Vec::new();
-        for glyph in &layout.glyphs {
+        for glyph in glyphs {
             let mut font_id = FontId(glyph.metadata);
             let mut loaded_font = self.loaded_font(font_id);
             if loaded_font.font.id() != glyph.font_id {

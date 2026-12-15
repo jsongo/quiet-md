@@ -49,7 +49,7 @@ pub fn address_card(base: &str, cloudflare: bool, on: &OnAct, connect: Option<An
         .child(Separator::new())
         .child(section()
             .child(head(tr("有已经连上的设备", "A device that’s connected")))
-            .child(muted(tr("在那台设备上打开「设置 › 同步」，点「添加设备」，把它显示的链接粘贴到这里；手机可以直接用相机扫它的二维码。", "On it, open Settings › Sync and choose Add Device, then paste the link it shows here; on a phone, scan its QR code with the Camera.")))
+            .child(muted(if crate::cloud::phones_shown() { tr("在那台设备上打开「设置 › 同步」，点「添加设备」，把它显示的链接粘贴到这里；手机可以直接用相机扫它的二维码。", "On it, open Settings › Sync and choose Add Device, then paste the link it shows here; on a phone, scan its QR code with the Camera.") } else { tr("在那台设备上打开「设置 › 同步」，点「添加设备」，把它显示的链接粘贴到这里。", "On it, open Settings › Sync and choose Add Device, then paste the link it shows here.") }))
             .when_some(connect, |d, c| d.child(div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(c))
                 .child(Button::primary("sync-own-connect").sized(ButtonSize::Sm).label(tr("连接", "Connect")).disabled(busy).on_click(send(on, Act::Connect))))))
         .child(Separator::new())
@@ -227,10 +227,11 @@ pub fn keep_notice(link: &str, app_link: &str, on: &OnAct) -> Card {
     let g = geo();
     let (copy, save, done) = (link.to_string(), link.to_string(), on.clone());
     Card::new("sync-own-keep").w_full().child(div().w_full().px(px(g.item_px)).py(px(16.)).flex().gap(px(16.))
-        .child(qr(app_link, 3.))
+        .when(crate::cloud::phones_shown(), |d| d.child(qr(app_link, 3.)))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
             .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("存好这条连接链接", "Keep this connection link")))
-            .child(muted(tr("它是服务器的钥匙：手机、别的电脑和网页版连接这台服务器都要用它。存到密码管理器，或者存成文件放在安全的地方，别发给别人。以后也可以在已经连上的设备上点「添加设备」，拿一条一次性的新链接。", "It’s the server’s key: phones, other computers and the web app connect to this server with it. Keep it in a password manager, or save it to a file somewhere safe, and don’t share it. A device that’s connected can always make a one-time link with Add Device.")))
+            .child(muted(if crate::cloud::phones_shown() { tr("它是服务器的钥匙：手机、别的电脑和网页版连接这台服务器都要用它。存到密码管理器，或者存成文件放在安全的地方，别发给别人。以后也可以在已经连上的设备上点「添加设备」，拿一条一次性的新链接。", "It’s the server’s key: phones, other computers and the web app connect to this server with it. Keep it in a password manager, or save it to a file somewhere safe, and don’t share it. A device that’s connected can always make a one-time link with Add Device.") }
+                else { tr("它是服务器的钥匙：别的电脑和网页版连接这台服务器都要用它。存到密码管理器，或者存成文件放在安全的地方，别发给别人。以后也可以在已经连上的设备上点「添加设备」，拿一条一次性的新链接。", "It’s the server’s key: other computers and the web app connect to this server with it. Keep it in a password manager, or save it to a file somewhere safe, and don’t share it. A device that’s connected can always make a one-time link with Add Device.") }))
             .child(div().w_full().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(color::muted()).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::foreground()).font_family(crate::theme::MONO_FONT).child(link.to_string()))
             .child(div().flex().flex_wrap().gap(px(8.))
                 .child(Button::primary("sync-own-keep-copy").sized(ButtonSize::Sm).icon("copy").label(tr("复制链接", "Copy Link")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
@@ -240,6 +241,9 @@ pub fn keep_notice(link: &str, app_link: &str, on: &OnAct) -> Card {
 
 /// The text 存成文件… writes: what the link is, how to use it, the link.
 pub fn link_file(link: &str, base: &str) -> String {
+    if !crate::cloud::phones_shown() {
+        return crate::localized_format!("Quiet 同步服务器的连接链接\n\n服务器：{}\n连接链接（服务器的钥匙，别发给别人）：\n{}\n\n在另一台设备上连接：打开 Quiet 的「设置 › 同步 › 自己的服务器」，把上面的链接粘贴进去，点「连接」。\n", "Quiet sync server connection link\n\nServer: {}\nConnection link (the server’s key; don’t share it):\n{}\n\nTo connect another device: in Quiet, open Settings › Sync › Your own server, paste the link above and choose Connect.\n", host(base), link)
+    }
     crate::localized_format!("Quiet 同步服务器的连接链接\n\n服务器：{}\n连接链接（服务器的钥匙，别发给别人）：\n{}\n\n在另一台设备上连接：打开 Quiet 的「设置 › 同步 › 自己的服务器」，把上面的链接粘贴进去，点「连接」。\n手机：用相机扫已连接电脑上「添加设备」显示的二维码，或者粘贴这条链接。\n", "Quiet sync server connection link\n\nServer: {}\nConnection link (the server’s key; don’t share it):\n{}\n\nTo connect another device: in Quiet, open Settings › Sync › Your own server, paste the link above and choose Connect.\nOn a phone: scan the QR code Add Device shows on a connected computer, or paste this link.\n", host(base), link)
 }
 
@@ -250,11 +254,12 @@ fn link_row(link: &str, app_link: &str, expires: Option<u64>, key: bool, on: &On
     let title = if key { tr("新的密钥", "The new key") } else { tr("添加设备", "Add a device") };
     let text = if key { tr("旧的连接链接已经失效，已连接的设备不受影响。这个链接只显示这一次，需要时保存到密码管理器。", "The old connection link no longer works; devices already connected stay connected. This link is shown only now: keep it in a password manager if you need it.").to_string() } else {
         let until = expires.map(|e| crate::ui::format_time(e / 1000)).unwrap_or_default();
-        crate::localized_format!("在 iPhone 或 iPad 上用相机扫这个二维码，选「在 Quiet 中打开」；在电脑上把链接粘贴到「设置 › 同步 › 自己的服务器」。只能用一次，{}前有效。", "On iPhone or iPad, scan this code with the Camera and choose Open in Quiet; on a computer, paste the link in Settings › Sync › Your own server. It works once, until {}.", until)
+        if crate::cloud::phones_shown() { crate::localized_format!("在 iPhone 或 iPad 上用相机扫这个二维码，选「在 Quiet 中打开」；在电脑上把链接粘贴到「设置 › 同步 › 自己的服务器」。只能用一次，{}前有效。", "On iPhone or iPad, scan this code with the Camera and choose Open in Quiet; on a computer, paste the link in Settings › Sync › Your own server. It works once, until {}.", until) }
+        else { crate::localized_format!("在另一台电脑上把链接粘贴到「设置 › 同步 › 自己的服务器」。只能用一次，{}前有效。", "On another computer, paste the link in Settings › Sync › Your own server. It works once, until {}.", until) }
     };
     let (copy, done) = (link.to_string(), on.clone());
     div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().gap(px(16.))
-        .child(qr(app_link, 4.))
+        .when(crate::cloud::phones_shown(), |d| d.child(qr(app_link, 4.)))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
             .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(title))
             .child(muted(text))

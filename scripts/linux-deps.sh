@@ -9,7 +9,7 @@ case " $ID ${ID_LIKE:-} " in
     ;;
   *' ubuntu '*|*' debian '*)
     sudo apt-get update
-    sudo apt-get install imagemagick build-essential clang cmake pkg-config libfontconfig1-dev libfreetype-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libssl-dev libx11-xcb-dev libvulkan-dev vulkan-tools mesa-vulkan-drivers fonts-noto-core fonts-noto-cjk xdg-desktop-portal xdg-utils
+    sudo apt-get install imagemagick build-essential clang cmake pkg-config libfontconfig1-dev libfreetype-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libssl-dev libx11-xcb-dev libvulkan-dev vulkan-tools mesa-vulkan-drivers fonts-noto-core fonts-noto-cjk xdg-desktop-portal xdg-utils zsync
     ;;
   *) echo "No dependency recipe for $ID yet." >&2; exit 1 ;;
 esac

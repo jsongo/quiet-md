@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Replace the running hand-test build (dist-preview) with target/release. It
+# Replace the running hand-test build (dist-preview) with target/release (target/$PREVIEW_PROFILE if set). It
 # runs as dist-preview/Quiet.md Preview.app (so it is never mistaken for the installed app) on the
 # saved preview library, or the default one (~/Documents/Quiet.md if it is there, else
 # ~/Documents/Quiet Notes, as the app picks). The app initializes the
@@ -41,7 +41,12 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/app-icon.icns"
 rm -rf "$icon_tmp"
-cp target/release/quiet_md "$bin.bin"
+# PREVIEW_PROFILE=quick takes target/quick (cargo build --profile quick --bin quiet_md): the workspace at opt-level 1
+# and incremental, a one-line change in app.rs builds in about 4 s instead of about a minute in release (2026-12-14).
+# For hand tests of looks and behaviour; measure speed in release.
+profile="${PREVIEW_PROFILE:-release}"
+[ -f "target/$profile/quiet_md" ] || { echo "preview.sh: no target/$profile/quiet_md (cargo build --profile $profile --bin quiet_md)" >&2; exit 1; }
+cp "target/$profile/quiet_md" "$bin.bin"
 # Finder launches must use the same library as this script. On the installed app's library the
 # cloud state is a preview's own (QUIET_CLOUD_HOME: a file, never the keychain): the installed
 # app's keychain items, made by its signature, each asked for the login password again.

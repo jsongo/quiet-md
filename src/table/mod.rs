@@ -32,7 +32,7 @@ pub use fdl_core::table::*;
 pub fn blank_base() -> Base { Base::blank_named(field::now(), crate::settings::text("未命名数据库"), crate::settings::text("文本")) }
 pub use fdl_core::table::View;
 /// 记录详情's open notes, one document with the windows showing them as pages (#488).
-pub(crate) use notes::editors as note_editors;
+pub(crate) use notes::{editors as note_editors, save as save_notes};
 
 use crate::input::{TextField, TextFieldEvent};
 use gpui::prelude::FluentBuilder;
@@ -780,11 +780,12 @@ impl TableView {
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) { let before = notes::pointed(self, cx); self.edit(cx, |d| d.redo()); notes::after_history(self, before, cx); }
 
     /// Keep a cell being edited and a name being typed, without a window at hand: the page is about
-    /// to be left or saved, and the view may be dropped with no focus change to commit them.
+    /// to be left, and the view may be dropped with no focus change to commit them. Letters an input
+    /// method is still composing are not the cell's yet.
     pub fn commit_pending(&mut self, cx: &mut Context<Self>) {
         notes::save(self, cx);
         if let Some(cell) = self.editing.take() {
-            let text = self.input.read(cx).text.clone();
+            let text = self.input.read(cx).query().into_owned();
             let tid = self.table;
             self.edit(cx, |d| {
                 let Some(f) = d.base.table(tid).and_then(|t| t.field(cell.1)) else { return };
@@ -914,6 +915,8 @@ impl TableView {
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
+        // a cell kept with no window at hand (`commit_pending`): its box is gone, the keys are the grid's again
+        if self.editing.is_none() && self.input.read(cx).is_focused(window) { window.focus(&self.focus, cx); }
         let state = self.state.clone();
         let st = state.read(cx);
         let root = div().id("table-view").key_context("Table").track_focus(&self.focus).relative().w_full().when(self.full, |d| d.h_full()).flex().flex_col()

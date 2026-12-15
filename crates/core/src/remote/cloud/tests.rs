@@ -532,6 +532,7 @@ fn status_and_records_round_trip() {
         server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None, cloudflare: false }),
         setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
         known: vec!["https://sync.example.com".into()],
+        sync_off: true,
         space: None,
         e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true, via: "recovery".into(), since: 7 }], joins: vec![E2eeJoin { id: "p1".into(), since: 1 }], password: true,
             pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false, request: Some("p2".into()), needs_app: false, recovering: true, recover_error: Some("x".into()) },

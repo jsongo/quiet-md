@@ -107,7 +107,7 @@ pub(crate) fn op_text(op: FilterOp) -> &'static str { OPS.iter().find(|(o, _)| *
 
 fn op_named(s: &str) -> Option<FilterOp> { OPS.iter().find(|(_, names)| names.iter().any(|n| n.eq_ignore_ascii_case(s.trim()))).map(|(o, _)| *o) }
 
-const DATE_HINT: &str = "a day (2026-11-26) or one relative to today: today, tomorrow, yesterday, this_week, last_week, next_week, this_month, last_month, next_month, past_7, next_7, past_30, next_30 (or 今天, 本周, 过去 7 天内 …)";
+const DATE_HINT: &str = "a day (2026-11-26) or one relative to today: today, tomorrow, yesterday, this_week, last_week, next_week, this_month, last_month, next_month, past_7, next_7, past_30, next_30, any other number of days likewise: past_14 (or 今天, 本周, 过去 7 天内 …)";
 
 /// `past7` as typed: `past_7`.
 pub(crate) fn ref_key(d: DateRef) -> String {
@@ -116,6 +116,14 @@ pub(crate) fn ref_key(d: DateRef) -> String {
 }
 
 fn date_ref(s: &str) -> Option<DateRef> { DateRef::ALL.iter().copied().filter(|d| *d != DateRef::Exact).find(|d| loose(&ref_key(*d)) == loose(s) || loose(d.label()) == loose(s)) }
+
+/// `past_14`, `next 14`, `过去 14 天内`: any number of days.
+fn days_ref(s: &str) -> Option<(DateRef, u16)> {
+    let s: String = s.trim().to_lowercase().chars().filter(|c| !matches!(c, ' ' | '_' | '-')).collect();
+    let (d, rest) = [("past", DateRef::Past7), ("过去", DateRef::Past7), ("next", DateRef::Next7), ("未来", DateRef::Next7)].into_iter().find_map(|(p, d)| Some((d, s.strip_prefix(p)?)))?;
+    let n = rest.trim_end_matches("days").trim_end_matches('内').trim_end_matches('天');
+    n.parse().ok().map(|n| (d, n))
+}
 
 pub(crate) fn stat_named(s: &str) -> Option<Stat> {
     let s = match loose(s).as_str() { "avg" | "mean" => "average".to_string(), x => x.to_string() };
@@ -176,6 +184,7 @@ pub(crate) fn make_cond(t: &Table, name: &str, op: FilterOp, value: &str) -> R<C
     if v.is_empty() { return Err(fail("bad_args", format!("`{} {}` needs a value", f.name, op_text(op)))); }
     if date {
         if let Some(d) = date_ref(v) { c.date = d; return Ok(c); }
+        if let Some((d, n)) = days_ref(v) { c.date = d; c.value = n.to_string(); return Ok(c); }
         let ms = field::parse_date(v).ok_or_else(|| fail("bad_args", format!("{v:?} is not a date")).hint(DATE_HINT))?;
         c.value = field::iso(ms, false);
         return Ok(c);
@@ -208,7 +217,7 @@ pub(crate) fn cond_arg(t: &Table, w: &Value) -> R<Cond> {
 /// How a condition reads: `状态 = 想读`, `截止 = this_week`.
 pub(crate) fn cond_text(t: &Table, c: &Cond) -> String {
     let name = t.field(c.field).map_or("?", |f| f.name.as_str());
-    let v = if c.date != DateRef::Exact { ref_key(c.date) } else { c.value.clone() };
+    let v = match c.days() { Some(n) => ref_key(c.date).replace('7', n), None if c.date != DateRef::Exact => ref_key(c.date), None => c.value.clone() };
     if c.op.needs_value() { format!("{name} {} {v}", op_text(c.op)) } else { format!("{name} {}", op_text(c.op)) }
 }
 

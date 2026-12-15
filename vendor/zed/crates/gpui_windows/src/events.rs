@@ -1103,6 +1103,12 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // quiet.md: an edge that resizes the window is the window's, whatever the page has under
+        // it. A frameless window's edges lie over the page (Windows 10): a scrollbar at the right
+        // one took the press, and the window could not be resized there.
+        if (HTLEFT..=HTBOTTOMRIGHT).contains(&(wparam.0 as u32)) {
+            return None;
+        }
         if let Some(mut func) = self.state.callbacks.input.take() {
             let scale_factor = self.state.scale_factor.get();
             let mut cursor_point = POINT {

@@ -582,6 +582,8 @@ pub struct FolderPage {
     saved_sorts: HashMap<String, crate::store::FolderSort>,
     /// 显示's 仅此文件夹 submenu is open.
     pub sort_sub: bool,
+    /// A phone: the folder whose own sort is in a sheet (`folder_sort_sheet`).
+    pub(crate) sort_sheet: Option<String>,
     /// The header's 显示 menu (view and sort) is open.
     pub view_menu: bool,
     thumbs: RefCell<HashMap<String, (u64, Thumb, web_time::Instant)>>,
@@ -627,6 +629,7 @@ impl Default for FolderPage {
             overrides: Default::default(),
             saved_sorts: Default::default(),
             sort_sub: false,
+            sort_sheet: None,
             view_menu: false,
             thumbs: Default::default(),
             anchors: Default::default(),
@@ -985,13 +988,20 @@ impl Workspace {
     pub(crate) fn folder_sort_row(&self, id: &'static str, label: &'static str, open: bool, set: SortSubSet, cx: &mut Context<Self>) -> MenuItem {
         let manual = self.folder_page.sort == PageSort::Manual;
         let (hover, key, click) = (set.clone(), set.clone(), set);
-        MenuItem::new(id).icon("sort-down").label(label).submenu(true).open(open && !manual).disabled(manual)
+        // a finger on the greyed row learns why (`open_folder_sort`)
+        MenuItem::new(id).icon("sort-down").label(label).submenu(true).open(open && !manual).disabled(manual && !crate::design::touch())
             .child(canvas(|b, _, _| SORT_ROW.with(|r| r.set(Some(b))), |_, _, _, _| {}).absolute().inset_0())
-            .on_hover(crate::design::sub_hover(cx.listener(move |w, on: &bool, _, cx| { if *on && hover(w, true) { cx.notify(); } })))
+            .on_hover(crate::design::sub_hover(cx.listener(move |w, on: &bool, window, cx| { if *on && !w.phone(window) && hover(w, true) { cx.notify(); } })))
             .opens(crate::docmenu::on_ws(cx, move |w, cx| { key(w, true); cx.notify(); }))
             // A click opens it too (Radix's sub-trigger), which is all a finger has: a tap leaves no
             // pointer resting on the row for the hover to open it (a phone's 显示 › 仅此文件夹 never did).
-            .on_click(cx.listener(move |w, _, _, cx| { if !manual { click(w, true); cx.notify(); } }))
+            // A phone has no room beside the menu: its sheet (`folder_sort_sheet`) in their place.
+            .on_click(cx.listener(move |w, _, window, cx| {
+                if w.phone(window) {
+                    let id = w.row_menu.as_ref().filter(|m| m.from.is_none()).map(|m| m.id.clone()).or_else(|| w.folder_current.clone());
+                    if let Some(id) = id { w.open_folder_sort(&id, cx) }
+                } else if !manual { click(w, true); cx.notify(); }
+            }))
     }
 
     /// For the menu holding the 排序 row: the pointer on any other row shuts its submenu (Radix),
@@ -1044,6 +1054,44 @@ impl Workspace {
             }
         }
         Some(deferred(crate::design::beside(span, 4., false).child(sub)).with_priority(2).into_any_element())
+    }
+
+    /// A phone: `folder`'s own sort, in a sheet. Under 手动排序 no folder has one, which it says.
+    pub(crate) fn open_folder_sort(&mut self, folder: &str, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        self.folder_page.view_menu = false;
+        if self.folder_page.sort == PageSort::Manual {
+            self.show_toast(crate::settings::tr("手动排序时，文件夹不能单独排序", "Folders can’t sort on their own while pages are sorted manually"), cx);
+        } else { self.folder_page.sort_sheet = Some(folder.to_string()); }
+        cx.notify();
+    }
+
+    /// The sheet `open_folder_sort` brings up: what `folder_sort_sub` lists. A pick shows behind it
+    /// at once and the sheet stays, so the direction can be picked after the order.
+    pub(crate) fn folder_sort_sheet(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let folder = self.folder_page.sort_sheet.clone().filter(|_| self.phone(window))?;
+        let own = self.folder_page.own_sort(&folder);
+        let pick = |id: SharedString, label: SharedString, on: bool, spec: Option<SortSpec>| {
+            let f = folder.clone();
+            MenuItem::new(id).label(label).checked(on).on_click(cx.listener(move |w, _, _, cx| {
+                crate::phone::haptic(crate::phone::Haptic::Selection);
+                w.set_folder_sort(&f, spec, cx);
+            })).into_any_element()
+        };
+        let mut rows = vec![pick("folder-sort-follow".into(), crate::settings::tr("跟随全局", "Follow global").into(), own.is_none(), None), MenuSeparator::new().into_any_element()];
+        for (index, field) in SORTS[1..].iter().copied().enumerate() {
+            let on = own.filter(|s| s.field == field);
+            rows.push(pick(format!("folder-sort-{index}").into(), crate::settings::label(field.label()).into(), on.is_some(), Some(on.unwrap_or(SortSpec { field, dir: field.default_dir() }))));
+        }
+        if let Some(spec) = own {
+            rows.push(MenuSeparator::new().into_any_element());
+            for (index, dir) in [SortDir::Asc, SortDir::Desc].into_iter().enumerate() {
+                rows.push(pick(format!("folder-dir-{index}").into(), dir.label().into(), spec.dir == dir, Some(SortSpec { field: spec.field, dir })));
+            }
+        }
+        let name = self.entries.iter().find(|e| e.id == folder).map(|e| display_title(&e.title).to_string()).unwrap_or_default();
+        let title = crate::localized_format!("「{}」的排序", "Sort “{}”", name);
+        Some(crate::settings::phone_sheet("folder-sort-sheet", title.into(), false, crate::settings::sheet_rows("folder-sort-list", rows), |w, _, cx| { w.folder_page.sort_sheet = None; cx.notify(); }, window, cx))
     }
 
     /// Pick a sort field. Picking the current one flips 升序 / 降序; picking

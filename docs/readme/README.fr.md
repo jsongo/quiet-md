@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>Synchronisez gratuitement avec votre propre compte Cloudflare</b> : sans carte bancaire, et le téléphone comme le web s’y connectent. <a href="../../cloud/selfhost/README.md">Auto-hébergement en un clic →</a>
+  <b>Synchronisez gratuitement avec votre propre compte Cloudflare</b> : sans carte bancaire, et le web s’y connecte aussi. <a href="../../cloud/selfhost/README.md">Auto-hébergement en un clic →</a>
 </p>
 
 <p align="center">
@@ -142,7 +142,7 @@ Au premier lancement, Quiet ouvre directement un dossier **Quiet Notes** dans vo
 Vous préférez ne pas utiliser de compte Quiet ? Installez le service de synchronisation de Quiet sur votre propre compte Cloudflare. L'offre gratuite suffit, il n'y a ni compte Quiet ni connexion Google, et vos fichiers ne passent que par votre compte.
 
 1. Dans Quiet sur un ordinateur, ouvrez Réglages › Synchronisation › **Votre propre serveur** › Déployer sur Cloudflare. **Ouvrir Cloudflare** crée un jeton d'API avec les bonnes autorisations déjà remplies. Collez-le et choisissez **Déployer**. Une vingtaine de secondes plus tard, cet ordinateur est connecté.
-2. Pour un téléphone, choisissez **Ajouter un appareil** sur l'ordinateur et scannez le QR code avec l'appareil photo. Sur un autre ordinateur, collez le lien d'Ajouter un appareil dans la même page.
+2. Sur un autre ordinateur, choisissez **Ajouter un appareil** sur celui-ci et collez son lien dans la même page.
 
 En Chine continentale, `workers.dev` est inaccessible : au déploiement, indiquez un nom d'hôte d'un domaine que vous avez sur Cloudflare. En ligne de commande : `quiet sync deploy --token-stdin < token.txt`, puis `quiet sync pair`. Il existe aussi un bouton [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost), et les détails sont dans [cloud/selfhost](../../cloud/selfhost/README.md).
 
@@ -174,11 +174,12 @@ Merci à toutes les personnes qui ont contribué à construire Quiet. Les issues
 
 ## Dernières mises à jour
 
+- **0.2.12** (14 déc) : une ligne [TOC] affiche la table des matières ; marquez où vous en êtes ; le texte de droite à gauche (arabe et autres) s'affiche correctement ; nouveaux réglages d'édition optionnels ; plus rien ne sort de l'écran dans une fenêtre étroite.
+  - **Écriture** : trois interrupteurs dans Réglages › Édition, désactivés par défaut : calculer après = (#570), curseur fluide (#672) et numéros de page à l'impression ou à l'export PDF (#689) ; une ligne contenant seulement [TOC] affiche la table des matières (#709) ; les formules en ligne prennent la taille du texte autour (#677).
+  - **Lecture** : « … » › Affichage › Marquer la position, avec Revenir au repère une fois défilé (#710) ; quitter garde la position de lecture (#680) ; le menu « … » a deux niveaux au plus.
+  - **Mise en page** : en texte de droite à gauche, citations, encadrés et puces passent à droite, le code reste de gauche à droite et les exports gardent la direction ; ouvrir la barre latérale près du bord droit ne pousse plus la fenêtre hors de l'écran, et la barre flottante d'un volet étroit range ce qui ne tient pas dans Plus (#697) ; la barre latérale glisse avec Animation sur Élevée.
+  - **Aussi** : les tableaux de données filtrent sur les N derniers ou prochains jours (#610) ; les longs tableaux défilent sans à-coups ; les WebP animés bougent (#674) ; les vidéos s'ouvrent dans le lecteur du Mac (#684) ; une barre oblique inverse en fin de ligne Markdown est un saut de ligne (#676) ; ⌘B et ⌘I marchent en mode Vim (#719) ; sous Linux, les fenêtres se redimensionnent par leurs bords (#704).
 - **0.2.11** (13 déc) : ouvrir un tableau blanc ne fait plus quitter Quiet sous macOS 26 et 27 ; rappels sous Windows et Linux ; correcteur orthographique désactivé par défaut ; les mises à jour redémarrent en un instant ; les dossiers peuvent être épinglés.
-  - **Corrections** : ouvrir un tableau blanc avec le pointeur sur une forme ne fait plus quitter Quiet sous macOS 26 et 27 (#688), et une erreur rare n'abandonne plus que cet événement ; tous les raccourcis du tableau blanc fonctionnent sous Windows ; les rappels arrivent en notifications système sous Windows et Linux, même toutes fenêtres fermées.
-  - **Écriture** : le correcteur et les propriétés du document restent éteints tant que vous ne les activez pas ; coller depuis un terminal (Codex, Claude Code), Notion ou Kimi donne un résultat propre, et les tableaux copiés vers Feishu restent des tableaux ; les blocs de code peuvent masquer les numéros de ligne et affichent leur langage ; nouveaux réglages d'édition (retour à la ligne du code, indentation, raccourcis Markdown, fermeture automatique des parenthèses) ; couleurs de texte enregistrées, appliquées avec ⌃⌥1…8.
-  - **Se repérer** : épinglez des dossiers ; le menu @ et la recherche montrent le chemin de dossiers de chaque résultat ; les noms se trient comme dans le Finder, dossiers d'abord à nouveau ; cliquer sur le nom d'un dossier le déplie de nouveau (#623) ; un seul onglet par page ; une molette de souris fluide.
-  - **Aussi** : Redémarrer pour mettre à jour ouvre la nouvelle version en 0,3 s environ ; votre propre serveur de synchronisation reste connecté après une mise à jour ; rapports de plantage sans titres ni contenu (à désactiver dans Réglages › Réseau et confidentialité) ; les notes de Quiet dans l'app Fichiers d'Android ; mise en page mobile sur le web ; merci @lchung0 (#696), @tsgof (#627, #628) et @Heyflyingpig (#682).
 - **0.2.10** (11 déc) : chiffrer une grande bibliothèque n'expire plus et ne recommence plus à zéro ; bouton de tri dans la barre latérale avec Dossiers d'abord ; menus de la page de dossier rangés ; code de récupération en lettres et chiffres.
 - **0.2.9** (11 déc) : correctif de la 0.2.8 : les dossiers dont le passage au chiffrement a été interrompu se synchronisent de nouveau, et ceux qui étaient bloqués repartent seuls ; les graphiques et diagrammes Mermaid au bord d'un cadre ne sont plus coupés ; la ligne de commande affiche le nom des dossiers chiffrés.
 - **0.2.8** (11 déc) : synchronisation gratuite via votre propre compte Cloudflare ; plugins Codex et Claude ; tableaux blancs alignés sur Excalidraw ; synchronisation chiffrée de bout en bout par défaut ; images SVG et largeur d'image en un clic ; modèles ; un .deb pour Linux et une version portable pour Windows.

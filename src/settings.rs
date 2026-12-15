@@ -21,6 +21,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 static FEISHU: AtomicBool = AtomicBool::new(false);
 static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
+static SMOOTH_CARET: AtomicBool = AtomicBool::new(false);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
 static DOC_INFO: AtomicBool = AtomicBool::new(false);
 static DOC_PROPS: AtomicBool = AtomicBool::new(false);
@@ -56,6 +57,8 @@ pub fn lang() -> Lang { Lang::ALL.get(LANG.load(Ordering::Relaxed) as usize).cop
 pub fn english() -> bool { lang() != Lang::Zh }
 /// 外观 › 动画 is 丰富: folding, the selection and hover animate too (else they answer at once).
 pub fn motion_high() -> bool { MOTION_HIGH.load(Ordering::Relaxed) }
+/// 编辑 › 平滑光标 is on, and the system doesn't ask for less motion.
+pub fn smooth_caret() -> bool { SMOOTH_CARET.load(Ordering::Relaxed) && !crate::reduce_motion::on() }
 /// 打字机模式 is on (typewriter.rs).
 pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
 /// 外观 › 标题 (#558): 0 the theme's size, 1 small, 2 hidden (`Preferences::title_size`).
@@ -303,6 +306,10 @@ pub struct Preferences {
     pub image_width: String,
     /// 编辑 › 插入图片的对齐方式 (#606): "" a new picture is centred, "left" it sits at the left.
     pub image_align: String,
+    /// 编辑 › 平滑光标 (#672): the caret slides to its new place (editor/caret_glide.rs).
+    pub smooth_caret: bool,
+    /// 编辑 › 页码 (#689): printed pages and exported PDFs carry their number at the bottom.
+    pub page_numbers: bool,
     /// 编辑 › 代码块自动换行 (@zhijunio on X): a new or pasted code block wraps its long lines, and a
     /// Markdown file's (the file can't say) open so; one a document keeps says for itself.
     pub code_wrap: bool,
@@ -315,6 +322,8 @@ pub struct Preferences {
     pub auto_pair: bool,
     /// 编辑 › 智能标点: "" → “”, ' → ’, -- → —, ... → …. Off by default (Pages', Bear's).
     pub smart_punct: bool,
+    /// `=` typed after a sum brings its answer (#570).
+    pub calc: bool,
     /// 编辑 › 粘贴其他应用的内容: off keeps its formatting (the default), on pastes only its text,
     /// as ⌘⇧V does; copies from Quiet and pictures paste as they are either way.
     pub paste_plain: bool,
@@ -418,7 +427,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -513,6 +522,7 @@ fn apply(p: Preferences) {
     crate::home_shortcuts::install();
     crate::model::set_untitled(translate(crate::model::UNTITLED, p.lang()));
     MOTION_HIGH.store(p.motion == "high", Ordering::Relaxed);
+    SMOOTH_CARET.store(p.smooth_caret, Ordering::Relaxed);
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
     fdl_core::model::set_code_wrap(p.code_wrap);
     DOC_INFO.store(p.doc_info, Ordering::Relaxed);
@@ -1379,7 +1389,7 @@ pub(crate) fn phone_sheet(id: &'static str, title: SharedString, tall: bool, bod
 }
 
 /// A short list of rows in a phone's sheet, scrolling when it runs long.
-fn sheet_rows(id: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+pub(crate) fn sheet_rows(id: &'static str, rows: Vec<AnyElement>) -> AnyElement {
     // Rows keep their height: a short sheet scrolls rather than squeezing them.
     div().id(id).min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).flex().flex_col().children(rows.into_iter().map(|r| div().flex_none().child(r))).into_any_element()
 }
@@ -1909,7 +1919,7 @@ impl Workspace {
         self.settings_page = page;
         self.settings_index = false;
         // 同步 opens on its home, not on the page it was left on
-        if page == Page::Sync { crate::cloud::Cloud::set_view(cx, |v| v.sub = None); }
+        if page == Page::Sync { crate::cloud::Cloud::set_view(cx, |v| v.sub = None); crate::cloud::Cloud::check_joins(cx); }
         self.theme_menu = None;
         self.lang_menu = None;
         self.pref_menu = None;
@@ -2194,6 +2204,8 @@ impl Workspace {
                     switch("pref-auto-pair", p.auto_pair).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.auto_pair = !p.auto_pair, cx)))).into_any_element(),
                 row(tr("智能标点", "Smart punctuation"), desc(tr("直引号变成弯引号，-- 变成破折号 —，... 变成省略号 …，代码里保持原样。", "Straight quotes become curly ones, -- an em dash —, ... an ellipsis …; code stays as typed.")),
                     switch("pref-smart-punct", p.smart_punct).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.smart_punct = !p.smart_punct, cx)))).into_any_element(),
+                row(tr("输入算式得出结果", "Work out sums"), desc(tr("在算式后面输入 = 时补上结果，如 3.14*2.5+144^0.5=。支持加减乘除、乘方（开方写 ^0.5 或 √）和括号，代码里不算。", "Typing = after a sum adds its answer, as in 3.14*2.5+144^0.5=. Takes + - * /, powers (a root is ^0.5 or √) and brackets; not in code.")),
+                    switch("pref-calc", p.calc).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.calc = !p.calc, cx)))).into_any_element(),
             ].into_iter().chain((!ios).then(|| {
                 // The "/" and "+" menus as a list or every block at once in columns (2026-12-11, from X feedback).
                 row(tr("插入菜单样式", "Insert menu style"), desc(tr("输入「/」或点块左侧的「+」时，可插入的块按列表显示，或按类别分列平铺、一屏看全。平铺时接着输入文字仍是单列筛选结果。", "How the blocks you can insert show after “/” or the “+” beside a block: a list, or tiled in columns by kind, all at once. Typing to filter still gives one list.")),
@@ -2229,7 +2241,13 @@ impl Workspace {
                     segmented("pref-paste-plain", &[tr("保留格式", "Keep formatting"), tr("只粘贴文字", "Text only")], usize::from(p.paste_plain),
                         |w, i, cx| w.set_pref(|p| p.paste_plain = i == 1, cx), cx)).into_any_element(),
             ]))
+            .when(crate::printing::SUPPORTED, |d| d.child(group("group-print", Some(tr("打印和 PDF", "Printing and PDF")), vec![
+                row(tr("页码", "Page numbers"), desc(tr("打印和导出 PDF 时，在每页底部中间写上页码。", "Printed pages and exported PDFs have their number at the bottom centre.")),
+                    switch("pref-page-numbers", p.page_numbers).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.page_numbers = !p.page_numbers, cx)))).into_any_element(),
+            ])))
             .child(group("group-focus", Some(tr("专注写作", "Focused writing")), vec![
+                row(tr("平滑光标", "Smooth caret"), desc(tr("光标移动时滑到新位置，不直接跳过去。系统开启“减弱动态效果”时不滑动。", "The caret slides to where it goes instead of jumping there. Not while the system is set to reduce motion.")),
+                    switch("pref-smooth-caret", p.smooth_caret).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.smooth_caret = !p.smooth_caret, cx)))).into_any_element(),
                 row(tr("打字机模式", "Typewriter mode"), desc(tr("正在输入的一行始终停在页面中间。", "The line you’re typing stays in the middle of the page.")),
                     switch("pref-typewriter", p.typewriter).on_click(cx.listener(|w, _, _, cx| w.set_typewriter(!typewriter(), false, cx)))).into_any_element(),
                 row(tr("段落聚焦", "Paragraph focus"), desc(tr("正在写的段落保持清晰，其余变淡。", "The paragraph you’re writing stays clear; the rest fade.")),
@@ -2323,7 +2341,7 @@ impl Workspace {
                         segmented("appearance", &[tr("跟随系统", "System"), tr("浅色", "Light"), tr("深色", "Dark")], at,
                             |w, i, cx| w.set_pref(|p| p.appearance = ["", "light", "dark"][i].into(), cx), cx)
                     }).into_any_element()),
-                    Some(row(tr("动画", "Animation"), Some(tr("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Low: switching is instant, only dragging animates. High: folding, selection and hover animate too.").into()),
+                    Some(row(tr("动画", "Animation"), Some(tr("克制：切换即时，只有拖拽带动画。丰富：侧栏开合、展开收起、选中和悬停也带动画。", "Low: switching is instant, only dragging animates. High: showing the sidebar, folding, selection and hover animate too.").into()),
                         segmented("motion", &[tr("克制", "Low"), tr("丰富", "High")], usize::from(prefs().motion == "high"),
                             |w, i, cx| w.set_pref(|p| p.motion = ["", "high"][i].into(), cx), cx)).into_any_element()),
                     // 表情样式: Fluent Emoji's pictures, the same on every desktop, or the system's
@@ -3169,6 +3187,8 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "标题行" => "Header row",
         "标题列" => "Header column",
         "均分列宽" => "Distribute columns evenly",
+        "添加标题" => "Add caption",
+        "编辑标题" => "Edit caption",
         "粘贴或输入链接" => "Paste or enter a link",
         "输入文本" => "Enter text",
         "在文档内查找" => "Find in document",
@@ -3424,6 +3444,9 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "输入名称后回车新建选项" => "Type a name and press Enter to create an option",
         "过去 30 天内" => "Past 30 days",
         "过去 7 天内" => "Past 7 days",
+        "过去 N 天内" => "Past N days",
+        "未来 N 天内" => "Next N days",
+        "天数" => "Days",
         "还没有附件" => "No attachments yet",
         "进度" => "Progress",
         "选择一个单选或人员字段作为看板的分组依据" => "Choose a single select or person field to stack the kanban by",

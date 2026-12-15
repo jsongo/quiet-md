@@ -98,6 +98,20 @@ impl TextLayout {
         l.x_for_index(i)
     }
 
+    /// Visual left edge of the inline-object placeholder (`U+FFFC`) at `index`
+    /// in row `r`: `x_in_row` returns the right edge when the slot is RTL.
+    fn inline_x_in_row(&self, r: &Row, index: usize) -> Pixels {
+        let (start, line) = &self.lines[r.hard];
+        let i = index.saturating_sub(*start);
+        let l = &line.unwrapped_layout;
+        if bidi::has_rtl(&line.text)
+            && let Some((xa, _)) = bidi::ranges_for(l, &line.text, r.x0..r.x1, i..i + 3).into_iter().next()
+        {
+            return xa;
+        }
+        self.x_in_row(r, index)
+    }
+
     /// Row `ri` is followed by another row of the same hard line.
     pub fn row_wraps(&self, ri: usize) -> bool {
         matches!((self.rows.get(ri), self.rows.get(ri + 1)), (Some(r), Some(n)) if r.hard == n.hard)
@@ -308,8 +322,7 @@ pub struct TextSpec {
     /// Drawn this far from where layout puts it: less than a device pixel,
     /// which layout rounds positions to (board text: where the board's is).
     pub shift: Point<Pixels>,
-    /// Inline formulas sized to the text (`FONT_PX` × size / body size) and
-    /// kept inside the line box (captions: their field shows the source while
+    /// Inline formulas kept inside the line box (captions: their field shows the source while
     /// typed in, so a row grown for a formula would jump on leaving it).
     pub caption_math: bool,
     /// Unwrapped lines too long for the box are cut short of its right edge with an ellipsis
@@ -396,6 +409,8 @@ pub struct RichTextElement {
     /// Drawn only (the outline's copy of a heading): inline objects neither
     /// hover nor press, nor light up with the block's own when it is pressed.
     pub inert: bool,
+    /// 平滑光标: how the page's caret gets to its place.
+    pub glide: Option<super::caret_glide::CaretGlide>,
 }
 
 pub struct Prepared {
@@ -634,7 +649,8 @@ fn button_geom(ix: usize, b: &crate::model::InlineButton, editing: bool, spec: &
 
 fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla, eqno: u32, window: &mut Window) -> EqGeom {
     let display = math::is_block(src);
-    let k = if caption { fs / theme::body_size() } else { 1. };
+    // Sized to the words around it (#677): `FONT_PX` is for body text at the theme's own size.
+    let k = fs / theme::style().num("page.size").max(1.);
     let mpx = math::FONT_PX * k;
     let parsed = if src.trim().is_empty() { None } else { Some(math::layout(src, display, mpx, color, eqno, window)) };
     let Some(Some(m)) = parsed else {
@@ -732,10 +748,12 @@ fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla
 
 /// An inline formula's baseline and its box's top and bottom, from the point `EQ_MIDDLE` places: the
 /// baseline is the text's, as KaTeX sets it (#703; a box centred on that point held the formula 2.5px
-/// above the words). The katex strut is at least 16.48 / 6.59 around it.
+/// above the words). The katex strut is at least 16.48 / 6.59 around it (not grown with a heading's
+/// words: its line has the room already, #677).
 fn inline_box(ascent: f32, depth: f32, fs: f32, k: f32) -> (f32, [f32; 2]) {
     let base = EQ_MIDDLE * fs;
-    (base, [base - ascent.max(16.48 * k), base + depth.max(6.59 * k)])
+    let strut = k.min(1.);
+    (base, [base - ascent.max(16.48 * strut), base + depth.max(6.59 * strut)])
 }
 
 fn font_for(spec: &TextSpec, m: &Marks) -> Font {
@@ -1195,8 +1213,8 @@ impl Element for RichTextElement {
             let mut bounds_ix = row_starts(line);
             bounds_ix.push((line.len(), layout.width));
             // A line that reads right to left keeps the default (left)
-            // alignment against the right edge, as the platform text views do.
-            let align = if matches!(self.align, Align::Left | Align::Justify) && bidi::rtl_line(&line.text) { Align::Right } else { self.align };
+            // alignment against the right edge, except in code blocks (`mono`).
+            let align = effective_align(self.align, self.spec.mono, &line.text);
             for w in bounds_ix.windows(2) {
                 let (a, xa) = w[0];
                 let (b, xb) = w[1];
@@ -1218,7 +1236,7 @@ impl Element for RichTextElement {
             let ri = layout.row_for(e.ix);
             let Some(r) = layout.rows.get(ri) else { continue };
             let l = &layout.lines[r.hard].1.unwrapped_layout;
-            let x = layout.x_in_row(r, e.ix) - r.x0 + r.align_dx;
+            let x = layout.inline_x_in_row(r, e.ix) - r.x0 + r.align_dx;
             let base = (lh - l.ascent - l.descent) / 2. + l.ascent;
             let line_top = bounds.top() + r.y + r.base_dy;
             let origin = point(text_origin.x + x, if e.ext.is_some() { line_top } else { line_top + base - px(EQ_MIDDLE * self.spec.size) });
@@ -1251,14 +1269,11 @@ impl Element for RichTextElement {
         let Some(layout) = cache.get(&self.id) else { return };
         let lh = layout.line_height;
         // Per hard line: one that reads right to left sits against the right
-        // edge (see `prepaint`).
-        let gpui_align = |line: &WrappedLine| match self.align {
-            Align::Left if bidi::rtl_line(&line.text) => TextAlign::Right,
-            Align::Left => TextAlign::Left,
+        // edge (see `prepaint`), except in code blocks (`mono`).
+        let gpui_align = |line: &WrappedLine| match effective_align(self.align, self.spec.mono, &line.text) {
+            Align::Left | Align::Justify => TextAlign::Left,
             Align::Center => TextAlign::Center,
             Align::Right => TextAlign::Right,
-            Align::Justify if bidi::rtl_line(&line.text) => TextAlign::Right,
-            Align::Justify => TextAlign::Left,
         };
         // 评论 (comments-feishu.md 4, measured on 飞书 2026-12-10): a 2pt line 2pt under the glyphs'
         // box (its `border-bottom` under `padding-bottom: 2px`), pale at rest; the thread picked or its
@@ -1301,27 +1316,37 @@ impl Element for RichTextElement {
         let dx = if self.text.is_empty() { px(self.placeholder_dx) } else { px(0.) };
         let sx = prepaint.sx;
         let o = point(bounds.left() + dx - sx, bounds.top());
-        // `ellipsis`: each hard line wider than the box, cut where the "…" starts (laid from the left)
+        // `ellipsis`: each hard line wider than the box, cut where the "…" starts
         let ell = (self.spec.ellipsis && !self.spec.wrap).then(|| {
             let runs = [TextRun { len: "…".len(), font: font_for(&self.spec, &Marks::default()), color: self.spec.color, background_color: None, underline: None, strikethrough: None }];
             window.text_system().shape_line("…".into(), px(self.spec.size), &runs, None)
         });
-        let cut: Vec<Option<Bounds<Pixels>>> = layout.lines.iter().enumerate().map(|(hi, (_, line))| {
+        let cut: Vec<Option<(Bounds<Pixels>, bool)>> = layout.lines.iter().enumerate().map(|(hi, (_, line))| {
             let ell = ell.as_ref()?;
             let l = &line.unwrapped_layout;
             if l.width <= bounds.size.width + px(0.5) { return None }
             // after the last whole character that leaves room for the "…" (never half a glyph)
             let room = bounds.size.width - ell.width;
-            let keep = line.text.char_indices().map(|(i, c)| l.x_for_index(i + c.len_utf8())).take_while(|x| *x <= room).last().unwrap_or(px(0.));
+            let rtl = bidi::rtl_line(&line.text);
+            let keep = if bidi::has_rtl(&line.text) {
+                bidi::ellipsis_keep(l, &line.text, room, rtl)
+            } else {
+                line.text.char_indices().map(|(i, c)| l.x_for_index(i + c.len_utf8())).take_while(|x| *x <= room).last().unwrap_or(px(0.))
+            };
             let top = layout.rows.iter().find(|r| r.hard == hi).map_or(px(0.), |r| r.y);
-            Some(Bounds::new(point(bounds.left(), bounds.top() + top), size(keep, lh)))
+            let left = if rtl { bounds.right() - keep } else { bounds.left() };
+            Some((Bounds::new(point(left, bounds.top() + top), size(keep, lh)), rtl))
         }).collect();
         CUT.with(|c| { let mut c = c.borrow_mut(); if cut.iter().any(Option::is_some) { c.insert(self.id); } else { c.remove(&self.id); } });
         let clipped = |hi: usize, window: &mut Window, f: &mut dyn FnMut(&mut Window)| match cut[hi] {
-            Some(c) => window.with_content_mask(Some(ContentMask { bounds: c }), |w| f(w)),
+            Some((c, _)) => window.with_content_mask(Some(ContentMask { bounds: c }), |w| f(w)),
             None => f(window),
         };
-        let align_of = |hi: usize, line: &WrappedLine| if cut[hi].is_some() { TextAlign::Left } else { gpui_align(line) };
+        let align_of = |hi: usize, line: &WrappedLine| match cut[hi] {
+            Some((_, true)) => TextAlign::Right,
+            Some((_, false)) => TextAlign::Left,
+            None => gpui_align(line),
+        };
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
             clipped(hi, window, &mut |window| { let _ = line.paint_background_rows(o, lh, &tops, align_of(hi, line), Some(bounds), window, cx); });
@@ -1356,14 +1381,22 @@ impl Element for RichTextElement {
         }
         // Vim's block caret, under the glyphs so the character stays readable.
         if self.show_caret && self.block_caret && let Some(c) = self.caret {
-            let p = if self.text.is_empty() { bounds.origin } else { layout.position_for(c) };
             let next = crate::editor::core::next_grapheme(&self.text.text, c);
-            let w = (c < self.text.len() && !self.text.text[c..].starts_with('\n')).then(|| layout.rects_for(c..next).first().map(|r| r.size.width)).flatten()
-                .filter(|w| *w > px(0.)).unwrap_or(px(self.spec.size * 0.55));
+            let rect = (c < self.text.len() && !self.text.text[c..].starts_with('\n'))
+                .then(|| layout.rects_for(c..next).into_iter().next())
+                .flatten()
+                .filter(|r| r.size.width > px(0.));
+            let (x, y, w) = match rect {
+                Some(r) => (r.left(), r.top(), r.size.width),
+                None => {
+                    let p = if self.text.is_empty() { bounds.origin } else { layout.position_for(c) };
+                    (p.x, p.y, px(self.spec.size * 0.55))
+                }
+            };
             let font_h = px(self.spec.size * 1.18);
             let mut color = Theme::caret();
             color.a = 0.35;
-            window.paint_quad(fill(Bounds::new(point(p.x, p.y + (lh - font_h) / 2.), size(w, font_h)), color).corner_radii(px(1.)));
+            window.paint_quad(fill(Bounds::new(point(x, y + (lh - font_h) / 2.), size(w, font_h)), color).corner_radii(px(1.)));
         }
         for eq in prepaint.placed.iter().filter(|e| e.geom.ext.is_none()) {
             let ix = eq.geom.ix;
@@ -1389,7 +1422,10 @@ impl Element for RichTextElement {
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
             clipped(hi, window, &mut |window| { let _ = line.paint_rows(o, lh, &tops, align_of(hi, line), Some(bounds), window, cx); });
-            if let (Some(c), Some(e)) = (cut[hi], &ell) { let _ = e.paint(point(c.right(), c.top()), lh, TextAlign::Left, None, window, cx); }
+            if let (Some((c, rtl)), Some(e)) = (cut[hi], &ell) {
+                let x = if rtl { c.left() - e.width } else { c.right() };
+                let _ = e.paint(point(x, c.top()), lh, TextAlign::Left, None, window, cx);
+            }
         }
         for eq in prepaint.placed.iter() {
             let o = eq.origin;
@@ -1437,7 +1473,7 @@ impl Element for RichTextElement {
             }
         }
         self.paint_spelling(layout, window);
-        if self.show_caret
+        if (self.show_caret || self.glide.is_some())
             && !self.block_caret
             && let Some(c) = self.caret
         {
@@ -1453,6 +1489,15 @@ impl Element for RichTextElement {
             } else {
                 layout.position_for(c)
             };
+            let p = match &self.glide {
+                Some(g) => {
+                    let (p, moving) = g.step((self.id, c, self.caret_row_end), p, web_time::Instant::now());
+                    if moving { window.request_animation_frame() }
+                    p
+                }
+                None => p,
+            };
+            if !self.show_caret { return }
             // The caret: the accent, 2pt wide, the font's ascent + descent tall.
             let font_h = px(self.spec.size * 1.18);
             let top = p.y + (lh - font_h) / 2.;
@@ -1672,6 +1717,40 @@ impl RichTextElement {
     }
 }
 
+/// Widen inline-object placeholders and add letter-spacing in visual order
+/// for lines containing RTL scripts (where glyph byte indices are not monotonic).
+fn widen_rtl_runs(src: &LineLayout, ls: Pixels, eqs: &[(usize, f32)]) -> (Vec<ShapedRun>, Pixels) {
+    let all: Vec<(usize, Pixels)> = src.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| (g.index, g.position.x)).collect();
+    let mut shifts = vec![px(0.); all.len()];
+    let mut acc = px(0.);
+    let mut cluster_x0: Option<Pixels> = None;
+    for k in 0..all.len() {
+        let (ix, x) = all[k];
+        if cluster_x0.is_none() { cluster_x0 = Some(x); }
+        shifts[k] = acc;
+        if all.get(k + 1).is_none_or(|n| n.0 != ix) {
+            let next_x = all.get(k + 1).map_or(src.width, |n| n.1);
+            let orig_w = (next_x - cluster_x0.unwrap_or(x)).max(px(0.));
+            acc += ls;
+            if let Some(&(_, adv)) = eqs.iter().find(|&&(eix, _)| eix == ix) {
+                acc += px(adv) - orig_w;
+            }
+            cluster_x0 = None;
+        }
+    }
+    let mut k = 0;
+    let runs = src.runs.iter().map(|r| ShapedRun {
+        font_id: r.font_id,
+        glyphs: r.glyphs.iter().map(|g| {
+            let mut g = g.clone();
+            g.position.x += shifts[k];
+            k += 1;
+            g
+        }).collect(),
+    }).collect();
+    (runs, src.width + acc)
+}
+
 /// GPUI has no letter-spacing: shift the glyphs of an unwrapped line the way
 /// CSS does (the spacing goes after every character), widen each equation's
 /// stand-in glyph to the equation's advance, and redo the wrapping on the
@@ -1680,6 +1759,15 @@ impl RichTextElement {
 fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, justify: bool) {
     let text = line.text.clone();
     let src = line.unwrapped_layout.clone();
+    if bidi::has_rtl(&text) {
+        let eq_advs: Vec<(usize, f32)> = eqs.iter().map(|e| (e.ix - start, e.adv)).collect();
+        let (runs, width) = widen_rtl_runs(&src, ls, &eq_advs);
+        let layout = LineLayout { font_size: src.font_size, width, ascent: src.ascent, descent: src.descent, runs, len: src.len };
+        let wraps = line.wrap_boundaries.clone();
+        let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
+        *wrapped = std::sync::Arc::new(WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: wraps, wrap_width });
+        return;
+    }
     let x_at = |ix: usize| {
         src.runs.iter().flat_map(|r| r.glyphs.iter()).find(|g| g.index >= ix).map_or(src.width, |g| g.position.x)
     };
@@ -2251,6 +2339,69 @@ mod tests {
         // Shorter text clamps the old offset.
         assert_eq!(hscroll(px(120.), px(120.), w, px(208.)), px(28.));
     }
+
+    #[test]
+    fn rtl_inline_object_widens_and_places_at_slot_left() {
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
+        // "اب \u{fffc} جد": bytes ا(0..2) ب(2..4) ' '(4..5) \u{fffc}(5..8) ' '(8..9) ج(9..11) د(11..13)
+        let text = "اب \u{fffc} جد";
+        let glyphs: Vec<ShapedGlyph> = [(11, 0.), (9, 10.), (8, 20.), (5, 25.), (4, 35.), (2, 40.), (0, 50.)]
+            .iter()
+            .map(|&(index, x)| ShapedGlyph { id: GlyphId(0), position: point(px(x), px(0.)), index, is_emoji: false })
+            .collect();
+        let src = LineLayout { font_size: px(16.), width: px(60.), ascent: px(12.), descent: px(4.), runs: vec![ShapedRun { font_id: FontId(0), glyphs }], len: text.len() };
+        let (runs, width) = super::widen_rtl_runs(&src, px(0.), &[(5, 50.)]);
+        assert_eq!(width, px(100.));
+        let widened = LineLayout { runs, width, ..src };
+        // The placeholder slot now occupies 25..75 (width 50), and glyphs to its right shifted by +40.
+        let xs: Vec<f32> = widened.runs[0].glyphs.iter().map(|g| f32::from(g.position.x)).collect();
+        assert_eq!(xs, [0., 10., 20., 25., 75., 80., 90.]);
+        // ranges_for gives the slot's visual left edge (25), while x_for_index gives its right edge (75).
+        assert_eq!(super::bidi::ranges_for(&widened, text, px(0.)..px(100.), 5..8), [(px(25.), px(75.))]);
+        assert_eq!(super::bidi::x_for_index(&widened, text, px(0.)..px(100.), 5), Some(px(75.)));
+    }
+
+    /// #743: bold runs in a Latin family with `PingFang SC` in `fallbacks`
+    /// must fall back to PingFang's Semibold face (not Regular) for Chinese
+    /// characters, matching the weight of the primary face.
+    #[test]
+    fn bold_cjk_fallback_uses_bold_face() {
+        use gpui::{FontFallbacks, FontRun, FontWeight, PlatformTextSystem, px};
+        let fonts = gpui_apple::AppleTextSystem::new();
+        let text = "中文123abc";
+        let fb = Some(FontFallbacks::from_fonts(vec!["PingFang SC".into(), "Apple Color Emoji".into()]));
+        let shape = |family: &str, weight| {
+            let id = fonts.font_id(&gpui::Font { weight, fallbacks: fb.clone(), ..gpui::font(family.to_string()) }).unwrap();
+            let layout = fonts.layout_line(text, px(16.), &[FontRun { font_id: id, len: text.len() }]);
+            let pick = |target: char| layout.runs.iter().find_map(|r| r.glyphs.iter().find(|g| text[g.index..].starts_with(target)).map(|g| (r.font_id, fonts.glyph_outline(r.font_id, g.id)))).unwrap();
+            (pick('中'), pick('a'))
+        };
+        for family in [".SystemUIFont", "Helvetica Neue", "Georgia", "Menlo"] {
+            let (reg_han, reg_asc) = shape(family, FontWeight::NORMAL);
+            for weight in [FontWeight::SEMIBOLD, FontWeight::BOLD] {
+                let (han, asc) = shape(family, weight);
+                assert_ne!(han.0, reg_han.0, "{family} {weight:?}: Chinese kept Regular face");
+                assert_ne!(han.1, reg_han.1, "{family} {weight:?}: Chinese kept Regular outline");
+                assert_ne!(asc.0, reg_asc.0, "{family} {weight:?}: ASCII kept Regular face");
+                assert_ne!(asc.1, reg_asc.1, "{family} {weight:?}: ASCII kept Regular outline");
+            }
+        }
+    }
+
+    #[test]
+    fn code_blocks_stay_left_aligned_for_rtl_lines() {
+        use crate::model::Align;
+        assert_eq!(super::effective_align(Align::Left, false, "مرحبا"), Align::Right);
+        assert_eq!(super::effective_align(Align::Justify, false, "مرحبا"), Align::Right);
+        assert_eq!(super::effective_align(Align::Left, true, "// تعليق"), Align::Left);
+        assert_eq!(super::effective_align(Align::Left, true, "مرحبا"), Align::Left);
+        assert_eq!(super::effective_align(Align::Center, false, "مرحبا"), Align::Center);
+    }
+}
+
+/// Alignment for one hard line: RTL lines auto-align right unless in a code block (`mono`).
+fn effective_align(align: Align, mono: bool, text: &str) -> Align {
+    if !mono && matches!(align, Align::Left | Align::Justify) && bidi::rtl_line(text) { Align::Right } else { align }
 }
 
 /// `ranges` sorted and joined where they touch or overlap.

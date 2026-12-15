@@ -216,6 +216,9 @@ struct Lightbox {
     moved: bool,
     /// The decoded, rotated (and cropped) pixels for (rot, image).
     rotated: Option<(u8, BlockId, Option<Arc<RenderImage>>)>,
+    /// The photos' own small copies (`camera_thumb`), looked for once each, when one is shown
+    /// before it has decoded.
+    thumbs: RefCell<HashMap<PathBuf, Option<Arc<RenderImage>>>>,
     /// Touch: the scale that fits the screen (a pinch does not go below it).
     fit: f32,
     /// Touch: how far a finger has dragged a picture that fits the screen, sideways
@@ -556,6 +559,35 @@ fn jpeg_exif(b: &[u8]) -> Option<&[u8]> {
         i += 2 + len;
     }
     None
+}
+
+/// The small copy a camera keeps in a JPEG's Exif data (`tiff`, from its TIFF header on): where the
+/// second directory's JPEGInterchangeFormat (0x0201) and its length (0x0202) point.
+fn exif_thumb(tiff: &[u8]) -> Option<&[u8]> {
+    let le = match tiff.get(..4)? { b"II*\0" => true, b"MM\0*" => false, _ => return None };
+    let u16_at = |i: usize| tiff.get(i..i + 2).map(|b| { let b = [b[0], b[1]]; (if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }) as usize });
+    let u32_at = |i: usize| tiff.get(i..i + 4).map(|b| { let b = [b[0], b[1], b[2], b[3]]; (if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) as usize });
+    let first = u32_at(4)?;
+    let second = u32_at(first.checked_add(2 + u16_at(first)? * 12)?)?;
+    if second == 0 { return None }
+    let tag = |t: usize| (0..u16_at(second)?).map(|i| second + 2 + i * 12).find(|&e| u16_at(e) == Some(t)).and_then(|e| u32_at(e + 8));
+    let (at, len) = (tag(0x0201)?, tag(0x0202)?);
+    tiff.get(at..at.checked_add(len)?).filter(|b| b.starts_with(&[0xFF, 0xD8]))
+}
+
+/// A photo's own small copy, turned as the photo is: read from the file's head in a millisecond or
+/// two, to stand in while a twelve-megapixel one decodes. None for a file without one, and for one
+/// of another shape (some cameras pad theirs to 4:3).
+fn camera_thumb(path: &Path) -> Option<image::DynamicImage> {
+    let (pw, ph) = shown_dims(path)?;
+    let mut head = vec![];
+    std::io::Read::read_to_end(&mut std::io::Read::take(fdl_core::vfs::File::open(path).ok()?, 128 * 1024), &mut head).ok()?;
+    if !head.starts_with(&[0xFF, 0xD8]) { return None }
+    let thumb = exif_thumb(jpeg_exif(&head)?)?;
+    let (mut im, _, _) = std::panic::catch_unwind(|| decode_jpeg(thumb, 512)).ok().flatten()?;
+    im.apply_orientation(orientation_of(&head));
+    let (a, b) = (im.width() as f32 / im.height().max(1) as f32, pw as f32 / ph.max(1) as f32);
+    ((a / b - 1.).abs() < 0.04).then_some(im)
 }
 
 /// An orientation that turns the picture a quarter: its width and height swap.
@@ -2098,6 +2130,7 @@ impl Editor {
             press: None,
             moved: false,
             rotated: None,
+            thumbs: RefCell::default(),
             fit: 0.,
             pull: (0., 0.),
             pull_side: false,
@@ -2389,6 +2422,7 @@ impl Editor {
             if let Some((_, _, Some(im))) = lb.rotated.take() {
                 let _ = window.drop_image(im);
             }
+            for im in lb.thumbs.take().into_values().flatten() { let _ = window.drop_image(im); }
             self.img.lightbox = None;
             self.img.chrome_task = None;
             return;
@@ -2452,6 +2486,12 @@ impl Editor {
             let (path, crop) = (path, *crop);
             let (frw, frh) = (crop[2] - crop[0], crop[3] - crop[1]);
             let (fw, fh) = (sw / frw, sh / frh);
+            // Until it has decoded, what there is of it: the photo's own small copy, else the few pixels
+            // kept of an earlier decode, on the dark (a white sheet with a white spinner looked like nothing).
+            let ready = picture_ready(path, fw.max(fh), cx).is_some();
+            let early = if ready { None } else {
+                lb.thumbs.borrow_mut().entry(path.clone()).or_insert_with(|| camera_thumb(path).and_then(|im| { let w = im.width(); finish(im, w).ok() })).clone().or_else(|| tiny(path).map(|t| t.0))
+            };
             div()
                 .absolute()
                 .left(px(left))
@@ -2459,7 +2499,8 @@ impl Editor {
                 .w(px(sw))
                 .h(px(sh))
                 .overflow_hidden()
-                .bg(gpui::white())
+                .bg(if ready { gpui::white() } else { theme::rgbaf(255, 255, 255, 0.06) })
+                .children(early.map(|im| img(im).absolute().left(px(-crop[0] * fw)).top(px(-crop[1] * fh)).w(px(fw)).h(px(fh)).object_fit(ObjectFit::Fill)))
                 .child(
                     picture(path, fw.max(fh))
                         .absolute()
@@ -2480,15 +2521,24 @@ impl Editor {
                 _ => base.flex().items_center().justify_center().child(spinning("lb-loading", 40., theme::rgbaf(255, 255, 255, 0.6), 1.4)),
             }
         };
-        // The pictures either side, decoded at the size they will open at while this one shows
-        // (out of sight): a swipe to them shows them at once, not a spinner first.
-        let near = if lb.diagram.is_some() { vec![] } else {
-            [lb.ix.checked_sub(1), Some(lb.ix + 1)].into_iter().flatten().filter_map(|i| lb.ids.get(i)).filter_map(|&n| {
+        // Two pictures either side, decoded at the size they will open at while this one shows (out
+        // of sight): a swipe to them shows them at once, not a spinner first. This one first, then
+        // the next, the one before, and those past them; asked for in the order they are drawn, this
+        // one waited for both its neighbours.
+        let near: Vec<AnyElement> = if lb.diagram.is_some() { vec![] } else {
+            let mut ranks: HashMap<Arc<Path>, u32> = HashMap::new();
+            if let Some((path, ..)) = &source { ranks.insert(Arc::from(path.as_path()), 0); }
+            let near: Vec<_> = [Some(lb.ix + 1), lb.ix.checked_sub(1), Some(lb.ix + 2), lb.ix.checked_sub(2)].into_iter().flatten().filter_map(|i| lb.ids.get(i)).filter_map(|&n| {
                 let (path, crop, w, h) = self.lb_source(n)?;
                 let s = fit_scale(w, h, vw, vh);
                 let long = (w * s / (crop[2] - crop[0])).max(h * s / (crop[3] - crop[1]));
+                let rank = ranks.len() as u32;
+                ranks.entry(Arc::from(path.as_path())).or_insert(rank);
                 Some(picture_eager(&path, long).absolute().left(px(-64.)).top(px(-64.)).size(px(8.)).id(("lb-near", n.0)).into_any_element())
-            }).collect()
+            }).collect();
+            rank_pictures(ranks);
+            boost_decoders();
+            near
         };
         let pic = div()
             .id("lb-pic")
@@ -3046,6 +3096,37 @@ const FETCH_FOR: std::time::Duration = std::time::Duration::from_secs(90);
 fn fetch(url: &str, dest: &Path, refs: &[Option<String>], within: std::time::Duration) -> bool {
     let until = Instant::now() + within;
     refs.iter().any(|r| Instant::now() < until && download(url, dest, r.as_deref(), until))
+        // (#756: curl can fail where the browser didn't — missing on an older Windows 10, Schannel unable to
+        // check a certificate's revocation, the system proxy it doesn't read — so in-process once more)
+        || refs.iter().any(|r| Instant::now() < until && download_in_process(url, dest, r.as_deref()))
+}
+
+/// [`download`] without curl: ureq over rustls, through the proxy Settings or the system gives.
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+fn download_in_process(url: &str, dest: &Path, referer: Option<&str>) -> bool {
+    use fdl_core::remote::Http;
+    if !url.starts_with("https://") { return false }
+    let Some(dir) = dest.parent() else { return false };
+    if fdl_core::vfs::create_dir_all(dir).is_err() { return false }
+    let mut headers = vec![("User-Agent".to_string(), BROWSER_UA.to_string()), ("Accept".to_string(), "image/avif,image/webp,image/png,image/*,*/*;q=0.8".to_string())];
+    if let Some(r) = referer { headers.push(("Referer".into(), r.into())) }
+    let req = fdl_core::remote::Request { method: "GET".into(), url: url.into(), headers, body: None };
+    let Ok(res) = fdl_core::remote::UreqHttp::new(None).send(req) else { return false };
+    if !(200..300).contains(&res.status) || !downloaded_picture(&res.body) { return false }
+    let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+    let ok = fdl_core::vfs::write(&tmp, &res.body).is_ok() && fdl_core::vfs::rename(&tmp, dest).is_ok();
+    if !ok { let _ = fdl_core::vfs::remove_file(&tmp); }
+    ok
+}
+
+#[cfg(any(target_family = "wasm", target_os = "ios"))]
+fn download_in_process(_: &str, _: &Path, _: Option<&str>) -> bool { false }
+
+/// Bytes that read as a picture we show: a size from the header, or an SVG with one.
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+fn downloaded_picture(b: &[u8]) -> bool {
+    image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok()).is_some()
+        || looks_svg(b) && svg_size(b).is_some()
 }
 
 /// Waits for `child`, ended once `until` is past; whether it did its work.
@@ -3069,6 +3150,8 @@ fn download(url: &str, dest: &Path, referer: Option<&str>, until: Instant) -> bo
     let mut curl = std::process::Command::new("curl");
     curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--connect-timeout", "15", "--max-time", "60", "--speed-time", "20", "--speed-limit", "1", "--retry", "2", "--retry-delay", "1", "-A", BROWSER_UA])
         .args(referer.map(|r| ["-e", r]).into_iter().flatten())
+        // (Schannel fails the whole fetch when it can't reach a certificate's revocation server; a browser goes on, #756)
+        .args(cfg!(target_os = "windows").then_some("--ssl-no-revoke"))
         .arg("--")
         .arg(url)
         .stdin(std::process::Stdio::null())
@@ -3302,6 +3385,52 @@ mod tests {
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
 
+    /// A photo's own small copy is found in its Exif data, turned with it, and let alone when it is another shape.
+    #[test]
+    fn a_photo_shows_its_own_small_copy_first() {
+        let jpeg = |w: u32, h: u32| { let mut out = vec![]; jpeg_encoder_like(w, h, &mut out); out };
+        // a baseline grey JPEG by hand: one quantiser, one DC and one AC table, every block empty
+        fn jpeg_encoder_like(w: u32, h: u32, out: &mut Vec<u8>) {
+            out.extend([0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0]); out.extend([1u8; 64]);
+            out.extend([0xFF, 0xC0, 0, 11, 8, (h >> 8) as u8, h as u8, (w >> 8) as u8, w as u8, 1, 1, 0x11, 0]);
+            for class in [0x00u8, 0x10] { out.extend([0xFF, 0xC4, 0, 20, class, 1]); out.extend([0u8; 15]); out.push(0); }
+            out.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+            // two zero bits a block
+            let blocks = (w.div_ceil(8) * h.div_ceil(8)) as usize;
+            let (full, rest) = (blocks / 4, blocks % 4);
+            out.extend(std::iter::repeat_n(0u8, full));
+            if rest > 0 { out.push(0xFFu8 >> (rest * 2)); }
+            out.extend([0xFF, 0xD9]);
+        }
+        // Exif: the first directory holds the orientation, the second points at the copy
+        let photo = |(w, h): (u32, u32), thumb: &[u8], turn: u8| {
+            let mut t: Vec<u8> = b"MM\0*".to_vec();
+            t.extend(8u32.to_be_bytes());
+            t.extend([0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, turn, 0, 0]);
+            t.extend(26u32.to_be_bytes());
+            t.extend([0, 2, 0x02, 0x01, 0, 4, 0, 0, 0, 1]); t.extend(56u32.to_be_bytes());
+            t.extend([0x02, 0x02, 0, 4, 0, 0, 0, 1]); t.extend((thumb.len() as u32).to_be_bytes());
+            t.extend(0u32.to_be_bytes());
+            assert_eq!(t.len(), 56);
+            t.extend(thumb);
+            let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+            out.extend(((t.len() + 8) as u16).to_be_bytes()); out.extend(b"Exif\0\0"); out.extend(&t);
+            out.extend(&jpeg(w, h)[2..]);
+            out
+        };
+        let dir = fdl_core::vfs::TestDir::new("camera-thumb");
+        let p = dir.join("a.jpg");
+        let size = |b: Vec<u8>| { std::fs::write(&p, b).unwrap(); super::camera_thumb(&p).map(|im| (im.width(), im.height())) };
+        assert_eq!(size(photo((800, 600), &jpeg(160, 120), 1)), Some((160, 120)));
+        assert_eq!(size(photo((800, 600), &jpeg(160, 120), 6)), Some((120, 160)), "turned with the photo");
+        assert_eq!(size(photo((900, 600), &jpeg(160, 120), 1)), None, "padded to another shape");
+        assert_eq!(size(jpeg(800, 600)), None, "none kept");
+        // a directory that points past the end
+        let mut cut = photo((800, 600), &jpeg(160, 120), 1);
+        cut.truncate(60);
+        assert_eq!(size(cut), None);
+    }
+
     /// #683: a host that never answers, or says to come back in ten minutes, fails in time; nothing is left behind.
     #[test]
     fn a_picture_that_never_comes_fails_in_time() {
@@ -3325,6 +3454,18 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
             assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "no part left");
         }
+    }
+
+    /// #756: the in-process fallback keeps only a picture, and takes no plain http.
+    #[test]
+    fn in_process_fetch_keeps_only_pictures() {
+        let mut png = vec![];
+        image::DynamicImage::new_rgba8(3, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        assert!(super::downloaded_picture(&png));
+        assert!(super::downloaded_picture(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>"));
+        assert!(!super::downloaded_picture(b"<html><body>404 Not Found</body></html>"));
+        let dir = fdl_core::vfs::TestDir::new("quiet-fetch-ip");
+        assert!(!super::download_in_process("http://127.0.0.1:9/a.png", &dir.join("c/a"), None));
     }
 
     /// #674: an animated WebP keeps its frames and their times, shrunk like a still; a still one is one frame.

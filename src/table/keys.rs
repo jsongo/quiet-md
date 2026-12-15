@@ -60,21 +60,38 @@ pub(crate) fn key_down(v: &mut TableView, ev: &KeyDownEvent, window: &mut Window
 /// While a cell is selected (not edited) the grid takes text input itself:
 /// typing starts editing the cell with what was typed in place of what is
 /// there, and an input method's first composition moves into the cell editor.
+/// The editor takes the platform's calls from the next frame on; what is typed
+/// before it (a big table's frame is slow, an input method quick) goes on to it
+/// from here.
 impl EntityInputHandler for TableView {
-    fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> { Some(String::new()) }
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> { Some(UTF16Selection { range: 0..0, reversed: false }) }
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> { None }
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
-    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn text_for_range(&mut self, r: Range<usize>, actual: &mut Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        if self.editing.is_some() { return self.input.update(cx, |t, cx| t.text_for_range(r, actual, window, cx)) }
+        Some(String::new())
+    }
+    fn selected_text_range(&mut self, ignore: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<UTF16Selection> {
+        if self.editing.is_some() { return self.input.update(cx, |t, cx| t.selected_text_range(ignore, window, cx)) }
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+    fn marked_text_range(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.editing.as_ref()?;
+        self.input.update(cx, |t, cx| t.marked_text_range(window, cx))
+    }
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() { self.input.update(cx, |t, cx| t.unmark_text(window, cx)); }
+    }
+    fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if text.chars().any(char::is_control) { return; }
+        if self.editing.is_some() { return self.input.update(cx, |t, cx| t.replace_text_in_range(r, text, window, cx)) }
         let Some(s) = self.sel else { return };
         // typing with a popup or a confirmation in front doesn't start editing the cell behind it
         if self.popup.is_some() || self.dropdown.is_some() || self.notes.ask.is_some() || self.pages_ask.is_some() { return; }
-        if self.editing.is_some() || text.is_empty() || text.chars().any(char::is_control) { return; }
+        if text.is_empty() { return; }
         self.begin_edit(s.head, Some(text), window, cx);
     }
-    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, new_sel: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn replace_and_mark_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, new_sel: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() { return self.input.update(cx, |t, cx| t.replace_and_mark_text_in_range(r, text, new_sel, window, cx)) }
         let Some(s) = self.sel else { return };
-        if self.editing.is_some() || text.is_empty() { return; }
+        if text.is_empty() { return; }
         self.begin_edit(s.head, Some(""), window, cx);
         if self.editing.is_some() { self.input.update(cx, |t, cx| t.replace_and_mark_text_in_range(None, text, new_sel, window, cx)); }
     }

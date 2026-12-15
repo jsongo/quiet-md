@@ -124,6 +124,13 @@ pub fn init(cx: &mut App) {
 /// the account's folders (`ui::mobile`), and holds only folders from the cloud.
 pub fn sync_first() -> bool { cfg!(mobile) }
 
+/// The phone apps are offered (12-14, the user: 「下个版本帮我把移动端的入口暂时隐藏掉吧，我们再迭代迭代再放出来」):
+/// off, the desktop and the web send no one to a phone — no QR codes to scan, no 「在电脑或手机上」; 添加设备
+/// adds a computer. The phone apps themselves are as they were ([`phones_shown`]).
+pub const MOBILE_PUBLIC: bool = false;
+/// What 设置 › 同步 says about phones shows: the phone apps offered, or this is one.
+pub fn phones_shown() -> bool { MOBILE_PUBLIC || cfg!(mobile) }
+
 /// Whether the ways to start using a server of one's own show (cloud-self-host.md): deploying, connecting,
 /// a scanned 添加设备 code or `quietmd://` link, 添加设备 itself. On since 0.2.8; `QUIET_SELFHOST=0` hides
 /// them (in the web client `?selfhost=0` once, kept in localStorage; `?selfhost=1` shows them again).
@@ -253,7 +260,7 @@ impl Cloud {
     /// Why the last sign-in didn't work (sign-in not set up in this build, cancelled in the browser, offline …).
     pub fn sign_in_error(cx: &App) -> Option<String> { if cx.global::<Cloud>().off { None } else { backend::sign_in_error(cx) } }
     pub fn cancel_sign_in(cx: &mut App) {
-        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.account = AccountState::SignedOut); return }
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| { s.account = AccountState::SignedOut; s.sync_off = true }); return }
         real!(cx, backend::cancel_sign_in(cx));
     }
     /// Forgets the session here; folders stay as they are on disk.
@@ -321,6 +328,15 @@ impl Cloud {
         real!(cx, backend::revoke_session(id, cx));
     }
 
+    /// 设置 › 同步's 云同步 switch (`desktop::set_sync`).
+    pub fn set_sync(on: bool, cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.sync_off = !on); return }
+        #[cfg(not(target_family = "wasm"))]
+        real!(cx, desktop::set_sync(on, cx));
+        #[cfg(target_family = "wasm")]
+        let _ = on;
+    }
+
     /// Turns sync on (a first upload into a new library named like the folder) or off (files stay).
     pub fn set_folder(key: &str, on: bool, cx: &mut App) {
         if cx.global::<Cloud>().fake {
@@ -342,6 +358,17 @@ impl Cloud {
     pub fn separate(key: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { return }
         real!(cx, backend::separate(key, cx));
+    }
+    /// A folder's 复制同步日志: the app and service, the folder's state and what its sync remembers
+    /// (paths, never contents), and the sync lines of the log.
+    pub fn sync_log(key: &str, cx: &App) -> String {
+        let c = cx.global::<Cloud>();
+        let f = c.status.folders.iter().find(|f| f.key == key);
+        let mut out = format!("Quiet {} · {} {} · {}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, fdl_core::time::now_ms());
+        if let Some(f) = f { out += &format!("folder: {} ({})\nstate: {:?}\n", f.name, f.key, f.state); }
+        if c.fake || c.off { return out }
+        out += &backend::sync_log(key, cx);
+        out
     }
     /// Syncs now (one folder, or all).
     pub fn sync_now(key: Option<&str>, cx: &mut App) { real!(cx, backend::sync_now(key, cx)); }
@@ -385,6 +412,8 @@ impl Cloud {
     pub fn moved(key: &str, path: &std::path::Path, cx: &mut App) { real!(cx, backend::moved(key, path, cx)); }
     /// A window came forward: every synced library checks its head.
     pub fn focused(cx: &mut App) { real!(cx, backend::focused(cx)); }
+    /// Checks for new devices asking to join (when opening Settings › Sync).
+    pub fn check_joins(cx: &mut App) { real!(cx, backend::check_joins(cx)); }
     /// Quiet saved `file`: a synced folder holding it pushes it at once (not after the watcher's quiet spell).
     pub fn saved(file: &Path, cx: &mut App) { if cx.has_global::<Cloud>() { real!(cx, backend::saved(file, cx)); } }
     /// `file` is synced and another device has its library open: the editor saves sooner (0.3 s, not 0.5).
@@ -529,6 +558,10 @@ fn fake_status(state: &str) -> CloudStatus {
     let elsewhere = vec![Library { id: "lib-x".into(), name: "Work".into(), format: 6, head: None, created: now, updated: now - 3_600_000, bytes: 120 << 20, files: 860 , ..Default::default() }];
     match state {
         "signed-out" => CloudStatus::default(),
+        // 云同步 off (12-14): the page is the switch alone
+        "sync-off" => CloudStatus { sync_off: true, ..Default::default() },
+        // off while signed in (a phone signed out shows its sign-in page instead)
+        "sync-off-in" => { let mut s = fake_status("synced"); s.sync_off = true; for f in &mut s.folders { (f.library, f.state) = (None, SyncState::Off) } s.elsewhere.clear(); s }
         "closed-beta" => CloudStatus { sign_in_error: Some(fdl_core::remote::cloud::api::CLOSED_BETA.into()), ..Default::default() },
         "signing-in" => CloudStatus { account: AccountState::SigningIn, ..Default::default() },
         "syncing" => CloudStatus { account, usage, folders: vec![
@@ -541,6 +574,11 @@ fn fake_status(state: &str) -> CloudStatus {
             folder("k1", "Quiet.md", SyncState::Attention(Reason::TooLarge { files: vec![("videos/demo.mov".into(), 3 << 30)] }), true),
             folder("k2", "Notes", SyncState::Attention(Reason::FirstChoice), true),
             folder("k3", "Archive", SyncState::Off, false),
+        ], elsewhere, ..Default::default() },
+        // a first download that left one file out (12-13: stopped at 744 of 1,460 every time)
+        "missing" => CloudStatus { account, usage, folders: vec![
+            folder("k1", "Quiet.md", SyncState::Attention(Reason::Missing { files: vec![("pictures/IMG_0745.heic".into(), fdl_core::remote::engine::Why::Failed("timed out".into()))] }), true),
+            folder("k2", "Notes", SyncState::Synced { at: now - 120_000 }, true),
         ], elsewhere, ..Default::default() },
         "e2ee-several" => {
             let mut s = fake_status("synced");

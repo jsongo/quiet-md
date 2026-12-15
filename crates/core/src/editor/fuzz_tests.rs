@@ -400,11 +400,12 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
         34 => {
             // 设置 › 编辑's typing options flipped, then brackets, quotes and dashes typed as the view
             // types them (`pair_before`, then `insert_text`, `smart_typed`, `pair_typed`), maybe over a selection.
-            c.typing = super::core::Typing { md_shortcuts: rng.chance(70), auto_pair: rng.chance(60), smart_punct: rng.chance(60), code_indent: *rng.pick(&[0, 2, 4]) };
-            let s = *rng.pick(&["(", ")", "\"", "'", "`", "「", "」", "[", "]", "-", ".", "x"]);
+            c.typing = super::core::Typing { md_shortcuts: rng.chance(70), auto_pair: rng.chance(60), smart_punct: rng.chance(60), calc: rng.chance(60), code_indent: *rng.pick(&[0, 2, 4]) };
+            let s = *rng.pick(&["(", ")", "\"", "'", "`", "「", "」", "[", "]", "-", ".", "x", "=", "1+2=", "3*"]);
             if !c.pair_before(s) {
                 c.insert_text(s);
                 c.smart_typed(s);
+                c.calc_typed(if s.ends_with('=') { "=" } else { s });
                 c.pair_typed(s);
             }
             c.markdown_inline_shortcut();

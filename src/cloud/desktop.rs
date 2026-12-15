@@ -52,8 +52,12 @@ pub fn init(cx: &mut App) {
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
                 if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
                 if let Some(rt) = the(cx) { rt.retry_account() }
-                // new devices asking to be let in (允许), every half minute while this one has the keys
-                if let Some(rt) = the(cx) && rt.e2ee.on() && rt.e2ee.last_joins.is_none_or(|t| t.elapsed() >= super::e2ee::JOINS_EVERY) && let Some(w) = rt.e2ee_with() {
+                // re-ask automatically if a pairing request expired, was refused, or hit a transient error
+                if let Some(rt) = the(cx) && rt.e2ee.due_reask() && let Some(w) = rt.e2ee_with() {
+                    rt.e2ee.start(super::e2ee::Start::Ask, w);
+                }
+                // new devices asking to be let in (允许), every 5 s in front (30 s behind) while this one has the keys
+                if let Some(rt) = the(cx) && rt.e2ee.joins_due() && let Some(w) = rt.e2ee_with() {
                     rt.e2ee.last_joins = Some(std::time::Instant::now());
                     super::e2ee::look_for_joins(w);
                 }
@@ -69,7 +73,7 @@ pub fn init(cx: &mut App) {
 fn apply(e: Event, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     match e {
-        Event::Boot(token, device, cloudflare) => { rt.token = token; rt.cloudflare = cloudflare; rt.device = Some(device); rt.reconcile(); rt.refresh_account(true) }
+        Event::Boot(token, device, cloudflare) => { rt.token = token; rt.cloudflare = cloudflare; rt.device = Some(device); if rt.token.is_some() { rt.recall_seen() } rt.reconcile(); rt.refresh_account(true) }
         Event::Folder(key, s) => {
             // A sync that ended after its folder stopped syncing (or a download's stand-in) says nothing worth showing, a problem aside.
             if rt.home.load().link(&key).is_none() && !matches!(s, SyncState::Attention(_)) { rt.states.remove(&key); return }
@@ -121,9 +125,13 @@ fn apply(e: Event, cx: &mut App) {
         Event::SignedIn(r) => {
             rt.signing_in = None;
             match r {
-                Ok((_, token)) => { rt.token = Some(token); rt.sign_in_error = None; rt.libraries.clear(); rt.reconcile(); rt.refresh_account(true) }
+                Ok((_, token)) => {
+                    // signing in is turning sync on
+                    if let Err(e) = local::set_switch(&rt.home.data, true) { runtime::log(&format!("cloud: the sync switch: {e}")) }
+                    (rt.off, rt.wanting) = (false, false);
+                    rt.token = Some(token); rt.sign_in_error = None; rt.libraries.clear(); rt.reconcile(); rt.refresh_account(true) }
                 // cancelled on the page or sheet: back to signed out, nothing to say
-                Err(m) => rt.sign_in_error = (m != "cancelled").then_some(m),
+                Err(m) => { if m == "cancelled" { rt.wanting = false } rt.sign_in_error = (m != "cancelled").then_some(m) }
             }
         }
         Event::SignIns(r) => {
@@ -159,8 +167,8 @@ fn apply(e: Event, cx: &mut App) {
                 Err(e) => { let s = local::folder_state(&SyncState::Off, &Err(e)); rt.states.insert(key, s); }
             }
         }
-        Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
-        Event::Server(info) => rt.server = Some(info),
+        Event::Flush(ack) => { flush_windows(true, cx); let _ = ack.send(()); }
+        Event::Server(info) => { rt.server = Some(info); rt.remember_seen() }
         // The country found once the token page was left (or the deploy begun) changes nothing.
         Event::Setup(Some(Setup::Token { china, .. })) => if let Some(Setup::Token { china: c, .. }) = &mut rt.setup { *c = china },
         Event::Setup(s) => rt.setup = s,
@@ -173,6 +181,7 @@ fn apply(e: Event, cx: &mut App) {
         Event::E2ee(n) => {
             let with = rt.e2ee_with();
             let after = rt.e2ee.took(n, with);
+            rt.remember_seen();
             if after.refresh { rt.refresh_account(true) }
             if after.sync { rt.sync_now(None) }
             if let Some(m) = after.toast { toast(cx, crate::design::ToastTone::Success, m) }
@@ -193,10 +202,11 @@ pub(super) fn toast(cx: &mut App, tone: crate::design::ToastTone, m: String) {
     }
 }
 
-/// Every window saves what it holds (sync is about to look at the files).
-pub fn flush_windows(cx: &mut App) {
+/// Every window saves what it holds; `in_use`: sync is about to look at the files, as it does every
+/// little while, and a 数据库 cell being typed in stays open.
+pub fn flush_windows(in_use: bool, cx: &mut App) {
     for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
-        let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { w.flush(cx); });
+        let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { if in_use { w.flush_in_use(cx); } else { w.flush(cx); } });
     }
 }
 
@@ -246,8 +256,10 @@ pub fn rebuild(cx: &mut App) {
     };
     crate::profile::set_account(match &account { AccountState::SignedIn { name, picture, .. } => Some((name.clone(), picture.clone())), _ => None });
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
+    // the switch off (signed in): every folder here as if it didn't sync, nothing from the cloud offered
+    let off = signed_in && rt.off;
     let folders = tops.iter().map(|(key, name, path, _)| {
-        let link = c.link(key);
+        let link = c.link(key).filter(|_| !off);
         let linking = link.is_none() && rt.linking.contains(key);
         // added to come down from the cloud and not linked yet: its first download, from the start
         let joining = link.is_none().then(|| rt.joining.iter().find(|(p, _)| p == path || (p.canonicalize().ok().is_some_and(|c| path.canonicalize().ok() == Some(c)))).map(|(_, l)| l.clone())).flatten();
@@ -255,7 +267,7 @@ pub fn rebuild(cx: &mut App) {
             None if joining.is_some() => SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None },
             None if linking => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::FirstUpload, done: 0, total: 0, bytes: None }),
             // a phone holds only the cloud's folders: one only here (an older build's) asks to be uploaded or taken off
-            None if super::sync_first() && signed_in && !rt.states.get(key).is_some_and(|s| matches!(s, SyncState::Attention(_))) => SyncState::Attention(Reason::LocalOnly),
+            None if super::sync_first() && signed_in && !off && !rt.states.get(key).is_some_and(|s| matches!(s, SyncState::Attention(_))) => SyncState::Attention(Reason::LocalOnly),
             None => rt.states.get(key).filter(|s| matches!(s, SyncState::Attention(_))).cloned().unwrap_or_default(),
             Some(_) if c.expired => SyncState::Attention(Reason::SignIn),
             Some(_) if rt.is_paused(key) => match rt.states.get(key) { Some(s @ SyncState::Paused { .. }) => s.clone(), _ => SyncState::Paused { done: 0, total: 0 } },
@@ -263,7 +275,7 @@ pub fn rebuild(cx: &mut App) {
         };
         FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).map_or(0, Vec::len) }
     }).collect();
-    let free: Vec<api::Library> = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
+    let free: Vec<api::Library> = if signed_in && !off { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
     // the folders here not syncing, and the cloud's free ones they may be (one folder, shown once)
     let unsynced: Vec<(String, PathBuf, String)> = tops.iter().filter(|(key, ..)| c.link(key).is_none() && !rt.linking.contains(key)).map(|(k, n, p, _)| (k.clone(), p.clone(), n.clone())).collect();
     let seen = format!("{:?}{:?}", unsynced.iter().map(|u| &u.0).collect::<Vec<_>>(), free.iter().map(|l| (&l.id, &l.head)).collect::<Vec<_>>());
@@ -280,7 +292,14 @@ pub fn rebuild(cx: &mut App) {
     let e2ee = if signed_in { rt.e2ee.status(&rt.libraries, &c.encrypted) } else { Default::default() };
     // servers connected before and not now, offered back (not while connected and signed in to one)
     let known: Vec<String> = if server.is_some() && signed_in { vec![] } else { rt.known.iter().filter(|b| server.as_ref().is_none_or(|s| &s.base != *b)).cloned().collect() };
-    let status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee, known };
+    let mut status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee, known, sync_off: false };
+    // Signed out, the switch is off unless turned on to sign in, a server is being set up, or folders are still
+    // linked (a server of one's own whose connection went: nobody finds their sync stopped without a word).
+    status.sync_off = match status.account {
+        AccountState::SignedIn { .. } | AccountState::Expired { .. } => off,
+        AccountState::SigningIn => false,
+        AccountState::SignedOut => !rt.wanting && !super::ui::own::choosing(&status) && c.folders.is_empty(),
+    };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
     // which cloud folder each folder here is, looked at off the main thread when either side changed
     if let Some((home, http, Some(token))) = ask {
@@ -414,7 +433,37 @@ pub fn remove_sign_in(provider: &str, cx: &mut App) {
 pub fn cancel_sign_in(cx: &mut App) {
     #[cfg(target_os = "ios")]
     crate::ios_auth::close();
-    if let Some(rt) = the(cx) && let Some(c) = rt.signing_in.take() { c.store(true, Ordering::SeqCst) }
+    if let Some(rt) = the(cx) {
+        if let Some(c) = rt.signing_in.take() { c.store(true, Ordering::SeqCst) }
+        // the switch turned on to sign in goes back off
+        rt.wanting = false;
+    }
+    changed(cx)
+}
+
+/// 设置 › 同步's 云同步 switch (12-14). Signed out, on shows the ways to sign in and off puts them away (a sign-in
+/// or a server's setup under way given up); signed in, off stops every folder here, the session and the links
+/// kept, and on goes on where they stopped.
+pub fn set_sync(on: bool, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    if rt.token.is_none() {
+        if !on {
+            if rt.signing_in.is_some() { return cancel_sign_in(cx) }
+            if matches!(rt.setup, Some(Setup::Choose | Setup::Token { .. } | Setup::Address { .. } | Setup::Failed { .. })) { rt.setup = None }
+        }
+        rt.wanting = on;
+        return changed(cx)
+    }
+    if let Err(e) = local::set_switch(&rt.home.data, on) { runtime::log(&format!("cloud: the sync switch: {e}")) }
+    switched(on, cx)
+}
+
+/// The switch's state taken up by the runtime: the folders stopped, or started again and the account looked at.
+fn switched(on: bool, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    rt.off = !on;
+    runtime::log(&format!("cloud: sync switched {}", if on { "on" } else { "off" }));
+    if on { rt.reconcile(); rt.refresh_account(true) } else { rt.stop_all(); rt.states.clear() }
     changed(cx)
 }
 
@@ -429,6 +478,10 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
     rt.sessions.clear(); rt.deleted.clear(); rt.export = None;
     rt.e2ee.reset();
+    rt.forget_seen();
+    // signed out, the switch is off; the next sign-in turns it on again
+    let _ = local::set_switch(&rt.home.data, true);
+    (rt.off, rt.wanting) = (false, false);
     let token = rt.token.take();
     let (home, http) = (rt.home.clone(), rt.http.clone());
     // The keychain and the service off the main thread; the config at once, so the status reads signed out.
@@ -556,6 +609,35 @@ pub fn separate(key: &str, cx: &mut App) {
     changed(cx)
 }
 
+/// 复制同步日志's part from here: the service, what the folder's sync remembers (paths, ids, counts;
+/// never contents) and the last sync lines of the log, the home folder written `~`.
+pub fn sync_log(key: &str, cx: &App) -> String {
+    if !cx.has_global::<Rt>() { return String::new() }
+    let rt = &cx.global::<Rt>().0;
+    let mut out = match &rt.server {
+        Some(s) if rt.home.self_hosted() => format!("server: self-hosted {} ({}, {})\n", s.version, s.storage, s.region),
+        _ if rt.home.self_hosted() => "server: self-hosted\n".to_string(),
+        _ => "server: quiet.md\n".to_string(),
+    };
+    match fdl_core::remote::engine::State::load(&rt.home.state_dir(key)) {
+        Ok(st) => {
+            out += &format!("commit: {}\nfiles: {}\nwriting: {}\nsending: {}\noffline since: {}\n", st.commit.as_deref().map_or("none", |c| &c[..c.len().min(12)]), st.files.len(), st.writing.len(), st.sending.len(), st.offline_since);
+            for (p, m) in &st.missing { out += &format!("missing: {p} · {:?} · tries {} · at {}\n", m.why, m.tries, m.at) }
+            for (p, n) in &st.strikes { out += &format!("failing: {p} · {n} rounds\n") }
+        }
+        Err(e) => out += &format!("state: {e}\n"),
+    }
+    out += "\nlog:\n";
+    let home = dirs::home_dir().map(|h| h.display().to_string()).filter(|h| h.len() > 1);
+    let log = std::fs::read_to_string(crate::logging::path()).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains("cloud") || l.contains("sync") || l.starts_with("PANIC") || l.contains("start Quiet")).collect();
+    for l in &lines[lines.len().saturating_sub(200)..] {
+        out += &match &home { Some(h) => l.replace(h.as_str(), "~"), None => l.to_string() };
+        out.push('\n');
+    }
+    out
+}
+
 pub fn sync_now(key: Option<&str>, cx: &mut App) { if let Some(rt) = the(cx) { rt.sync_now(key) } }
 /// Shown paused at once, where the progress was (the sync stops within a second, `Runtime::pause`).
 pub fn pause(key: &str, paused: bool, cx: &mut App) {
@@ -567,7 +649,26 @@ pub fn pause(key: &str, paused: bool, cx: &mut App) {
 }
 pub fn saved(file: &Path, cx: &mut App) { if let Some(rt) = the(cx) { rt.saved(file) } }
 pub fn watched(file: &Path, cx: &mut App) -> bool { the(cx).is_some_and(|rt| rt.watched(file)) }
-pub fn focused(cx: &mut App) { if let Some(rt) = the(cx) { rt.pull_on_focus(); rt.refresh_account(false) } }
+pub fn focused(cx: &mut App) {
+    // `quiet sync on|off` meanwhile
+    if let Some(rt) = the(cx) && rt.token.is_some() && local::switched_off(&rt.home.data) != rt.off { switched(!rt.off, cx) }
+    if let Some(rt) = the(cx) && !rt.off {
+        rt.pull_on_focus();
+        rt.refresh_account(false);
+        if rt.e2ee.joins_focus_due() && let Some(w) = rt.e2ee_with() {
+            rt.e2ee.last_joins = Some(std::time::Instant::now());
+            super::e2ee::look_for_joins(w);
+        }
+    }
+}
+
+/// Checks for new devices asking to join right now (debounced by `JOINS_FOCUS_GAP`).
+pub fn check_joins(cx: &mut App) {
+    if let Some(rt) = the(cx) && rt.e2ee.joins_focus_due() && let Some(w) = rt.e2ee_with() {
+        rt.e2ee.last_joins = Some(std::time::Instant::now());
+        super::e2ee::look_for_joins(w);
+    }
+}
 
 /// Brings cloud folder `library` to this computer at `into` in one step: the folder is made and listed in
 /// the sidebar at once, linked, and its first sync downloads it (retried like any sync), the sidebar's
@@ -914,7 +1015,7 @@ pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
     let root = top_path(&key, cx).ok_or_else(|| anyhow::anyhow!("folder {key} isn't open"))?;
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
     // The windows' edits first: the pick applies to what is on disk.
-    flush_windows(cx);
+    flush_windows(false, cx);
     // the file gone (deleted or moved away), Theirs and Both bring theirs back
     conflict::settle(&root, record, pick)?;
     recount(&key, cx);

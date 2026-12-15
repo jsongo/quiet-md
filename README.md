@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>Sync free through your own Cloudflare account</b>: no credit card, and your phone and the web connect too. <a href="cloud/selfhost/README.md">Self-hosting in one click →</a>
+  <b>Sync free through your own Cloudflare account</b>: no credit card, and the web connects too. <a href="cloud/selfhost/README.md">Self-hosting in one click →</a>
 </p>
 
 <p align="center">
@@ -177,7 +177,7 @@ Claude Code: `claude plugin marketplace add s1dashu/quiet-md`, then `claude plug
 Prefer not to use a Quiet account? Put Quiet's sync service on your own Cloudflare account. The free plan is enough, there's no Quiet account or Google sign-in, and your files only pass through your account.
 
 1. In Quiet on a computer, open Settings › Sync › **Your own server** › Deploy to Cloudflare. **Open Cloudflare** makes an API token with the right permissions filled in. Paste it and choose **Deploy**. It takes about 20 seconds, and this computer is then connected.
-2. On a phone, choose **Add Device** on the computer and scan the QR code with the Camera. On another computer, paste the link Add Device gives into the same page.
+2. On another computer, choose **Add Device** on this one and paste the link it gives into the same page.
 
 In mainland China, enter a hostname on a domain you have on Cloudflare when deploying, because `workers.dev` can't be reached there. From the command line: `quiet sync deploy --token-stdin < token.txt`, then `quiet sync pair`. There's also a [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost) button, and the details are in [cloud/selfhost](cloud/selfhost/README.md).
 
@@ -209,11 +209,12 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 ## Recent updates
 
+- **0.2.12** (Dec 14): a [TOC] line shows the contents; mark your reading place; right-to-left text (Arabic and others) laid out properly; new opt-in editing settings; nothing pushed off screen in narrow windows.
+  - **Writing**: three switches in Settings › Editing, all off by default: work out sums after = (#570), a smooth caret (#672), page numbers when printing or exporting a PDF (#689); a line of only [TOC] shows the document's contents (#709); inline formulas take the size of the words around them (#677).
+  - **Reading**: "…" › View › Mark Place, with Back to mark once you scroll away (#710); quitting keeps the place you were reading (#680); the "…" menu is two levels at most, with Keep Window on Top on the first.
+  - **Layout**: right-to-left text gets its quotes, callouts and list markers on the right, code stays left-to-right, and exports carry the direction; opening the sidebar by the screen's right edge no longer pushes the window off screen, and a narrow pane's floating toolbar puts what doesn't fit into More (#697); the sidebar slides with Animation on High.
+  - **Also**: data tables filter by the past or next N days (#610); long tables scroll smoothly; animated WebP moves (#674); videos play in the Mac's own player (#684); a backslash at a Markdown line's end is a line break (#676); Vim's ⌘B and ⌘I work in Normal and Visual (#719); Linux windows resize from their edges (#704).
 - **0.2.11** (Dec 13): no more crashes opening a whiteboard on macOS 26 and 27; reminders on Windows and Linux; spell check off by default; updates restart in a fraction of a second; folders can be pinned.
-  - **Fixes**: opening a whiteboard with the pointer over a shape no longer quits Quiet on macOS 26 and 27 (#688), and a rare error now drops one event instead of quitting; whiteboard shortcuts all work on Windows; reminders show as system notifications on Windows and Linux, even with every window closed.
-  - **Writing**: spell check and document properties are off until you turn them on; pasting from a terminal (Codex, Claude Code), Notion and Kimi comes in clean, and tables copied to Feishu stay tables; code blocks can hide line numbers and show their language; new editing settings (code wrap, indent, Markdown shortcuts, auto-closing brackets); saved text colours applied with ⌃⌥1…8.
-  - **Finding your way**: pin folders; the @ menu and search show each result's folder path; names sort as the Finder does (Chinese by pinyin) with folders first again; clicking a folder's name unfolds it again (#623); one tab per page; a smooth mouse wheel.
-  - **Also**: Restart to update opens the new version in about 0.3 s; your own sync server stays connected after updates; crash reports with no titles or contents (Settings › Network and privacy to turn off); Quiet's notes in Android's Files app; phone layouts on the web; thanks @lchung0 (#696), @tsgof (#627, #628) and @Heyflyingpig (#682).
 - **0.2.10** (Dec 11): encrypting a big library no longer times out or starts over; a sort button for the sidebar with Folders first; tidier folder page menus; a recovery code of letters and digits.
 - **0.2.9** (Dec 11): a hotfix for 0.2.8: folders whose move to encryption was interrupted sync again, and stuck ones recover on their own; charts and Mermaid diagrams at a frame's edge are no longer cut off; the command line shows encrypted folders' names.
 - **0.2.8** (Dec 11): free sync through your own Cloudflare account; Codex and Claude plugins; whiteboards that match Excalidraw; cloud sync end-to-end encrypted by default; SVG pictures and one-click picture widths; templates; a .deb for Linux and a portable Windows build.

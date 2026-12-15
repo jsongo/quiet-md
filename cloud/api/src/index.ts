@@ -446,10 +446,18 @@ async function upload(req: Request, env: Env, who: Who, account: AccountStub): P
   return json({});
 }
 
+/**
+ * Framing on top of `max_request_bytes`: one blob of up to CHUNK_THRESHOLD (32 MiB, the size a file
+ * is still one blob at) is sent whole, with its frame header and the push's first line; a file of
+ * 33,554,378 to 33,554,432 bytes was refused for its 55 bytes of framing, every time (12-13).
+ */
+const FRAMING = 64 * 1024;
+
 async function requestBytes(req: Request, tooLarge: string): Promise<Uint8Array> {
-  if (Number(req.headers.get("Content-Length") ?? 0) > P.max_request_bytes) fail("too_large", tooLarge);
+  const max = P.max_request_bytes + FRAMING;
+  if (Number(req.headers.get("Content-Length") ?? 0) > max) fail("too_large", tooLarge);
   const bytes = new Uint8Array(await req.arrayBuffer());
-  if (bytes.length > P.max_request_bytes) fail("too_large", tooLarge);
+  if (bytes.length > max) fail("too_large", tooLarge);
   return bytes;
 }
 

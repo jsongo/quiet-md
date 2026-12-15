@@ -3033,7 +3033,16 @@ function bytesOf(v) {
   throw new Error("unsupported value");
 }
 __name(bytesOf, "bytesOf");
-function stored2(key, size, b) {
+function lazy(key, size, s, off, end2) {
+  const all2 = /* @__PURE__ */ __name(async () => {
+    const out = new Uint8Array(end2 - off);
+    for (let at = off; at < end2; at += CALL) {
+      const b = await s.read(key, at, Math.min(CALL, end2 - at));
+      if (b === null) throw new Error(`${key} went while being read`);
+      out.set(new Uint8Array(b), at - off);
+    }
+    return out.buffer;
+  }, "all");
   return {
     key,
     size,
@@ -3041,13 +3050,28 @@ function stored2(key, size, b) {
     httpEtag: "",
     uploaded: /* @__PURE__ */ new Date(),
     get body() {
-      return new Response(b).body;
+      let at = off;
+      return new ReadableStream({
+        async pull(c) {
+          if (at >= end2) {
+            c.close();
+            return;
+          }
+          const b = await s.read(key, at, Math.min(PIECE, end2 - at));
+          if (b === null) {
+            c.error(new Error(`${key} went while being read`));
+            return;
+          }
+          at += b.byteLength || end2;
+          c.enqueue(new Uint8Array(b));
+        }
+      });
     },
-    arrayBuffer: /* @__PURE__ */ __name(async () => b, "arrayBuffer"),
-    text: /* @__PURE__ */ __name(async () => new TextDecoder().decode(b), "text")
+    arrayBuffer: all2,
+    text: /* @__PURE__ */ __name(async () => new TextDecoder().decode(await all2()), "text")
   };
 }
-__name(stored2, "stored");
+__name(lazy, "lazy");
 async function sendPart(s, id, part, b) {
   if (!b.length) {
     await s.writePart(id, part, 0, new ArrayBuffer(0));
@@ -3091,20 +3115,8 @@ function doBucket(ns, hint) {
       const s = at();
       const size = await s.size(key);
       if (size === null) return null;
-      const off = opts2?.range?.offset ?? 0, len = opts2?.range?.length ?? size - off;
-      const parts = [];
-      for (let at2 = off; at2 < Math.min(size, off + len); at2 += CALL) {
-        const b = await s.read(key, at2, Math.min(CALL, off + len - at2));
-        if (b === null) return null;
-        parts.push(new Uint8Array(b));
-      }
-      const all2 = new Uint8Array(parts.reduce((n, p2) => n + p2.length, 0));
-      let p = 0;
-      for (const x of parts) {
-        all2.set(x, p);
-        p += x.length;
-      }
-      return stored2(key, size, all2.buffer);
+      const off = opts2?.range?.offset ?? 0, end2 = Math.min(size, off + (opts2?.range?.length ?? size - off));
+      return lazy(key, size, s, off, end2);
     },
     async head(key) {
       const size = await at().size(key);
@@ -6026,10 +6038,12 @@ async function upload2(req, env, who, account2) {
   return json({});
 }
 __name(upload2, "upload");
+var FRAMING = 64 * 1024;
 async function requestBytes(req, tooLarge) {
-  if (Number(req.headers.get("Content-Length") ?? 0) > P.max_request_bytes) fail("too_large", tooLarge);
+  const max = P.max_request_bytes + FRAMING;
+  if (Number(req.headers.get("Content-Length") ?? 0) > max) fail("too_large", tooLarge);
   const bytes = new Uint8Array(await req.arrayBuffer());
-  if (bytes.length > P.max_request_bytes) fail("too_large", tooLarge);
+  if (bytes.length > max) fail("too_large", tooLarge);
   return bytes;
 }
 __name(requestBytes, "requestBytes");

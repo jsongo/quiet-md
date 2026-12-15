@@ -160,13 +160,14 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
     private fun routeBack(){if(ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime())==true){hideKeyboard()}else if(started&&appHandlesBack){GpuiNative.back()}else toBackground()}
     fun toBackground(){runOnUiThread{moveTaskToBack(true)}}
     // quiet.md: GPUI's prompt_for_paths / prompt_for_new_path through the system's document picker (Storage Access
-    // Framework). The app reads and writes paths: a picked document (a folder, recursively) is copied into the cache;
-    // a save target is a file in the cache whose every finished write is copied to the chosen document.
+    // Framework). The app reads and writes paths: a picked document is copied into the cache, a folder (recursively) into
+    // the app's files; a save target is a file in the cache whose every finished write is copied to the chosen document.
     private var saveName="Untitled"
     private val watching=mutableListOf<FileObserver>()
     // `types`: the extensions asked for, comma-separated (empty: any file); their MIME types narrow the picker
     fun pickFiles(folder:Boolean,multiple:Boolean,types:String){ui.post{
-        File(cacheDir,"picked").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86_400_000}?.forEach{it.deleteRecursively()}
+        // (a day-old pick of files goes; a picked folder never: it may be one of the app's folders, #740)
+        File(cacheDir,"picked").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86_400_000&&it.listFiles()?.none{c->c.isDirectory}!=false}?.forEach{it.deleteRecursively()}
         val mimes=types.split(',').filter{it.isNotBlank()}.mapNotNull{MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.trim().lowercase())}.distinct()
         val intent=if(folder)Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
             .apply{when{mimes.isEmpty()->setType("*/*");mimes.size==1->setType(mimes[0]);mimes.all{it.startsWith("image/")}->{setType("image/*");putExtra(Intent.EXTRA_MIME_TYPES,mimes.toTypedArray())};else->{setType("*/*");putExtra(Intent.EXTRA_MIME_TYPES,mimes.toTypedArray())}}}
@@ -190,7 +191,9 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         }
         val uris=data.clipData?.let{c->(0 until c.itemCount).map{c.getItemAt(it).uri}}?:listOf(data.data!!)
         Thread{
-            val dir=File(cacheDir,"picked/"+System.nanoTime()).apply{mkdirs()}
+            // quiet.md: a picked folder is copied where the system doesn't clear (#740: added to the sidebar from the
+            // cache, it went with the edits made in it); picked files stay in the cache, read once and imported.
+            val dir=File(if(request==PICK_TREE)filesDir else cacheDir,"picked/"+System.nanoTime()).apply{mkdirs()}
             val paths=uris.mapNotNull{u->runCatching{if(request==PICK_TREE)copyTree(u,dir) else copyDocument(u,dir)}.onFailure{android.util.Log.w("GPUI","picker copy: $it")}.getOrNull()}
             ui.post{GpuiNative.picked(false,paths.joinToString("\n"));wake()}
         }.start()

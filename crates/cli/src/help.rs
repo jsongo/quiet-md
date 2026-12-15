@@ -311,7 +311,7 @@ the field's type takes (the error lists them). Conditions hold together;
 --any: any of the given ones. A date compares with a day (2026-11-26) or one
 relative to today: today, yesterday, tomorrow, this_week, last_week,
 next_week, this_month, last_month, next_month, past_7, next_7, past_30,
-next_30 (今天, 本周, 过去 7 天内 …). Grouped output comes in sections (JSON:
+next_30, or any number: past_14 (今天, 本周, 过去 7 天内 …). Grouped output comes in sections (JSON:
 groups with field, value, count, rows). --stats gives each column's 统计
 (numbers sum/average/min/max, dates earliest/latest, checkboxes
 checked/unchecked, the rest filled/unique, or the view's own), or the ones
@@ -471,8 +471,9 @@ the trash keeps things (1–30), how many versions each document keeps (1–30).
 Also shows where 快速笔记 go (the app's preference; set it in the app), and
 设置 › 编辑, which --set changes (the app takes it when it next comes forward):
   backspace_to_title, cjk_spacing, markdown_shortcuts, auto_pair,
-  smart_punctuation, vim, vim_switch_input, code_wrap, typewriter,
-  paragraph_focus, spell_check, grammar_check   on | off
+  smart_punctuation, calculate, vim, vim_switch_input, code_wrap,
+  typewriter, smooth_caret, paragraph_focus, page_numbers, spell_check,
+  grammar_check   on | off
   insert_menu list | tiles          quick_new last | document | markdown
   code_indent 4 | 2 | tab           paste formatting | text
   image_width original | 25 | 50 | 75 | 100

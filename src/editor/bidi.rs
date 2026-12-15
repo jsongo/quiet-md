@@ -122,6 +122,18 @@ pub fn ranges_for(layout: &LineLayout, text: &str, span: Range<Pixels>, range: R
     out
 }
 
+/// Width to keep from the reading edge when clipping an overflowing bidi line
+/// to `room` for an ellipsis, stopping on a whole cluster boundary.
+pub fn ellipsis_keep(layout: &LineLayout, text: &str, room: Pixels, rtl: bool) -> Pixels {
+    if room <= Pixels::ZERO { return Pixels::ZERO }
+    let cs = clusters(layout, text, &(Pixels::ZERO..layout.width));
+    if rtl {
+        cs.iter().filter(|c| layout.width - c.x0 <= room).map(|c| layout.width - c.x0).fold(Pixels::ZERO, Pixels::max)
+    } else {
+        cs.iter().filter(|c| c.x1 <= room).map(|c| c.x1).fold(Pixels::ZERO, Pixels::max)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +173,36 @@ mod tests {
         assert_eq!(x_for_index(&l, text, all.clone(), 7), Some(px(20.)));
         // Selecting "ب a" covers two pieces of the row.
         assert_eq!(ranges_for(&l, text, all, 2..6), [(px(0.), px(10.)), (px(20.), px(40.))]);
+    }
+
+    /// The text system of Linux, Android and the web gives a right-to-left line's glyphs from left to right as the
+    /// others do, so a wrapped paragraph's rows each start at their left end (#721: on Android every row but the last
+    /// stood its own width too far left). The font here has no Arabic: its empty boxes are laid out the same.
+    #[cfg(any(target_os = "macos", target_os = "linux"))] // gpui_wgpu is a dev-dependency there only
+    #[test]
+    fn wrapped_rtl_rows_start_at_their_left_end() {
+        use gpui::{FontRun, PlatformTextSystem};
+        use std::{borrow::Cow, sync::Arc};
+        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Inter"));
+        platform.add_fonts(vec![Cow::Borrowed(include_bytes!("../../web/fonts/Inter-Regular.ttf"))]).unwrap();
+        let font_id = platform.font_id(&gpui::font("Inter")).unwrap();
+        let arabic = "ربنا لا تزغ قلوبنا بعد أن هديتنا وهب لنا من لدنك رحمة إنك أنت الوهاب";
+        for text in [arabic.to_string(), format!("{arabic} Quiet 2026 {arabic}"), format!("Latin first {arabic}")] {
+            let l = platform.layout_line(&text, px(16.), &[FontRun { font_id, len: text.len() }]);
+            let xs: Vec<f32> = l.runs.iter().flat_map(|r| &r.glyphs).map(|g| f32::from(g.position.x)).collect();
+            assert!(xs.len() > 20 && xs.windows(2).all(|w| w[0] <= w[1]), "{text}: {xs:?}");
+            let ts = gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(platform.clone())));
+            let run = gpui::TextRun { len: text.len(), font: gpui::font("Inter"), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            let line = ts.shape_text(text.clone().into(), px(16.), &[run], Some(px(200.)), None).unwrap().remove(0);
+            let runs = &line.unwrapped_layout.runs;
+            let glyphs: Vec<(usize, usize, f32)> = runs.iter().enumerate().flat_map(|(r, run)| run.glyphs.iter().enumerate().map(move |(g, x)| (r, g, f32::from(x.position.x)))).collect();
+            let starts: Vec<usize> = std::iter::once(0).chain(line.wrap_boundaries().iter().map(|b| glyphs.iter().position(|g| (g.0, g.1) == (b.run_ix, b.glyph_ix)).unwrap())).collect();
+            assert!(starts.len() > 2, "{text}: wraps");
+            for (i, &at) in starts.iter().enumerate() {
+                let row = &glyphs[at..starts.get(i + 1).copied().unwrap_or(glyphs.len())];
+                assert!(row.iter().all(|g| g.2 >= row[0].2 && g.2 < row[0].2 + 201.), "{text}: row {i} runs off its left end: {row:?}");
+            }
+        }
     }
 
     /// A right-to-left title keeps its word order as one line (the sidebar, tabs, the path
@@ -208,5 +250,19 @@ mod tests {
         assert_eq!(x_for_index(&l, text, px(0.)..px(20.), 0), Some(px(20.)));
         assert_eq!(x_for_index(&l, text, px(0.)..px(20.), 4), Some(px(0.)));
         assert_eq!(x_for_index(&l, text, px(20.)..px(40.), 4), Some(px(40.)));
+    }
+
+    #[test]
+    fn ellipsis_keep_stops_at_whole_clusters() {
+        // "ابتث": four 10pt Arabic letters, drawn right to left.
+        let text = "ابتث";
+        let l = layout(&[(6, 0.), (4, 10.), (2, 20.), (0, 30.)], 40., text.len());
+        assert_eq!(ellipsis_keep(&l, text, px(25.), true), px(20.));
+        assert_eq!(ellipsis_keep(&l, text, px(9.), true), px(0.));
+        // Mixed LTR-first line "ab ابت": Latin on left, Arabic on right.
+        let mixed = "ab ابت";
+        let lm = layout(&[(0, 0.), (1, 10.), (2, 20.), (7, 30.), (5, 40.), (3, 50.)], 60., mixed.len());
+        assert_eq!(ellipsis_keep(&lm, mixed, px(35.), false), px(30.));
+        assert_eq!(ellipsis_keep(&lm, mixed, px(45.), false), px(40.));
     }
 }

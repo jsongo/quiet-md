@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>Sincroniza gratis con tu propia cuenta de Cloudflare</b>: sin tarjeta de crédito, y el móvil y la web también se conectan. <a href="../../cloud/selfhost/README.md">Alójalo tú mismo en un clic →</a>
+  <b>Sincroniza gratis con tu propia cuenta de Cloudflare</b>: sin tarjeta de crédito, y la web también se conecta. <a href="../../cloud/selfhost/README.md">Alójalo tú mismo en un clic →</a>
 </p>
 
 <p align="center">
@@ -142,7 +142,7 @@ En el primer arranque, Quiet abre directamente una carpeta **Quiet Notes** en tu
 ¿Prefieres no usar una cuenta de Quiet? Pon el servicio de sincronización de Quiet en tu propia cuenta de Cloudflare. El plan gratuito basta, no hace falta cuenta de Quiet ni inicio de sesión con Google, y tus archivos solo pasan por tu cuenta.
 
 1. En Quiet, en un ordenador, abre Ajustes › Sincronización › **Tu propio servidor** › Desplegar en Cloudflare. **Abrir Cloudflare** crea un token de API con los permisos ya puestos. Pégalo y elige **Desplegar**. Tarda unos 20 segundos y el ordenador queda conectado.
-2. Para un móvil, elige **Añadir dispositivo** en el ordenador y escanea el código QR con la cámara. En otro ordenador, pega en la misma página el enlace que da Añadir dispositivo.
+2. En otro ordenador, elige **Añadir dispositivo** en este y pega en la misma página el enlace que da.
 
 En China continental, `workers.dev` no es accesible: al desplegar, indica un nombre de host de un dominio que tengas en Cloudflare. Desde la línea de comandos: `quiet sync deploy --token-stdin < token.txt` y luego `quiet sync pair`. También hay un botón [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost), y los detalles están en [cloud/selfhost](../../cloud/selfhost/README.md).
 
@@ -174,11 +174,12 @@ Gracias a todas las personas que han ayudado a construir Quiet. Los issues son b
 
 ## Novedades recientes
 
+- **0.2.12** (14 dic): una línea [TOC] muestra el índice; marca por dónde lees; el texto de derecha a izquierda (árabe y otros) se ve bien; nuevos ajustes de edición opcionales; nada se sale de la pantalla en ventanas estrechas.
+  - **Escritura**: tres interruptores en Ajustes › Edición, desactivados por defecto: calcular sumas tras = (#570), cursor suave (#672) y números de página al imprimir o exportar a PDF (#689); una línea con solo [TOC] muestra el índice del documento (#709); las fórmulas en línea toman el tamaño del texto que las rodea (#677).
+  - **Lectura**: «…» › Ver › Marcar posición, con Volver a la marca al desplazarte (#710); al salir se guarda dónde leías (#680); el menú «…» tiene como mucho dos niveles.
+  - **Diseño**: en texto de derecha a izquierda, citas, avisos y viñetas van a la derecha, el código sigue de izquierda a derecha y las exportaciones llevan la dirección; abrir la barra lateral junto al borde derecho ya no saca la ventana de la pantalla, y la barra flotante de un panel estrecho pasa lo que no cabe a Más (#697); la barra lateral se desliza con Animación en Alta.
+  - **Además**: las tablas de datos filtran por los últimos o próximos N días (#610); las tablas largas se desplazan con fluidez; los WebP animados se mueven (#674); los vídeos se abren en el reproductor del Mac (#684); una barra invertida al final de una línea de Markdown es un salto de línea (#676); ⌘B e ⌘I funcionan en Vim (#719); en Linux las ventanas cambian de tamaño desde sus bordes (#704).
 - **0.2.11** (13 dic): abrir una pizarra ya no cierra Quiet en macOS 26 y 27; recordatorios en Windows y Linux; corrector ortográfico desactivado por defecto; las actualizaciones reinician en un instante; también se pueden fijar carpetas.
-  - **Correcciones**: abrir una pizarra con el puntero sobre una forma ya no cierra Quiet en macOS 26 y 27 (#688), y un error poco frecuente solo descarta ese evento; todos los atajos de la pizarra funcionan en Windows; los recordatorios llegan como notificaciones del sistema en Windows y Linux, incluso con todas las ventanas cerradas.
-  - **Escritura**: el corrector y las propiedades del documento están desactivados hasta que los actives; pegar desde una terminal (Codex, Claude Code), Notion o Kimi queda limpio, y las tablas copiadas a Feishu siguen siendo tablas; los bloques de código pueden ocultar los números de línea y muestran su lenguaje; nuevos ajustes de edición (ajuste de línea del código, sangría, atajos de Markdown, cierre automático de paréntesis); colores de texto guardados con ⌃⌥1…8.
-  - **Orden**: fija carpetas; el menú @ y la búsqueda muestran la ruta de carpetas de cada resultado; los nombres se ordenan como en el Finder, con las carpetas primero otra vez; hacer clic en el nombre de una carpeta vuelve a desplegarla (#623); una pestaña por página; la rueda del ratón se desliza suave.
-  - **Además**: Reiniciar para actualizar abre la nueva versión en unos 0,3 s; tu propio servidor de sincronización sigue conectado tras actualizar; informes de fallos sin títulos ni contenido (se desactivan en Ajustes › Red y privacidad); las notas de Quiet en la app Archivos de Android; diseño de móvil en la web; gracias @lchung0 (#696), @tsgof (#627, #628) y @Heyflyingpig (#682).
 - **0.2.10** (11 dic): cifrar una biblioteca grande ya no agota el tiempo ni vuelve a empezar; botón de orden en la barra lateral con Carpetas primero; menús de la página de carpeta más ordenados; código de recuperación de letras y números.
 - **0.2.9** (11 dic): corrección urgente de la 0.2.8: las carpetas cuyo paso al cifrado se interrumpió vuelven a sincronizarse, y las atascadas se recuperan solas; los gráficos y diagramas Mermaid en el borde de un marco ya no se recortan; la línea de comandos muestra los nombres de las carpetas cifradas.
 - **0.2.8** (11 dic): sincronización gratis con tu propia cuenta de Cloudflare; plugins para Codex y Claude; pizarras a la par de Excalidraw; sincronización en la nube cifrada de extremo a extremo por defecto; imágenes SVG y ancho de imagen en un clic; plantillas; un .deb para Linux y una versión portable para Windows.

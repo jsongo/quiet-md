@@ -144,6 +144,7 @@ fn reason(r: &Reason) -> String {
     match r {
         Reason::QuotaFull => "the cloud space is full; new edits stay on this computer".into(),
         Reason::TooLarge { files } => format!("{} file(s) over 1 GB not uploaded: {}", files.len(), files.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join(", ")),
+        Reason::Missing { files } => format!("{} file(s) couldn't be downloaded (retried later): {}", files.len(), files.iter().map(|(p, w)| format!("{p} ({w:?})")).collect::<Vec<_>>().join(", ")),
         Reason::BadNames { files } => format!("{} file(s) with names this system can't use not downloaded: {}", files.len(), files.join(", ")),
         Reason::SignIn => "sign in again (`quiet sync login`)".into(),
         Reason::Locked => "it is end-to-end encrypted: unlock it here (`quiet sync e2ee join` or `recover`)".into(),
@@ -532,6 +533,7 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
                 AccountState::SignedIn { email, .. } => format!("signed in as {email}{}\n", s.usage.map(|u| format!(", {} of {} used", size(u.current + u.history), size(u.quota))).unwrap_or_default()),
                 AccountState::Expired { email } => format!("the sign-in of {email} ran out (`quiet sync login`)\n"),
             };
+            if local::switched_off(&home.data) { *out += "cloud sync is off on this device; the folders here don't sync (`quiet sync on`)\n"; return Ok(()) }
             for f in &s.folders {
                 let c = if f.conflicts > 0 { format!(", {} conflict(s)", f.conflicts) } else { String::new() };
                 *out += &format!("{}\t{}{c}\n", f.name, state_line(&f.state));
@@ -539,7 +541,16 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             for l in &s.elsewhere { *out += &format!("{}\tin the cloud only (`quiet sync clone {} DEST`)\n", l.name, l.id); }
             Ok(())
         }
+        // 设置 › 同步's 云同步 switch, this device's every folder at once (no folder named)
+        "on" | "off" if a.pos.get(1).is_none() => {
+            let on = sub == "on";
+            local::set_switch(&home.data, on).map_err(|e| fail("local", e.to_string()))?;
+            *out += &if json_out { format!("{}\n", json!({ "sync": on })) } else if on { "cloud sync is on; the folders here sync again (Quiet takes it up when it comes forward)\n".to_string() } else { "cloud sync is off on this device: no folder syncs, the files here and in the cloud stay, and you stay signed in (`quiet sync on`)\n".to_string() };
+            Ok(())
+        }
         "on" => {
+            // a folder turned on turns sync on here
+            let _ = local::set_switch(&home.data, true);
             let t = top(arg(1, "a folder")?)?;
             let run = run(&home)?;
             let api = api(&home);
@@ -581,6 +592,7 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             Ok(())
         }
         "now" => {
+            if local::switched_off(&home.data) { return Err(fail("sync_off", "cloud sync is off on this device").hint("`quiet sync on` turns it on")) }
             let run = run(&home)?;
             let keys: Vec<String> = match a.pos.get(1) {
                 Some(spec) => {
@@ -943,7 +955,7 @@ pub fn status(home: &Home) -> CloudStatus {
     }).collect();
     let elsewhere = libs.into_iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).collect();
     let server = home.self_hosted().then(|| OwnServer { base: home.base.clone(), info: api.status().ok().and_then(|s| s.server), cloudflare: false });
-    CloudStatus { account, usage, folders, elsewhere, server, ..Default::default() }
+    CloudStatus { account, usage, folders, elsewhere, server, sync_off: local::switched_off(&home.data), ..Default::default() }
 }
 
 #[cfg(test)]

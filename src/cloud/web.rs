@@ -1033,6 +1033,8 @@ fn sign_out_now() {
 /// The web has no folders of its own to send up again.
 pub fn separate(_: &str, _: &mut App) {}
 pub fn set_folder(key: &str, on: bool, _join: Option<String>, _: &mut App) { if !on { post("close", |o| set(o, "id", &key.into())) } }
+/// 复制同步日志 on the web: the folder's state is all there is here (the sync runs in a worker).
+pub fn sync_log(_: &str, _: &App) -> String { String::new() }
 pub fn sync_now(key: Option<&str>, _: &mut App) { post("now", |o| set(o, "id", &key.map(JsValue::from).unwrap_or(JsValue::NULL))) }
 pub fn pause(_: &str, _: bool, _: &mut App) {}
 thread_local! {
@@ -1128,6 +1130,7 @@ fn follow_renames(cx: &mut App) {
 pub fn saved(_: &Path, _: &mut App) {}
 pub fn watched(_: &Path, _: &mut App) -> bool { false }
 pub fn focused(_: &mut App) { post("focus", |_| {}); refresh_account() }
+pub fn check_joins(_: &mut App) {}
 
 pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::store::local_data_dir(), key, path) }
 

@@ -18,19 +18,22 @@ pub enum Job {
 }
 
 /// Lays out `html` and runs the job; `Ok(false)` when the user cancelled
-/// the print panel.
+/// the print panel. With 编辑 › 页码 on, each page has its number at the bottom centre (#689).
 pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut AsyncApp) -> Result<bool, String> {
+    let numbers = crate::settings::prefs().page_numbers;
     #[cfg(target_os = "macos")]
     {
-        native::run(html, title, job, parent, cx).await
+        native::run(html, title, job, numbers, parent, cx).await
     }
     #[cfg(target_os = "windows")]
     {
+        // Chromium writes it itself, in the page's bottom margin.
+        let html = if numbers { html.replacen("</head>", "<style>@page{@bottom-center{content:counter(page);font:9pt sans-serif;color:#737373}}</style></head>", 1) } else { html };
         webview2::run(html, title, job, parent, cx).await
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (html, title, job, parent, cx);
+        let _ = (html, title, job, numbers, parent, cx);
         Err(crate::settings::tr("打印和导出 PDF 需要 macOS 或 Windows", "Printing and PDF export need macOS or Windows").into())
     }
 }
@@ -62,6 +65,72 @@ pub(crate) mod native {
     unsafe extern "C" {
         static NSPrintJobSavingURL: *mut Object;
         static NSPrintSaveJob: *mut Object;
+    }
+
+    #[link(name = "PDFKit", kind = "framework")]
+    unsafe extern "C" {}
+
+    type Cg = *mut std::ffi::c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPDFContextCreateWithURL(url: *mut Object, media_box: *const CGRect, info: *mut Object) -> Cg;
+        fn CGPDFContextBeginPage(c: Cg, info: *mut Object);
+        fn CGPDFContextEndPage(c: Cg);
+        fn CGPDFContextClose(c: Cg);
+        fn CGPDFContextSetURLForRect(c: Cg, url: *mut Object, rect: CGRect);
+        fn CGContextDrawPDFPage(c: Cg, page: Cg);
+        fn CGContextRelease(c: Cg);
+    }
+
+    /// `src` written to `dst` with each page's number in its bottom margin: WebKit leaves the margins empty
+    /// and knows no `@page` boxes. The pages are drawn as they are, their links made again.
+    pub(super) fn number_pages(src: &std::path::Path, dst: &std::path::Path) -> Option<usize> {
+        unsafe {
+            let pool: *mut Object = msg_send![class!(NSAutoreleasePool), new];
+            let url = |p: &std::path::Path| -> *mut Object { msg_send![class!(NSURL), fileURLWithPath: ns_string(&p.to_string_lossy())] };
+            let doc: *mut Object = msg_send![class!(PDFDocument), alloc];
+            let doc: *mut Object = msg_send![doc, initWithURL: url(src)];
+            let pages: usize = if doc.is_null() { 0 } else { msg_send![doc, pageCount] };
+            let c = if pages == 0 { std::ptr::null_mut() } else { CGPDFContextCreateWithURL(url(dst), std::ptr::null(), std::ptr::null_mut()) };
+            if !c.is_null() {
+                let font: *mut Object = msg_send![class!(NSFont), systemFontOfSize: 9f64];
+                let ink: *mut Object = msg_send![class!(NSColor), colorWithCalibratedWhite: 0.45f64 alpha: 1f64];
+                let look: *mut Object = msg_send![class!(NSMutableDictionary), dictionary];
+                let _: () = msg_send![look, setObject: font forKey: ns_string("NSFont")];
+                let _: () = msg_send![look, setObject: ink forKey: ns_string("NSColor")];
+                let graphics: *mut Object = msg_send![class!(NSGraphicsContext), graphicsContextWithCGContext: c flipped: NO];
+                for i in 0..pages {
+                    let page: *mut Object = msg_send![doc, pageAtIndex: i];
+                    let sheet: CGRect = msg_send![page, boundsForBox: 0isize]; // kPDFDisplayBoxMediaBox
+                    let data: *mut Object = msg_send![class!(NSData), dataWithBytes: &sheet as *const CGRect length: std::mem::size_of::<CGRect>()];
+                    let info: *mut Object = msg_send![class!(NSDictionary), dictionaryWithObject: data forKey: ns_string("MediaBox")];
+                    CGPDFContextBeginPage(c, info);
+                    let drawn: Cg = msg_send![page, pageRef];
+                    CGContextDrawPDFPage(c, drawn);
+                    let notes: *mut Object = msg_send![page, annotations];
+                    let n: usize = msg_send![notes, count];
+                    for k in 0..n {
+                        let note: *mut Object = msg_send![notes, objectAtIndex: k];
+                        let link: *mut Object = msg_send![note, URL];
+                        let at: CGRect = msg_send![note, bounds];
+                        if !link.is_null() { CGPDFContextSetURLForRect(c, link, at) }
+                    }
+                    let _: () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
+                    let _: () = msg_send![class!(NSGraphicsContext), setCurrentContext: graphics];
+                    let text = ns_string(&(i + 1).to_string());
+                    let size: CGSize = msg_send![text, sizeWithAttributes: look];
+                    let at = CGPoint::new(sheet.origin.x + (sheet.size.width - size.width) / 2., sheet.origin.y + (MARGIN_Y - size.height) / 2.);
+                    let _: () = msg_send![text, drawAtPoint: at withAttributes: look];
+                    let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
+                    CGPDFContextEndPage(c);
+                }
+                CGPDFContextClose(c);
+                CGContextRelease(c);
+            }
+            if !doc.is_null() { let _: () = msg_send![doc, release]; }
+            let _: () = msg_send![pool, drain];
+            (!c.is_null()).then_some(pages)
+        }
     }
 
     /// A4 in points, and the page margins.
@@ -139,7 +208,25 @@ pub(crate) mod native {
         }
     }
 
-    pub async fn run(html: String, title: String, job: Job, ns_view: usize, cx: &mut AsyncApp) -> Result<bool, String> {
+    /// With `numbers` the pages are laid out into a PDF beside the rest of the temporary files first,
+    /// numbered, then saved where asked or printed from there.
+    pub async fn run(html: String, title: String, job: Job, numbers: bool, ns_view: usize, cx: &mut AsyncApp) -> Result<bool, String> {
+        if !numbers { return lay_out(html, title, job, ns_view, cx).await }
+        let print = matches!(job, Job::Print);
+        let fail = || crate::settings::text(if print { "打印失败，请重试" } else { "导出失败，请重试" }).to_string();
+        let temp = |s: &str| fdl_core::vfs::temp_dir().join(format!("quiet-md-print-{}-{s}.pdf", fdl_core::vfs::process_id()));
+        let (bare, numbered) = (temp("bare"), temp("numbered"));
+        let to = match &job { Job::Pdf(path) => path.clone(), Job::Print => numbered.clone() };
+        let res = match lay_out(html, title.clone(), Job::Pdf(bare.clone()), ns_view, cx).await {
+            Ok(true) if number_pages(&bare, &to).is_none() => Err(fail()),
+            Ok(true) if print => print_pdf(&to, &title, ns_view, cx).await,
+            other => other,
+        };
+        for p in [bare, numbered] { let _ = std::fs::remove_file(p); }
+        res
+    }
+
+    async fn lay_out(html: String, title: String, job: Job, ns_view: usize, cx: &mut AsyncApp) -> Result<bool, String> {
         let width_px = (PAPER.0 - 2. * MARGIN_X) * PX_PER_PT;
         let (holder, web) = offscreen(width_px, &html, |_| {});
         let cleanup = move || close(holder, web);
@@ -186,8 +273,51 @@ pub(crate) mod native {
             // WebKit paginates its print view at this frame's width.
             let view: *mut Object = msg_send![op, view];
             let _: () = msg_send![view, setFrame: rect(0., 0., width_px, 1000.)];
+            operate(op, if ns_view != 0 { msg_send![ns_view as *mut Object, window] } else { holder }, cx).await;
+        }
+        cleanup();
+        Ok(STATE.load(Ordering::SeqCst) == 1)
+    }
+
+    /// The system print panel over a finished PDF of A4 pages.
+    async fn print_pdf(path: &std::path::Path, title: &str, ns_view: usize, cx: &mut AsyncApp) -> Result<bool, String> {
+        STATE.store(0, Ordering::SeqCst);
+        unsafe {
+            let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath: ns_string(&path.to_string_lossy())];
+            let doc: *mut Object = msg_send![class!(PDFDocument), alloc];
+            let doc: *mut Object = msg_send![doc, initWithURL: url];
+            if doc.is_null() || ns_view == 0 {
+                if !doc.is_null() { let _: () = msg_send![doc, release]; }
+                return Err(crate::settings::text("打印失败，请重试").into());
+            }
+            let shared: *mut Object = msg_send![class!(NSPrintInfo), sharedPrintInfo];
+            let info: *mut Object = msg_send![shared, copy];
+            let _: () = msg_send![info, setPaperSize: CGSize::new(PAPER.0, PAPER.1)];
+            let _: () = msg_send![info, setOrientation: 0isize];
+            let _: () = msg_send![info, setLeftMargin: 0f64];
+            let _: () = msg_send![info, setRightMargin: 0f64];
+            let _: () = msg_send![info, setTopMargin: 0f64];
+            let _: () = msg_send![info, setBottomMargin: 0f64];
+            // kPDFPrintPageScaleDownToFit: other paper picked in the panel takes the whole page.
+            let op: *mut Object = msg_send![doc, printOperationForPrintInfo: info scalingMode: 2isize autoRotate: YES];
+            let _: () = msg_send![info, release];
+            if op.is_null() {
+                let _: () = msg_send![doc, release];
+                return Err(crate::settings::text("打印失败，请重试").into());
+            }
+            let _: () = msg_send![op, setShowsPrintPanel: YES];
+            let _: () = msg_send![op, setShowsProgressPanel: NO];
+            let _: () = msg_send![op, setJobTitle: ns_string(title)];
+            operate(op, msg_send![ns_view as *mut Object, window], cx).await;
+            let _: () = msg_send![doc, release];
+        }
+        Ok(STATE.load(Ordering::SeqCst) == 1)
+    }
+
+    /// Runs `op` as a sheet of `parent` until it is done or cancelled (`STATE`).
+    async unsafe fn operate(op: *mut Object, parent: *mut Object, cx: &mut AsyncApp) {
+        unsafe {
             let delegate: *mut Object = msg_send![delegate_class(), new];
-            let parent: *mut Object = if ns_view != 0 { msg_send![ns_view as *mut Object, window] } else { holder };
             let _: () = msg_send![op,
                 runOperationModalForWindow: parent
                 delegate: delegate
@@ -203,8 +333,108 @@ pub(crate) mod native {
             }
             let _: () = msg_send![keep as *mut Object, release];
         }
-        cleanup();
-        Ok(STATE.load(Ordering::SeqCst) == 1)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{CGContextRelease, CGPDFContextBeginPage, CGPDFContextClose, CGPDFContextCreateWithURL, CGPDFContextEndPage, CGPDFContextSetURLForRect, MARGIN_Y, PAPER, ns_string, number_pages, rect};
+        use core_graphics::geometry::CGRect;
+        use objc::runtime::Object;
+        use objc::{class, msg_send, sel, sel_impl};
+
+        fn pdf(path: &std::path::Path) -> *mut Object {
+            unsafe {
+                let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath: ns_string(&path.to_string_lossy())];
+                let doc: *mut Object = msg_send![class!(PDFDocument), alloc];
+                msg_send![doc, initWithURL: url]
+            }
+        }
+        fn words(page: *mut Object) -> String {
+            unsafe {
+                let s: *mut Object = msg_send![page, string];
+                let c: *const std::ffi::c_char = msg_send![s, UTF8String];
+                std::ffi::CStr::from_ptr(c).to_string_lossy().trim().to_string()
+            }
+        }
+
+        #[test]
+        fn every_page_gets_its_number_and_keeps_its_size_and_links() {
+            let dir = std::env::temp_dir().join(format!("quiet-number-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (bare, numbered) = (dir.join("页 a.pdf"), dir.join("页 b.pdf"));
+            let sheet = rect(0., 0., PAPER.0, PAPER.1);
+            unsafe {
+                let url = |s: &str| -> *mut Object { msg_send![class!(NSURL), URLWithString: ns_string(s)] };
+                let file: *mut Object = msg_send![class!(NSURL), fileURLWithPath: ns_string(&bare.to_string_lossy())];
+                let c = CGPDFContextCreateWithURL(file, &sheet, std::ptr::null_mut());
+                for i in 0..12 {
+                    CGPDFContextBeginPage(c, std::ptr::null_mut());
+                    if i == 1 { CGPDFContextSetURLForRect(c, url("https://example.com/a"), rect(50., 600., 80., 20.)); }
+                    CGPDFContextEndPage(c);
+                }
+                CGPDFContextClose(c);
+                CGContextRelease(c);
+                assert_eq!(number_pages(&bare, &numbered), Some(12));
+                let doc = pdf(&numbered);
+                let n: usize = msg_send![doc, pageCount];
+                assert_eq!(n, 12);
+                for i in 0..n {
+                    let page: *mut Object = msg_send![doc, pageAtIndex: i];
+                    assert_eq!(words(page), (i + 1).to_string());
+                    let b: CGRect = msg_send![page, boundsForBox: 0isize];
+                    assert!((b.size.width - PAPER.0).abs() < 0.5 && (b.size.height - PAPER.1).abs() < 0.5, "{b:?}");
+                    // in the bottom margin, in the middle
+                    let at: CGRect = msg_send![page, characterBoundsAtIndex: 0usize];
+                    assert!(at.origin.y > 8. && at.origin.y + at.size.height < MARGIN_Y && (at.origin.x - PAPER.0 / 2.).abs() < 12., "{at:?}");
+                }
+                let second: *mut Object = msg_send![doc, pageAtIndex: 1usize];
+                let notes: *mut Object = msg_send![second, annotations];
+                let links: usize = msg_send![notes, count];
+                assert_eq!(links, 1);
+                let _: () = msg_send![doc, release];
+            }
+            assert_eq!(number_pages(&dir.join("none.pdf"), &dir.join("c.pdf")), None);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        /// Sheets of different sizes each keep theirs, the number in the middle of its own; a file that is there is written over.
+        #[test]
+        fn sheets_of_any_size_are_numbered() {
+            let dir = std::env::temp_dir().join(format!("quiet-number-sizes-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (bare, numbered) = (dir.join("a.pdf"), dir.join("b.pdf"));
+            let sheets = [(PAPER.1, PAPER.0), (612., 792.), (300., 400.)];
+            unsafe {
+                let file: *mut Object = msg_send![class!(NSURL), fileURLWithPath: ns_string(&bare.to_string_lossy())];
+                let c = CGPDFContextCreateWithURL(file, std::ptr::null(), std::ptr::null_mut());
+                for (w, h) in sheets {
+                    let sheet = rect(0., 0., w, h);
+                    let data: *mut Object = msg_send![class!(NSData), dataWithBytes: &sheet as *const CGRect length: std::mem::size_of::<CGRect>()];
+                    let info: *mut Object = msg_send![class!(NSDictionary), dictionaryWithObject: data forKey: ns_string("MediaBox")];
+                    CGPDFContextBeginPage(c, info);
+                    CGPDFContextEndPage(c);
+                }
+                CGPDFContextClose(c);
+                CGContextRelease(c);
+                std::fs::write(&numbered, "an older export").unwrap();
+                assert_eq!(number_pages(&bare, &numbered), Some(3));
+                let doc = pdf(&numbered);
+                for (i, (w, h)) in sheets.into_iter().enumerate() {
+                    let page: *mut Object = msg_send![doc, pageAtIndex: i];
+                    assert_eq!(words(page), (i + 1).to_string());
+                    let b: CGRect = msg_send![page, boundsForBox: 0isize];
+                    assert!((b.size.width - w).abs() < 0.5 && (b.size.height - h).abs() < 0.5, "{b:?}");
+                    let at: CGRect = msg_send![page, characterBoundsAtIndex: 0usize];
+                    assert!((at.origin.x + at.size.width / 2. - w / 2.).abs() < 6., "{at:?} in {w}");
+                }
+                let _: () = msg_send![doc, release];
+            }
+            // not a PDF: nothing is made of it
+            std::fs::write(&bare, "words").unwrap();
+            assert_eq!(number_pages(&bare, &dir.join("c.pdf")), None);
+            assert!(!dir.join("c.pdf").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
 

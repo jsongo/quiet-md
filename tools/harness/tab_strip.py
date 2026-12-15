@@ -23,7 +23,7 @@ from hlib import scratch_dir
 here = Path(__file__).resolve().parent
 work = scratch_dir("quiet-tabstrip-")
 W, H = 1200, 760
-STRIP_H = 36
+STRIP_H = 48
 X = 700  # a point over the strip's tabs (right of the sidebar)
 
 
@@ -42,7 +42,7 @@ def library(look):
 
 
 def steps(look):
-    s = [f"resize {W} {H}", "wait 1500", f"move {W - 20} {H - 20}", "row Alpha", "wait 600",
+    s = [f"resize {W} {H}", "wait 1500", f"move {W - 20} {H - 20}", "row lib", "wait 600", "row Alpha", "wait 600",
          "key cmd-t", "wait 400", "row Bravo", "wait 600", f"move {W - 20} {H - 20}", "wait 900", f"shot two-{look}",
          # the pointer on Alpha, the tab behind: its field lights in the strip's middle
          "move 330 20", "wait 400", f"shot hover-{look}", f"move {W - 20} {H - 20}", "wait 300",
@@ -138,7 +138,7 @@ for look in ("light", "dark"):
 for look, d in (("light", light), ("dark", dark)):
     im = Image.open(d / f"hover-{look}.png").convert("RGB"); px_ = im.load()
     bg = px_[im.width - int(3 * k), int(2 * k)]
-    y = int(8 * k)
+    y = int(14 * k)
     # past the sidebar, into the strip, then the first pixel off the strip's colour: the field's left edge
     x = next(x for x in range(int(200 * k), int(700 * k)) if px_[x, y] == bg)
     x = next(xx for xx in range(x, int(700 * k)) if px_[xx, y] != bg) + int(10 * k)

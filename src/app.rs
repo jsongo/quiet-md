@@ -489,6 +489,8 @@ pub struct Workspace {
     /// Keyboard highlight inside search results.
     pub search_sel: Option<usize>,
     pub sidebar_open: bool,
+    /// The sidebar sliding open or shut (`sidebar_slide`); None at rest.
+    pub(crate) slide: Option<crate::sidebar_slide::Slide>,
     /// Dragged width (300 by default, 268 to min(800, window − 540)).
     pub sidebar_width: f32,
     /// The resize handle is being dragged.
@@ -636,6 +638,9 @@ pub struct Workspace {
     pub(crate) save_task: Option<Task<()>>,
     /// Writes 最近打开 and 阅读位置 once switching documents stops (#324).
     view_state_task: Option<Task<()>>,
+    /// 原位恢复 (restore.rs): the place in front as last seen, and its write waiting for it to stand still.
+    pub(crate) place_seen: Option<u64>,
+    pub(crate) place_task: Option<Task<()>>,
     /// When the oldest edit not yet on disk was made: a save waits for a
     /// pause in typing, but never longer than `SAVE_MAX_DELAY` after it.
     pub(crate) dirty_since: Option<Instant>,
@@ -785,7 +790,10 @@ impl Workspace {
                     if let Some(ed) = this.editor.clone() { ed.update(cx, |e, cx| e.files_changed(cx)); }
                     crate::update::check_if_stale(cx); crate::usage::opened(); crate::cloud::Cloud::focused(cx); cx.notify();
                 }
-                else if !this.store.file_task_busy() { this.cancel_card_drag(cx); this.end_folder_drag(true, cx); this.cancel_shortcut_recording(cx); if !this.tree_writes_pending() { this.flush(cx); } }
+                else if !this.store.file_task_busy() { this.cancel_card_drag(cx); this.end_folder_drag(true, cx); this.cancel_shortcut_recording(cx); if !this.tree_writes_pending() {
+                    // (a computer's window comes back to the cell being edited, which its blur keeps; a phone's app may not come back)
+                    if cfg!(any(target_os = "ios", target_os = "android")) { this.flush(cx); } else { this.flush_in_use(cx); }
+                } }
             }),
             cx.subscribe_in(&search, window, |this, _, ev: &TextFieldEvent, window, cx| {
                 match ev {
@@ -810,7 +818,7 @@ impl Workspace {
             // go through `save_before` and ask when the save fails.
             cx.on_app_quit(|this, cx| {
                 crate::quick_note::persist(cx);
-                this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs();
+                this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs(); this.save_place(cx);
                 // A rename or move still on its way is made before the app goes.
                 if !this.store.file_task_busy() { this.settle_tree_writes(cx); }
                 if !this.store.file_task_busy() && !this.flush(cx) && let Some(ed) = &this.editor
@@ -826,7 +834,7 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             crate::quick_note::persist(cx);
             this.update(cx, |w, cx| {
-                w.cancel_shortcut_recording(cx); w.remember_scrolls(cx); w.flush_view_state();
+                w.cancel_shortcut_recording(cx); w.remember_scrolls(cx); w.flush_view_state(); w.save_place(cx);
                 let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() });
                 if saved { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); }
                 saved
@@ -890,6 +898,7 @@ impl Workspace {
             search_sel: None,
             // A phone starts on its page; the sidebar is a drawer it opens.
             sidebar_open: sidebar_open && !theme::compact(f32::from(window.viewport_size().width)),
+            slide: None,
             sidebar_width,
             // a sidebar taken from the main window is already there: too narrow, it hides rather than widening the window (`render`)
             sidebar_was_open: quick && sidebar_open,
@@ -973,6 +982,8 @@ impl Workspace {
             focus: cx.focus_handle(),
             save_task: None,
             view_state_task: None,
+            place_seen: None,
+            place_task: None,
             dirty_since: None,
             unsaved: false,
             after_save: None,
@@ -1008,9 +1019,11 @@ impl Workspace {
     /// visitors see the whole notebook first.
     fn open_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // iOS starts on a top-level folder's page (`start_top`, picked as the window draws: its folders may still be coming).
+        // the sidebar's folders as they were left (restore.rs); a first launch's are unfolded below
+        let tree = !crate::cloud::sync_first() && self.restore_tree();
         if crate::settings::prefs().start_folder || cfg!(target_family = "wasm") || crate::cloud::sync_first() { self.view = View::Default; return }
         // the tabs and panes the window had when it closed (tabs.rs)
-        if self.restore_tabs(window, cx) { return }
+        if self.restore_tabs(!tree, window, cx) { return }
         // Nothing read yet (a first launch, the guides all at `opened == 0`): the default folder's
         // first document in the sidebar's order — the 欢迎使用 guide — opened and picked out in
         // the tree; else the document read last.
@@ -1018,8 +1031,8 @@ impl Workspace {
             .or_else(|| self.default_folder().and_then(|row| self.level_entries(Some(&row)).iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone())))
             .or_else(|| self.entries.iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone()));
         match id {
-            // The tree isn't kept between launches: the window starts with the way to its page unfolded.
-            Some(id) => { self.reveal_in_tree(&id); self.open(&id, window, cx); }
+            // The tree as it was left, else the way to its page unfolded.
+            Some(id) => { if !tree { self.reveal_in_tree(&id); } self.open(&id, window, cx); }
             None => self.view = View::Default,
         }
     }
@@ -1355,7 +1368,8 @@ impl Workspace {
         }
         // 阅读位置: back to where this document was left, on its first frame.
         let top = self.store.scroll_top(id);
-        editor.update(cx, |e, _| e.restore_top = top);
+        let caret = self.saved_caret(id);
+        editor.update(cx, |e, _| { e.restore_top = top; if let Some(c) = caret { e.put_caret(c) } });
         self.editor_sub = Some(cx.subscribe_in(&editor, window, |this, ed, ev: &EditorEvent, window, cx| match ev {
             // a tab behind (tabs.rs): only what touches the library is the window's
             EditorEvent::LibraryChanged | EditorEvent::NoteSaved(_) => this.library_event(ev, cx),
@@ -1910,7 +1924,7 @@ impl Workspace {
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             Self::tree_writes_landed(&this, cx).await;
-            let _ = this.update(cx, |w, cx| w.flush(cx));
+            let _ = this.update(cx, |w, cx| w.flush_in_use(cx));
         }));
         cx.notify();
     }
@@ -1961,7 +1975,7 @@ impl Workspace {
         if !self.unsaved { self.follow_moved_links(cx); }
         if self.store.kind(&id) == crate::store::DocKind::Table { return true }
         if self.unsaved {
-            self.flush(cx);
+            self.flush_in_use(cx);
             return true
         }
         // A 画板 in the middle of a drag or a text: its file is looked at again once it ends.
@@ -2036,9 +2050,16 @@ impl Workspace {
     /// that failed: the changes stay pending (a later save retries them) and
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
-        self.save_task = None;
         // 数据库 write their own files; a cell still being edited goes in first (leaving the page drops its view)
         if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); }
+        self.flush_in_use(cx)
+    }
+
+    /// `flush` under someone still at work in the page (the autosave, a round of sync): a cell being
+    /// edited stays open and is kept when it is done, never shut halfway through a word.
+    pub(crate) fn flush_in_use(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_task = None;
+        if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.save_table_notes(cx)); }
         crate::table::flush_all(cx);
         // 版本历史 preview: the editor holds an older snapshot, so writing it
         // would overwrite the live document with history.
@@ -2534,17 +2555,11 @@ impl Workspace {
                             // A phone opens it here, not through the action: with nothing focused (an app just opened on iOS) the action reaches no one.
                             .on_click(cx.listener(move |w, _, window, cx| if !compact { window.dispatch_action(Box::new(FocusSearch), cx) } else if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); })),
                     )
-                    // 评论 (comments.md 5): the column beside the page (a phone's sheet), with how many are open
-                    .when_some(self.current.is_some().then(|| self.editor.as_ref().map(|e| { let e = e.read(cx); (e.open_comments(), e.comments_shown()) })).flatten(), |d, (n, shown)| d.child(
-                        seg("doc-comments", "comment").selected(shown).children(crate::devtools::anchor_probe("doc-comments")).when(n > 0, |b| b.label(n.to_string()).px(crate::ui::header_label_px()))
-                            .tip(if shown { crate::settings::tr("收起评论", "Hide comments") } else if n > 0 { crate::settings::tr("展开评论", "Show comments") } else { crate::settings::tr("评论", "Comments") }, None)
-                            .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_comments(window, cx)); })),
-                    ))
                     .when(self.current.is_some(), |d| {
                         d.child(
                             // No tooltip while its dropdown is open; the menu hangs
                             // from this button's right edge.
-                            seg("doc-more", "ellipsis")
+                            seg("doc-more", "ellipsis").children(crate::devtools::anchor_probe("doc-more"))
                                 .relative()
                                 .has_popup().selected(self.doc_menu)
                                 .when(!self.doc_menu, |d| d.tip(crate::settings::tr("更多", "More"), None))
@@ -2570,6 +2585,9 @@ impl Workspace {
             )
     }
 }
+
+/// Whether a window at `at` has `by` more of `screen` to its right (no display known: it is taken to).
+fn widens(at: Bounds<Pixels>, by: f32, screen: Option<Bounds<Pixels>>) -> bool { screen.is_none_or(|s| at.right() + px(by) <= s.right() + px(1.)) }
 
 /// Header and action group share an 8px top/right inset.
 pub const HEADER_H: f32 = 48.;
@@ -2637,7 +2655,11 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::hotpatch::call(|| self.render_whole(window, cx)) }
+}
+
+impl Workspace {
+    fn render_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         crate::devtools::frame_begin();
         // iOS, signed out: the sign-in page is the whole window (`cloud::ui::mobile`).
         if let Some(gate) = self.sign_in_gate(cx) && (gate || !crate::cloud::Cloud::ready(cx)) {
@@ -2647,6 +2669,7 @@ impl Render for Workspace {
         // with no folder open, the empty state. There is no page above the top-level folders.
         self.settle_default(cx);
         self.note_shown(cx);
+        self.note_place(cx);
         crate::design::menu::set_viewport(window);
         self.sync_note_rows();
         self.phone_tick(window);
@@ -2689,7 +2712,9 @@ impl Render for Workspace {
         if let (Some(id), Some(ed)) = (&self.current, &self.editor) && ed.read(cx).table_file && let Some(p) = self.store.file_path(id) { ed.update(cx, |e, cx| e.table_file_at(&p, cx)); }
         // Full screen: the sidebar is solid (`Theme::window`) and the native glass stays hidden.
         crate::theme::set_fullscreen(window.is_fullscreen());
-        self.native_sidebar.sync(if self.sidebar_open && !crate::theme::fullscreen() { self.sidebar_w(window) } else { 0. }, window);
+        // sliding (`sidebar_slide`): how much of it shows
+        let slide = self.slide_out(window);
+        self.native_sidebar.sync(if (self.sidebar_open || slide.is_some()) && !crate::theme::fullscreen() { self.sidebar_w(window) * slide.unwrap_or(1.) } else { 0. }, window);
         // The pane keeps its minimum beside the sidebar: opening the sidebar in
         // a narrow window widens the window rather than squeezing the note, and
         // narrowing the window below that (half-screen snapping) hides the
@@ -2713,7 +2738,13 @@ impl Render for Workspace {
         if !window.is_fullscreen() && !cfg!(target_family = "wasm") {
             let need = DOC_MIN_W + self.sidebar_w(window);
             if self.sidebar_open && vw < need - 0.5 {
-                if !self.sidebar_was_open { window.resize(size(px(need), vs.height)); self.widen_from = Some(vw); }
+                if !self.sidebar_was_open {
+                    // Snapped to the screen's right edge, or near it, the window stays as it is and the note gives the
+                    // room: widened, its right side and its buttons went off the screen (#697).
+                    let screen = window.display(cx).map(|d| d.visible_bounds());
+                    if widens(window.bounds(), need - vw, screen) { window.resize(size(px(need), vs.height)); }
+                    self.widen_from = Some(vw);
+                }
                 else if self.widen_from.is_none() { self.sidebar_open = false; self.sidebar_auto_hidden = true; }
             } else if self.sidebar_auto_hidden && vw >= need - 0.5 {
                 self.sidebar_open = true;
@@ -2727,7 +2758,8 @@ impl Render for Workspace {
         if drawer && self.sidebar_open && self.drawer_from.is_none() && let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
         if !crate::sidebar::drawer_stays(&mut self.drawer_from, drawer && self.sidebar_open, &(self.view, self.current.clone())) && drawer { self.sidebar_open = false; }
         // A phone's drawer is always the documents': 设置 lists its sections on its own page.
-        let sidebar = if self.sidebar_open { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
+        let slide = slide.map(|out| crate::sidebar_slide::shift(self.sidebar_open, out, self.sidebar_w(window)));
+        let sidebar = if self.sidebar_open || slide.is_some() { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
         let sidebar = sidebar.map(|s| if inset_top + inset_bottom > 0. { div().flex_none().h_full().pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s });
         // A phone: over the note instead of beside it.
         let (sidebar, drawer_el) = if drawer { (None, sidebar.map(|s| self.render_drawer(s, window, cx))) } else { (sidebar, None) };
@@ -2735,7 +2767,8 @@ impl Render for Workspace {
         row_menu.extend(self.render_cloud_pop(cx));
         if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let phone_held = self.render_phone_held(window, cx);
-        let resize = (self.sidebar_open && !drawer).then(|| self.render_resize_handle(window, cx));
+        let sort_sheet = self.folder_sort_sheet(window, cx);
+        let resize = (self.sidebar_open && !drawer && slide.is_none()).then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(window, cx);
         let card_drag_overlay = self.render_card_drag_overlay(window, cx);
@@ -2848,6 +2881,7 @@ impl Render for Workspace {
         });
         let note = crate::regions::part(div().id("note"), &self.parts.page, &self.focus).relative().flex_1().min_w_0().h_full().pt(px(inset_top)).flex().bg(page).shadow(crate::design::shadow::plane()).child(main)
             .when_some(swipe, |d, p| d.left(px(p * vw_now)))
+            .when_some(slide, |d, x| d.left(px(x)))
             // A click on the page, the keys on the sidebar and nothing in the page taking them itself (its
             // margins, the backlinks): the page has them again, its caret where it was (VS Code's editor
             // group, clicked after the Explorer).
@@ -3059,7 +3093,12 @@ impl Render for Workspace {
             .when(can_swipe, |d| d.on_back_gesture(cx.listener(|w, ev: &BackGestureEvent, window, cx| w.back_gesture(ev, window, cx))))
             .children(under_keyboard)
             .children(swipe_down)
-            .children(sidebar.map(|s| crate::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus).child(s)))
+            .children(sidebar.map(|s| crate::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus)
+                // closing, it is out of the row already and goes with the page's edge
+                .when_some(slide, |d, x| if self.sidebar_open { d.relative().left(px(x)) } else { d.absolute().top_0().left(px(x - self.sidebar_w(window))) })
+                .child(s)))
+            // opening, the page isn't at the window's right edge yet: its colour there
+            .when_some(slide.filter(|x| *x < 0.), |d, x| d.child(div().absolute().top_0().right_0().h_full().w(px(-x)).bg(page)))
             .children(back_layer)
             .child(note)
             .child(nav_mouse)
@@ -3069,6 +3108,7 @@ impl Render for Workspace {
             .children(crate::ui::window_controls(window).and_then(|c| if !self.focus_mode.on() { Some(c) } else { let o = self.focus_mode.opacity(); (o > 0.).then(|| c.opacity(o)) }))
             .children(row_menu)
             .children(phone_held)
+            .children(sort_sheet)
             .children(doc_menu)
             .children(mode_menu)
             .children(tab_menu)
@@ -3169,6 +3209,39 @@ pub(crate) fn check_save_safety(phase: &str, cx: &mut App) {
         }).unwrap();
         eprintln!("save-safety: PASS; remaining conflict blocked quit; copy preserved; edit after reload saved cleanly");
         for (handle, _) in windows { handle.update(cx, |_, window, _| window.remove_window()).unwrap(); }
+    }
+}
+
+#[cfg(test)]
+mod widen_tests {
+    use super::widens;
+    use gpui::{point, px, size, Bounds};
+
+    /// #697: opening the sidebar never pushes the window's right side off the screen.
+    #[test]
+    fn a_window_by_the_screens_right_edge_is_not_widened() {
+        let b = |x: f32, w: f32| Bounds::new(point(px(x), px(0.)), size(px(w), px(800.)));
+        let screen = Some(b(0., 1920.));
+        assert!(widens(b(0., 500.), 260., screen), "snapped to the left: there is room");
+        assert!(widens(b(1160., 500.), 260., screen), "up to the edge");
+        assert!(!widens(b(1420., 500.), 260., screen), "snapped to the right");
+        assert!(!widens(b(1300., 500.), 260., screen), "near it");
+        assert!(widens(b(2420., 500.), 260., Some(b(1920., 1920.))), "a second screen's own edge");
+        assert!(widens(b(1420., 500.), 260., None));
+    }
+
+    /// A screen to the left of the main one, a rounding's worth over, a window already past the edge or wider than the screen.
+    #[test]
+    fn widening_minds_odd_screens() {
+        let b = |x: f32, w: f32| Bounds::new(point(px(x), px(0.)), size(px(w), px(800.)));
+        let left = Some(b(-1920., 1920.));
+        assert!(widens(b(-1920., 500.), 260., left));
+        assert!(!widens(b(-500., 500.), 260., left), "its right edge is the main screen's left");
+        let screen = Some(b(0., 1920.));
+        assert!(widens(b(1160.5, 500.), 260., screen), "half a point over is rounding");
+        assert!(!widens(b(1162., 500.), 260., screen));
+        assert!(!widens(b(1700., 500.), 0., screen), "past the edge already");
+        assert!(!widens(b(0., 2400.), 1., screen));
     }
 }
 

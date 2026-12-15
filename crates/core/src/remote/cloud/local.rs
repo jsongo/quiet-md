@@ -102,6 +102,19 @@ pub fn select(data: &Path, base: Option<&str>) -> Result<()> {
     crate::store::write_atomic(&p, &serde_json::to_vec_pretty(&c).expect("encodes")).map_err(|e| local(&p, e))
 }
 
+/// 设置 › 同步's 云同步 switch turned off on this device while signed in (12-14): no folder syncs, nothing
+/// is asked of the service, the session and the links stay, so turning it on goes on where it stopped.
+/// One file for the device, whichever server: there while off. Signed out, the switch is off anyway.
+pub fn switch_file(data: &Path) -> PathBuf { data.join("cloud").join("sync-off") }
+pub fn switched_off(data: &Path) -> bool { switch_file(data).exists() }
+/// Turns the switch on (the file goes) or off; signing in or out turns it on, ready for the next sign-in.
+pub fn set_switch(data: &Path, on: bool) -> std::io::Result<()> {
+    let f = switch_file(data);
+    if on { return match crate::vfs::remove_file(&f) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) } }
+    if let Some(d) = f.parent() { crate::vfs::create_dir_all(d)? }
+    crate::vfs::write(f, b"off\n")
+}
+
 /// The servers of their own this device was connected to (newest choice first): the one chosen, the
 /// last one, and every other whose state is still here (`<data>/cloud/<host>/` with a device id), so a
 /// connection that went missing is offered back by name, never asked for again from nothing.
@@ -1074,6 +1087,8 @@ fn keep(home: &Home, s: SignedIn) -> Result<User> {
     home.set_token(&s.token)?;
     let user = s.user.clone();
     home.update(|c| { c.user = Some(user); c.expired = false })?;
+    // signing in is turning sync on (`switched_off`)
+    let _ = set_switch(&home.data, true);
     Ok(s.user)
 }
 
@@ -1082,6 +1097,7 @@ pub fn sign_out(home: &Home, http: Arc<dyn Http + Send + Sync>, platform: &str) 
     let api = home.api(http, platform);
     if api.token.is_some() { let _ = api.logout(); }
     home.forget_token();
+    let _ = set_switch(&home.data, true);
     home.update(|c| { c.user = None; c.expired = false; c.folders.clear(); c.former.clear() })
 }
 
@@ -1141,7 +1157,7 @@ impl Folder for Gate<'_> {
 
 fn absorb(all: &mut Outcome, o: Outcome) {
     all.uploaded.extend(o.uploaded); all.downloaded.extend(o.downloaded); all.merged.extend(o.merged); all.conflicts.extend(o.conflicts);
-    all.too_large.extend(o.too_large); all.large.extend(o.large); all.skipped = o.skipped;
+    all.too_large.extend(o.too_large); all.large.extend(o.large); all.skipped = o.skipped; all.missing = o.missing;
     if o.commit.is_some() { all.commit = o.commit }
 }
 
@@ -1620,6 +1636,7 @@ pub fn folder_state(prev: &SyncState, r: &Result<(Done, Outcome)>) -> SyncState 
     match r {
         Ok((Done::Paused { done, total }, _)) => SyncState::Paused { done: *done, total: *total },
         Ok((Done::NeedsChoice, _)) => SyncState::Attention(Reason::FirstChoice),
+        Ok((Done::Synced, o)) if !o.missing.is_empty() => SyncState::Attention(Reason::Missing { files: o.missing.iter().map(|(p, w)| (p.clone(), w.clone())).collect() }),
         Ok((Done::Synced, o)) if !o.too_large.is_empty() => SyncState::Attention(Reason::TooLarge { files: o.too_large.clone() }),
         Ok((Done::Synced, o)) if !o.skipped.is_empty() => SyncState::Attention(Reason::BadNames { files: o.skipped.clone() }),
         Ok((Done::Synced, _)) => SyncState::Synced { at: now() },

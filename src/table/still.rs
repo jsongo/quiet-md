@@ -99,7 +99,12 @@ impl RenderOnce for Grid {
                         Mark::Text(at, lh, line) => { let _ = line.paint(o + *at, *lh, TextAlign::Left, None, window, cx); }
                         Mark::Wrapped(at, lh, lines, clip) => window.with_content_mask(Some(ContentMask { bounds: Bounds::new(o + clip.origin, clip.size) }), |window| {
                             let mut y = px(0.);
-                            for l in lines.iter() { let _ = l.paint(o + *at + point(px(0.), y), *lh, TextAlign::Left, None, window, cx); y += l.size(*lh).height; }
+                            let box_bounds = Bounds::new(o + clip.origin, clip.size);
+                            for l in lines.iter() {
+                                let rtl = crate::editor::bidi::rtl_line(&l.text);
+                                let _ = l.paint(o + *at + point(px(0.), y), *lh, if rtl { TextAlign::Right } else { TextAlign::Left }, rtl.then_some(box_bounds), window, cx);
+                                y += l.size(*lh).height;
+                            }
                         }),
                         Mark::Glyph(b, path, color, turn) => {
                             let b = Bounds::new(o + b.origin, b.size);
@@ -281,7 +286,15 @@ impl Pen<'_> {
                             self.marks.push(Mark::Wrapped(point(x, top), self.s(20.), Rc::new(lines.into_vec()), Bounds::new(point(x, top), size(w, foot - top))));
                         }
                     }
-                    None => { self.text(&s, x, y_mid, w, text_sm(), FontWeight::NORMAL, Theme::text()); }
+                    None => {
+                        let rtl = crate::editor::bidi::rtl_line(s.split('\n').next().unwrap_or(""));
+                        if rtl {
+                            let tw = self.shape(&s, text_sm(), FontWeight::NORMAL, Theme::text()).width.min(w);
+                            self.text(&s, x + w - tw, y_mid, w, text_sm(), FontWeight::NORMAL, Theme::text());
+                        } else {
+                            self.text(&s, x, y_mid, w, text_sm(), FontWeight::NORMAL, Theme::text());
+                        }
+                    }
                 }
             }
         }

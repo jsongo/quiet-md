@@ -70,23 +70,33 @@ What the snapshot and the rescans list (writes go anywhere in a rw mount):
 
 ## The web build
 
-`quiet mcp --app` serves the first of: `--web <dir>`, `QUIET_WEB_DIR`, a build beside the executable
-(`../Resources/web` in the macOS app, `web`, `../share/quiet/web`), the one fetched earlier for this version
-(`<local data>/web/<version>`). From 0.2.11 the packages carry it, so an installed Quiet needs no download:
-`scripts/release.sh` builds it into the macOS app's `Contents/Resources/web` (`WEB_PANEL=0` leaves it out),
-`scripts/package-windows.ps1 -Web <dir>` installs it in `web` beside `quiet_md.exe` (required outside CI; the
-build comes from a Mac, e.g. the release app's `Resources/web`), and the AppImage and the .deb have it in
-`usr/share/quiet/web` (`QUIET_WEB_BUILD`, which CI builds, else `web/build.sh`); it adds about 9 MB to the DMG
-and the installer, 10 to the AppImage, 14 to the update zip. Without any (older versions, own builds), it fetches one in the background as the server starts:
-`quiet-web-<version>.json` and its `.minisig` from `https://download.quiet.md/web/v<version>/`
-(`QUIET_WEB_URL` for another base; plain http only on 127.0.0.1 / localhost), the signature checked with the
-update key (`packaging/update-key.pub`) and its trusted comment equal to the file name, then each file it
-lists, four at a time, biggest first, checked against its SHA-256, into a temporary folder renamed into place.
-The manifest's paths must be plain relative paths. Besides `files` (path → SHA-256) it gives `sizes` (path →
-bytes) and `br` (path → bytes of `<path>.br`, a brotli copy beside it, for the files it makes ≥10% smaller):
-the copy is fetched instead and unpacked (35 → 11 MB in all, the wasm 26 → 7; R2 doesn't compress
-`application/wasm`); a list without them still works (each file whole, no total). `scripts/publish-downloads.sh`
-publishes the build with each release (`--web` alone; `web/manifest.py` writes the list). Until it is here
+A project of its own beside the packages, which don't carry it (0.2.11–0.2.12 did: ~9 MB more in the DMG and
+the Windows installer, 15 in the AppImage). The same Rust code built to wasm (`web/build.sh`), published on its own
+by `scripts/publish-web-panel.sh` to download.quiet.md, whenever the panel should change:
+
+- `web-panel/<build>/…`: a build's files (`<version>-<commit>`; immutable), and beside most a brotli copy
+  (`<file>.br`, for the files it makes ≥10% smaller: 35 → 11 MB in all, the wasm 26 → 7; R2 doesn't compress
+  `application/wasm`).
+- `web-panel/<channel>.json` and its `.minisig`: which build `quiet` takes (cached 5 minutes). The channel is
+  `a<API>-f<FORMAT>`: `API` in `crates/cli/src/panel/mod.rs` (what the web build and this server agree on: the
+  routes below, `/boot`, the page's globals; raise it when an older side would misread the newer) and the
+  library format, `store::FORMAT`. A build must work with every `quiet` of its channel; a `quiet` takes the
+  newest build of its own, so the panel improves without a release, and a release that raises either number
+  needs a build published first (`scripts/publish-downloads.sh` refuses to go on without one). The list
+  (`web/manifest.py`) gives `channel`, `build`, `version`, `commit`, `files` (path → SHA-256; plain relative
+  paths), `sizes` (path → bytes) and `br` (path → bytes of `<path>.br`); a list without the last two still
+  works (each file whole, no total). It is signed with the update key (`packaging/update-key.pub`), trusted
+  comment `quiet-web-panel <channel>`.
+
+`quiet mcp --app` serves the first of: `--web <dir>`, `QUIET_WEB_DIR`, the build fetched earlier
+(`<local data>/web-panel/<build>`, named by the list kept beside it as `<channel>.json`, checked again
+against its signature): that one opens at once, offline too, and the server then looks for a newer build in
+the background, fetched for the next `quiet mcp --app` (a process keeps serving the build it started with;
+another build's folder goes once none has served it for a week). With none, it fetches one in the
+background as the server starts (`QUIET_WEB_URL` for another base than `https://download.quiet.md/web-panel/`;
+plain http only on 127.0.0.1 / localhost): the list and its signature, then each file it lists, four at a
+time, biggest first, its brotli copy if there is one, checked against its SHA-256, into a temporary folder
+renamed into place. Until it is here
 `/web/*` answers 503 and the page shows how far it has got (`/web-status`), and a failure's reason with a
 button that tries again (`/web-retry`). `quiet mcp --fetch-web` fetches it and exits (printing the folder);
 the desktop app runs that a little after it starts when a Quiet plugin is installed in Codex
@@ -106,7 +116,7 @@ Panel requests use `POST` with `Content-Type: text/plain` (a CORS simple request
 | route | what |
 |---|---|
 | `GET /ping` | `pong` |
-| `GET /web/<file>` | the web build (`quiet_md.js`, `quiet_md_bg.wasm`, `fonts/*`); `--web DIR`, else `QUIET_WEB_DIR`, else `../Resources/web` beside the binary |
+| `GET /web/<file>` | the web build (`quiet_md.js`, `quiet_md_bg.wasm`, `fonts/*`); `--web DIR`, else `QUIET_WEB_DIR`, else the one fetched (above) |
 | `GET /web-status?t=` | the web build: `{"state":"ready"}`, `{"state":"fetching","got":B,"total":B,"files":N,"done":N,"eta":S\|null}` (`total` 0: unknown) or `{"state":"failed","error":"…"}` |
 | `POST /web-retry?t=` | fetch it again after a failure; answers as `/web-status` |
 | `GET /boot?t=` | JSON `{ "client": "<id>", "cursor": N, "tops": [{"key","path","name"}], "mounts": [{"path","mode":"rw"\|"ro"}], "local": "/tmp/quiet-md", "settings": "/quiet-settings", "platform": "macos", "open": "<doc path or null>", "lang": "zh"\|"en"\|null }` |

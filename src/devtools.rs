@@ -390,6 +390,24 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     eprintln!("devtools: sel {} {}", rest.trim(), at.unwrap_or_else(|| "none".into()));
                     continue
                 }
+                // `spot <label>`: logs what the window shows and where (src/restore.rs): `spot <label> view
+                // <view> page <title> open [<folder titles>] scroll <top> caret <anchor/head stops and offsets>`.
+                "spot" => {
+                    let at = handle.update(cx, |root, _, cx| {
+                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let w = ws.read(cx);
+                        let title = |id: &str| w.entries.iter().find(|e| e.id == id).map_or_else(|| id.to_string(), |e| e.title.to_string());
+                        let page = match w.view { crate::app::View::Folder => w.folder_current.as_deref().map(title), _ => w.current.as_deref().map(title) };
+                        let mut open: Vec<String> = w.expanded.iter().map(|id| title(id)).collect();
+                        open.sort();
+                        let ed = w.editor.as_ref().map(|e| e.read(cx));
+                        Some(format!("view {:?} page {:?} open {open:?} scroll {:?} caret {:?}", w.view, page.unwrap_or_default(), ed.and_then(|e| e.scroll_top()), ed.and_then(|e| e.caret_place())))
+                    }).ok().flatten();
+                    eprintln!("devtools: spot {} {}", rest.trim(), at.unwrap_or_else(|| "none".into()));
+                    continue
+                }
+                // `die`: ends the app at once, without 退出's hooks, as a crash or a kill does.
+                "die" => { eprintln!("devtools: die"); std::process::exit(0) }
                 // `native-cursors`: has the platform make its cursor for every style (GPUI's debug state
                 // matches each against the current one) and logs `native-cursors ok`; a cursor the
                 // system throws on ends the run instead (#688, tools/harness/board_open_hover.py).

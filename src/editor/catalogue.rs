@@ -15,8 +15,9 @@ use crate::design::Pointer;
 
 /// PAGE_MAIN_PADDING: the page's minimum side margin.
 const PAD: f32 = 66.;
-/// Kept between an outline in the margin and the text: the block handle (42 wide) fits in it.
-const GAP: f32 = 52.;
+/// Kept between an outline in the margin and the text: foldable headings' handles (-62) fit in it,
+/// and `start = w + GAP - PAD = w` centres the text column in the room beside the outline (#677).
+const GAP: f32 = PAD;
 /// The side margin on a phone (`theme::compact`).
 const COMPACT_PAD: f32 = 20.;
 /// CATALOGUE_MAX_UNFOLD_WIDTH: the widest outline; longer headings end in an ellipsis.
@@ -276,6 +277,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
         scroll: None,
         fit_content: true,
         inert: true,
+        glide: None,
     }
 }
 
@@ -979,8 +981,19 @@ mod tests {
     #[test]
     fn full_width_narrows_for_the_outline_while_readable() {
         let l = page_layout(1200., None, Some(160.), true, false);
-        assert_eq!((l.ml, l.mr, l.cat), (212., 66., CatMode::Pinned(160.)));
+        assert_eq!((l.ml, l.mr, l.cat), (226., 66., CatMode::Pinned(160.)));
         assert_eq!(page_layout(700., None, Some(160.), true, false).cat, CatMode::Forced);
+    }
+
+    #[test]
+    fn pinned_outline_clears_foldable_heading_handles_and_centres_column() {
+        // Foldable heading handles reach 62pt left of the text column (`handle_dx`: -48 - 14).
+        for (o, max) in [(1380., Some(820.)), (900., Some(820.)), (1200., None)] {
+            let l = page_layout(o, max, Some(160.), true, false);
+            assert_eq!(l.cat, CatMode::Pinned(160.));
+            assert!(l.ml - 62. >= 160., "o={o} max={max:?}: handle at {} overlaps outline [0, 160]", l.ml - 62.);
+            assert!((l.ml - 160. - l.mr).abs() < 1e-3, "o={o} max={max:?}: column not centred in [160, {o}]: {l:?}");
+        }
     }
 
     #[test]
@@ -995,7 +1008,7 @@ mod tests {
     #[test]
     fn the_outline_can_sit_on_the_right() {
         let l = page_layout(1200., None, Some(160.), true, true);
-        assert_eq!((l.ml, l.mr, l.content, l.cat), (66., 212., 922., CatMode::Pinned(160.)));
+        assert_eq!((l.ml, l.mr, l.content, l.cat), (66., 226., 908., CatMode::Pinned(160.)));
         let (a, b) = (page_layout(1380., Some(820.), Some(140.), true, true), page_layout(1380., Some(820.), Some(140.), true, false));
         assert_eq!((a.ml, a.mr, a.content, a.cat, a.right), (b.mr, b.ml, b.content, b.cat, true));
     }

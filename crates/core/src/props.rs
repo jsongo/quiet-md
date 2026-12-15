@@ -248,7 +248,8 @@ fn named_items(src: &str, keys: &[&str], tag: bool) -> Vec<String> {
 
 /// The `#标签` written in `text` (a line of a page, code aside), as Obsidian
 /// reads them: `#` after a space, the line's start or a full-width mark (`，`),
-/// then letters, digits, `_`, `-` and `/`, not all digits. Without the `#`.
+/// then letters, digits, `_`, `-` and `/`, with at least one letter (`#2024`, `#552-1` are not tags)
+/// and not a colour (`#1b1b1b`, `#fff`: `is_colour`). Without the `#`.
 pub fn body_tags(text: &str, out: &mut Vec<String>) {
     for (_, t) in tag_spans(text) { if !out.iter().any(|o| o.eq_ignore_ascii_case(t)) { out.push(t.to_string()) } }
 }
@@ -263,11 +264,18 @@ pub fn tag_spans(text: &str) -> Vec<(Range<usize>, &str)> {
             let rest = &text[i + 1..];
             let end = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))).unwrap_or(rest.len());
             let t = rest[..end].trim_end_matches('/');
-            if !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()) { out.push((i..i + 1 + t.len(), t)) }
+            if t.chars().any(char::is_alphabetic) && !is_colour(t) { out.push((i..i + 1 + t.len(), t)) }
         }
         prev = Some(c);
     }
     out
+}
+
+/// A hex colour written after `#`: 3, 6 or 8 hex digits with a digit among them (`1b1b1b`, `0af`), or one
+/// letter over and over (`fff`, `eeeeee`). A word that happens to be hex (`added`, `facade`) stays a tag.
+fn is_colour(t: &str) -> bool {
+    matches!(t.len(), 3 | 6 | 8) && t.chars().all(|c| c.is_ascii_hexdigit())
+        && (t.chars().any(|c| c.is_ascii_digit()) || t.chars().all(|c| c.eq_ignore_ascii_case(&t.chars().next().unwrap_or(' '))))
 }
 
 /// A new property's name: `base`, else `base 1`, `base 2`…
@@ -588,6 +596,10 @@ mod tests {
         let mut t = vec![];
         body_tags("今天 #读书/科幻 读了 #2024 和 a#b，#书单。", &mut t);
         assert_eq!(t, ["读书/科幻", "书单"]);
+        // numbers, issue numbers and colours are not tags; a word that happens to be hex is
+        let mut t = vec![];
+        body_tags("#552 #552-1 #2024/12 #1b1b1b #FFF #0af #ffffff #11223344 #added #facade #v2 #2024年 #a-1", &mut t);
+        assert_eq!(t, ["added", "facade", "v2", "2024年", "a-1"]);
     }
 
     #[test]

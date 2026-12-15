@@ -13,6 +13,7 @@
 <tr><td><p>Tables, task lists, strikethrough</p></td><td><p>GFM, the extensions GitHub made common</p></td></tr>
 <tr><td><p>Front matter</p></td><td><p>A convention: a YAML block between <code>---</code> lines at the top. Quiet keeps it exactly as it was. Turn on Settings › Appearance › Document properties to see it as properties under the title, to edit, add or remove.</p></td></tr>
 <tr><td><p>Equations</p></td><td><p>A convention: LaTeX between <code>$</code> or <code>$$</code></p></td></tr>
+<tr><td><p>Table of contents</p></td><td><p>A convention (Typora): <code>[TOC]</code> on a line of its own. Quiet shows it as the list of the page’s headings, and a click goes to one. With the caret in it you see the line itself; the file keeps <code>[TOC]</code>.</p></td></tr>
 <tr><td><p>Mermaid diagrams</p></td><td><p>A convention: a code block whose language is <code>mermaid</code>. Quiet draws it as a diagram, as GitHub and Obsidian do; in the file it is still a standard code block, and an editor that does not draw Mermaid shows the code.</p></td></tr>
 </tbody></table>
 <h1>Type Markdown in any page</h1><p>In every page, Markdown or not, these markers format as you type. At the start of a line, type the marker followed by a space unless noted otherwise.</p>

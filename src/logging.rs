@@ -125,9 +125,10 @@ pub(crate) fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
     w.n
 }
 
-/// One line to the log file and stderr.
+/// One line to the log file and stderr. A closed stderr (the terminal or `dx serve` that started the app
+/// went away) is let be: `eprintln!` panicked there, and the panic hook's own log line panicked again.
 pub fn write(line: &str) {
-    eprintln!("{line}");
+    let _ = writeln!(std::io::stderr(), "{line}");
     let Some(f) = FILE.get() else { return };
     let Ok(mut f) = f.lock() else { return };
     let secs = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

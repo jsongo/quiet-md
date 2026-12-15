@@ -133,13 +133,37 @@ function bytesOf(v: unknown): Promise<Uint8Array> | Uint8Array {
   throw new Error("unsupported value");
 }
 
-/** An R2-like object read from the store: `body`, `size`, `arrayBuffer()`. */
-function stored(key: string, size: number, b: ArrayBuffer) {
+/**
+ * An R2-like object read from the store: `body`, `size`, `arrayBuffer()`. Nothing is read until
+ * asked for, and the body a piece at a time: a Worker has 128 MB, and a batch asked for 32 pictures
+ * of up to 8 MB at once (a first download stopped at the same file on every try, 12-13).
+ */
+function lazy(key: string, size: number, s: Stub, off: number, end: number) {
+  const all = async () => {
+    const out = new Uint8Array(end - off);
+    for (let at = off; at < end; at += CALL) {
+      const b = await s.read(key, at, Math.min(CALL, end - at));
+      if (b === null) throw new Error(`${key} went while being read`);
+      out.set(new Uint8Array(b), at - off);
+    }
+    return out.buffer;
+  };
   return {
     key, size, etag: "", httpEtag: "", uploaded: new Date(),
-    get body() { return new Response(b).body!; },
-    arrayBuffer: async () => b,
-    text: async () => new TextDecoder().decode(b),
+    get body() {
+      let at = off;
+      return new ReadableStream<Uint8Array>({
+        async pull(c) {
+          if (at >= end) { c.close(); return; }
+          const b = await s.read(key, at, Math.min(PIECE, end - at));
+          if (b === null) { c.error(new Error(`${key} went while being read`)); return; }
+          at += b.byteLength || end;
+          c.enqueue(new Uint8Array(b));
+        },
+      });
+    },
+    arrayBuffer: all,
+    text: async () => new TextDecoder().decode(await all()),
   };
 }
 
@@ -183,17 +207,8 @@ export function doBucket(ns: DurableObjectNamespace<Blobs>, hint?: string): R2Bu
       const s = at();
       const size = await s.size(key);
       if (size === null) return null;
-      const off = opts?.range?.offset ?? 0, len = opts?.range?.length ?? size - off;
-      const parts: Uint8Array[] = [];
-      for (let at = off; at < Math.min(size, off + len); at += CALL) {
-        const b = await s.read(key, at, Math.min(CALL, off + len - at));
-        if (b === null) return null;
-        parts.push(new Uint8Array(b));
-      }
-      const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-      let p = 0;
-      for (const x of parts) { all.set(x, p); p += x.length; }
-      return stored(key, size, all.buffer);
+      const off = opts?.range?.offset ?? 0, end = Math.min(size, off + (opts?.range?.length ?? size - off));
+      return lazy(key, size, s, off, end);
     },
     async head(key: string) { const size = await at().size(key); return size === null ? null : { key, size }; },
     async delete(keys: string | string[]) { const k = Array.isArray(keys) ? keys : [keys]; const s = at(); for (let i = 0; i < k.length; i += 500) await s.remove(k.slice(i, i + 500)); },

@@ -126,6 +126,7 @@ fn serves_the_panel_over_mcp() {
     assert_eq!(listed["result"]["resources"][0]["mimeType"], "text/html;profile=mcp-app");
     let page = app.rpc("resources/read", json!({ "uri": "ui://quiet/panel" }));
     assert_eq!(page["result"]["contents"][0]["_meta"]["openai/ui"]["preferredDisplayMode"], "fullscreen");
+    assert_eq!(page["result"]["ttlMs"], 0, "the page names this process's port: not to be cached");
     // open_quiet tells the next boot what to show.
     let opened = app.rpc("tools/call", json!({ "name": "open_quiet", "arguments": { "path": "Plan" } }));
     assert_eq!(opened["result"]["structuredContent"]["path"], "Plan");

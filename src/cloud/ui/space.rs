@@ -36,6 +36,8 @@ pub enum Ask {
     NewRecovery,
     /// 恢复密码 off: asked first.
     PasswordOff,
+    /// 云同步 off, signed in (12-14): every folder here stops, nothing is deleted, the sign-in stays.
+    SyncOff,
     /// 导出恢复码: the code shown, 复制 puts it on the clipboard (and the reminder goes).
     Recovery { code: String },
 }
@@ -97,6 +99,11 @@ impl Ask {
                 crate::localized_format!("和云端的「{}」分开？", "Separate from “{}” in the cloud?", name),
                 tr("这个文件夹会作为新文件夹重新上传，云端原来那个不变。之前合到一起的文件两边都留着，多余的可以自己删掉。", "This folder goes up to the cloud again as a new folder, and the one there stays as it is. Files put together before stay on both sides; delete any you don’t need.").to_string(),
                 tr("分开", "Separate"), false),
+            Ask::SyncOff => (
+                tr("关闭云同步？", "Turn Off Cloud Sync?").to_string(),
+                if super::page::phone_like() { tr("这台设备上的文件夹都停止同步。文件留在这台设备上，云端那份也不会删除。账号保持登录，再打开就从停下的地方接着同步。", "Every folder on this device stops syncing. The files stay here, and the copies in the cloud aren’t deleted. You stay signed in, so turning it back on carries on where it stopped.") }
+                else { tr("这台电脑上的文件夹都停止同步。文件留在这台电脑上，云端那份也不会删除。账号保持登录，再打开就从停下的地方接着同步。", "Every folder on this computer stops syncing. The files stay here, and the copies in the cloud aren’t deleted. You stay signed in, so turning it back on carries on where it stopped.") }.to_string(),
+                tr("关闭云同步", "Turn Off"), false),
             Ask::Unsync { name, .. } if crate::cloud::web_client() => (
                 crate::localized_format!("取消同步「{}」？", "Stop syncing “{}”?", name),
                 tr("这个浏览器里的副本会移除；云端的文件夹不受影响，以后可以再打开。", "The copy in this browser is removed; the folder in the cloud stays as it is, and you can open it again later.").to_string(),
@@ -117,6 +124,7 @@ impl Ask {
             Ask::Remove { lib, .. } => Cloud::remove_library(&lib, cx),
             Ask::Separate { key, .. } => Cloud::separate(&key, cx),
             Ask::Unsync { key, .. } => Cloud::set_folder(&key, false, cx),
+            Ask::SyncOff => Cloud::set_sync(false, cx),
             Ask::RemoveDevice { id, .. } => Cloud::e2ee(crate::cloud::E2eeAct::Remove(id), cx),
             Ask::NewRecovery => Cloud::export_recovery(cx),
             Ask::PasswordOff => {

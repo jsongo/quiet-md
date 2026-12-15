@@ -648,13 +648,15 @@ mod tests {
         assert!(fs::read_dir(d.join("local/locks")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(MARK)));
     }
 
-    /// A watcher that tells nothing more: the lock looks at the whole disk, after waiting for it.
+    /// A watcher that tells nothing more: the lock looks at the whole disk, after waiting for it. Only where a
+    /// mark can say all came (`one_queue`): Windows keeps the 25 ms and nothing more.
     #[test]
     fn a_silent_watcher_costs_a_whole_look() {
         let d = fdl_core::vfs::TestDir::new("quiet-mirror-silent");
         let top = d.join("top");
         fs::create_dir_all(&top).unwrap();
         let m = Mirror::new(&[("k".into(), top.clone())], d.join("local"), d.join("settings"));
+        if !m.in_order { return; }
         *m.watcher.lock().unwrap() = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).ok();
         fs::write(top.join("a.md"), "a").unwrap();
         let Ok(Some((b, _))) = m.lock("x", "/tmp/quiet-md/locks/other.lock", 0, Duration::ZERO) else { panic!("no lock") };

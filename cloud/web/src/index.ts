@@ -34,6 +34,10 @@ export interface Env {
   GOOGLE_WEB_CLIENT_SECRET?: string;
   /** Sign in with Apple's Services ID for the web (`com.s1dashu.quietmd.web`, public), whose return URLs are this site's /auth/apple/callback. */
   APPLE_SERVICES_ID?: string;
+  /** Sites that pass this one's /auth on as a proxy (the new web client's staging preview,
+   *  webapp/apps/web/deploy/worker.ts), comma-separated: such a site names itself in `Quiet-Site`,
+   *  and Google sends the browser back to it, so the session's cookie lands on it. Staging only. */
+  PROXIED_BY?: string;
 }
 
 const SESSION = "__Host-quiet_session";
@@ -94,7 +98,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/sign-in" || p === "/login") return redirect(`/${url.search}`);
   if (p === "/robots.txt") return new Response("User-agent: *\nDisallow: /settings/\nDisallow: /auth/\n", { headers: { "Content-Type": "text/plain" } });
 
-  if (p === "/auth/google" && m === "GET") return inApp(req) ? inAppPage(req, url) : googleStart(url, env);
+  if (p === "/auth/google" && m === "GET") return inApp(req) ? inAppPage(req, url) : googleStart(req, url, env);
   if (p === "/auth/google/callback" && m === "GET") return googleCallback(req, url, env);
   if (p === "/auth/apple" && m === "GET") return appleStart(url, env);
   if (p === "/auth/apple/finish" && m === "GET") return appleFinish(req, env);
@@ -213,13 +217,19 @@ function inAppPage(req: Request, url: URL): Response {
     { "Cache-Control": "no-store", "Content-Security-Policy": `${SECURITY["Content-Security-Policy"]}; script-src 'nonce-${nonce}'` });
 }
 
-async function googleStart(url: URL, env: Env): Promise<Response> {
+/** The origin the browser is on: this site's, or a listed proxy's (PROXIED_BY). */
+function site(req: Request, url: URL, env: Env): string {
+  const o = req.headers.get("Quiet-Site");
+  return o && (env.PROXIED_BY ?? "").split(",").map((x) => x.trim()).includes(o) ? o : url.origin;
+}
+
+async function googleStart(req: Request, url: URL, env: Env): Promise<Response> {
   if (!configured(env)) return redirect("/?error=not_configured");
   const state = random(), verifier = random(48), nonce = random();
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
   const next = safeNext(url.searchParams.get("next"));
   const q = new URLSearchParams({
-    client_id: env.GOOGLE_WEB_CLIENT_ID!, redirect_uri: `${url.origin}/auth/google/callback`, response_type: "code",
+    client_id: env.GOOGLE_WEB_CLIENT_ID!, redirect_uri: `${site(req, url, env)}/auth/google/callback`, response_type: "code",
     scope: "openid email profile", state, nonce, code_challenge: challenge, code_challenge_method: "S256", prompt: "select_account",
   });
   const value = [state, verifier, nonce, enc64(next), url.searchParams.get("link") === "1" ? "link" : ""].join(".");
@@ -235,7 +245,7 @@ async function googleCallback(req: Request, url: URL, env: Env): Promise<Respons
   if (!state || !verifier || !nonce || !code || url.searchParams.get("state") !== state) return fail("state");
   const r = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ code, client_id: env.GOOGLE_WEB_CLIENT_ID!, client_secret: env.GOOGLE_WEB_CLIENT_SECRET!, redirect_uri: `${url.origin}/auth/google/callback`, grant_type: "authorization_code", code_verifier: verifier }),
+    body: new URLSearchParams({ code, client_id: env.GOOGLE_WEB_CLIENT_ID!, client_secret: env.GOOGLE_WEB_CLIENT_SECRET!, redirect_uri: `${site(req, url, env)}/auth/google/callback`, grant_type: "authorization_code", code_verifier: verifier }),
   });
   const tok = await r.json().catch(() => ({})) as { id_token?: string };
   if (!r.ok || !tok.id_token) return fail("google");

@@ -186,7 +186,7 @@
 | 回收站 / 设置 › 编辑 | 回收站自动删除天数、每篇保留的版本数 | `quiet settings [--trash-days N] [--history-limit N]` | 有 |
 | 文件夹的 ⋯ | 检查未使用资源 | `quiet assets`、`quiet assets clean [NAME…]` | 有 |
 | 设置 › 编辑 | 快速笔记存到哪个文件夹 | `quiet settings` 显示 | 部分（只读：它是应用的偏好，不在文档库里） |
-| 设置 › 编辑 | 退格回到标题、中英空格、Markdown 快捷输入、自动配对、智能标点、插入菜单、Vim、快捷新建、代码块自动换行和缩进、粘贴方式、打字机和段落聚焦、图片宽度和对齐、评论栏、拼写和语法 | `quiet settings` 显示，`--set KEY=VALUE` 修改（写应用的 preferences.json，应用回到前台时读到） | 有 |
+| 设置 › 编辑 | 退格回到标题、中英空格、Markdown 快捷输入、自动配对、智能标点、插入菜单、Vim、快捷新建、代码块自动换行和缩进、页码、粘贴方式、平滑光标、打字机和段落聚焦、图片宽度和对齐、评论栏、拼写和语法 | `quiet settings` 显示，`--set KEY=VALUE` 修改（写应用的 preferences.json，应用回到前台时读到） | 有 |
 | 设置 › 同步 | 迁移旧版布局 | — | 只属于界面（要用户在应用里同意；CLI 打开旧布局时照样能读写） |
 | 设置 › 同步 | 登录、退出、设备列表、文件夹同步开关、立即同步、云端文件夹、版本历史、导出 | `quiet sync login\|logout\|devices\|status\|on\|off\|now\|list-remote\|clone\|history\|restore\|export` | 有 |
 | 设置 › 关于 | 导入最新的开始指南 | `quiet guide import` | 有 |
@@ -275,7 +275,7 @@ CLI 能做应用里数据表的大部分事：读视图、按条件查、改字�
 
 设计取舍：
 
-- **名字跟着飞书和界面走。** 字段类型用 `FieldType::key()`（`single_select`），也接受界面上的中文名（`单选`）；视图类型 `grid|kanban|calendar|gantt|form`（也接受 表格/看板…）；筛选运算符 `= != ~ !~ > >= < <= empty notempty before after`，也接受 等于、包含、为空、早于…；相对日期 `today`、`this_week`、`past_7`…（`DateRef`），也接受 今天、本周、过去 7 天内。
+- **名字跟着飞书和界面走。** 字段类型用 `FieldType::key()`（`single_select`），也接受界面上的中文名（`单选`）；视图类型 `grid|kanban|calendar|gantt|form`（也接受 表格/看板…）；筛选运算符 `= != ~ !~ > >= < <= empty notempty before after`，也接受 等于、包含、为空、早于…；相对日期 `today`、`this_week`、`past_7`…（`DateRef`），天数可以换成任意数（`past_14`），也接受 今天、本周、过去 7 天内。
 - **条件先校验再用。** 应用里没填完的条件会被忽略；CLI 不这样：字段不存在报 `not_found`，运算符不适用于该字段类型报 `bad_args` 并列出可用的（`query::ops_for`），日期、数字、选项名读不出来也报错。日期字段上的 `<`/`>` 当作 早于/晚于。
 - **临时条件叠在视图上。** `--where` 和视图自己的筛选同时成立；视图是「或」时先按视图筛一遍，再按给的条件筛（输出 `where` 写成 `(A or B) and C`）。`--sort`、`--group` 排在视图自己的前面。不带 `--view` 时是整张表，按表里的顺序。分组折叠是界面状态，CLI 读出全部行。
 - **值是文字。** 读出的就是应用显示的文字（`field::display_in`）；写入按粘贴解析，单选缺的选项自动加上。关联字段写对方表主字段的文字或 `r12`，找不到报 `not_found`，重名报 `ambiguous`。

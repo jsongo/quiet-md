@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 /// The most closed tabs ⇧⌘T can bring back.
 const CLOSED_MAX: usize = 20;
 /// The strip's height, its tabs' widths and the narrowest a pane gets.
-pub const STRIP_H: f32 = 36.;
+pub const STRIP_H: f32 = crate::app::HEADER_H;
 /// Chrome's geometry (chrome/browser/ui/tabs/tab_style.cc, layout_constants.cc, 2026-12): a tab 256
 /// wide with its feet (`kTabWidth` 232 + 2 × 12), pinned 64, the face rounded 10 at the top
 /// (`GetTopCornerRadius`) and flaring 12 at the foot (`GetBottomCornerRadius`), neighbours overlapping
@@ -40,11 +40,12 @@ const TOP_R: f32 = 10.;
 /// How far each tab's slot runs under the one before: the feet of the tab in front reach into its
 /// neighbours' places, and two faces stand 6 apart.
 const OVERLAP: f32 = 2. * FLARE - 6.;
-/// The hover field and the tabs' contents keep this clear of the strip's foot, as the strip's top
-/// padding keeps them clear of its top: the field sits in the middle of the strip.
-const FOOT: f32 = 4.;
-/// The strip's own top padding, above the tabs.
-const STRIP_TOP: f32 = 4.;
+/// The hover field and the tabs' contents keep this clear of the strip's foot.
+const FOOT: f32 = STRIP_TOP;
+/// The strip's own top padding, above the tabs: with `STRIP_H` it puts their middle (and its "+"'s, the
+/// sidebar button's) on the header's, `HEADER_H` / 2, where the traffic lights and the sidebar's and a
+/// one-tab page's header stand (user report, 2026-12-15: under a strip they sat 6pt above the lights).
+const STRIP_TOP: f32 = 10.;
 /// How near either end of the tabs a dragged tab scrolls them, and how far each frame.
 const EDGE: f32 = 32.;
 const EDGE_STEP: f32 = 8.;
@@ -760,7 +761,7 @@ impl Workspace {
 
     /// The layout written down last time, back: each pane's tab in front opened (it is drawn), the
     /// others when they come forward. False when there was none, or nothing of it is still there.
-    pub(crate) fn restore_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn restore_tabs(&mut self, reveal: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.frame != crate::quick_note::Frame::Main { return false }
         let Some(saved) = self.store.settings().tabs.and_then(|v| serde_json::from_value::<SavedNode>(v).ok()) else { return false };
         let mut panes = vec![];
@@ -783,8 +784,8 @@ impl Workspace {
             let t = self.tabs.panes[pi].tabs[self.tabs.panes[pi].active].id;
             self.activate_tab(t, window, cx);
         }
-        // the tree isn't kept between launches: the way to the page in front unfolds, as `open_start` does
-        if let Some(id) = self.current.clone() { self.reveal_in_tree(&id); }
+        // with no sidebar kept (restore.rs): the way to the page in front unfolds, as `open_start` does
+        if reveal && let Some(id) = self.current.clone() { self.reveal_in_tree(&id); }
         true
     }
 
@@ -1025,13 +1026,13 @@ impl Workspace {
             // a step under the page, which the tab in front joins
             .bg(strip_bg)
             .title_bar()
-            .when(corner, |d| d.child(div().h_full().flex().items_center().pb(px(4.)).child(
+            .when(corner, |d| d.child(div().self_start().flex_none().h(px(crate::app::HEADER_H - 2. * STRIP_TOP)).flex().items_center().child(
                 crate::ui::sidebar_opener("open-sidebar-tabs").icon(crate::sidebar::toggle_glyph(false))
                     .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))))))
             // the tabs take what they want up to the room there is, then scroll; "+" right after the last
             // (Chrome's: 6 from its face, as two faces stand), so it stays at the right end once they scroll
             .child(div().relative().flex_1().min_w_0().max_w(px(want)).h_full().child(row).child(strip_bar(sc)))
-            .child(div().flex_none().h_full().flex().items_center().pb(px(FOOT)).ml(px(6. - FLARE - 2.)).child(
+            .child(div().self_start().flex_none().h(px(crate::app::HEADER_H - 2. * STRIP_TOP)).flex().items_center().ml(px(6. - FLARE - 2.)).child(
                 crate::design::Button::ghost(("tab-new", pane)).no_drag().icon("plus")
                     .tip(crate::settings::tr("新建标签页", "New Tab"), Some(crate::shortcuts::hint("tabs::NewTab", "⌘ + T")))
                     .on_click(cx.listener(move |w, _, window, cx| {

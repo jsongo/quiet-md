@@ -21,6 +21,7 @@ mod changelog;
 mod releases;
 mod guides;
 mod clipboard;
+mod hotpatch;
 mod cloud;
 #[cfg(feature = "devtools")]
 mod devtools;
@@ -86,6 +87,7 @@ mod reminders;
 mod tree_keys;
 mod page_keys;
 mod printing;
+mod reduce_motion;
 mod search;
 mod comments_page;
 mod assets_page;
@@ -102,6 +104,7 @@ mod selftest {
 mod browse;
 mod browse_index;
 mod sidebar;
+mod sidebar_slide;
 mod local_files;
 mod loading;
 mod local_folders;
@@ -123,6 +126,7 @@ mod profile_ui;
 mod settings;
 mod table;
 mod tabs;
+mod restore;
 mod templates;
 mod l10n;
 mod themes;
@@ -344,6 +348,7 @@ fn main() {
     // `--self-test`: runs the built-in release checks in launches of its own.
     if let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();
+    hotpatch::start();
     // the design system's 组件库 panel alone: no library, no main window (src/gallery)
     if gallery::wanted() { return gallery::run(); }
     let scripted = devtools::scripted();
@@ -420,6 +425,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         set_app_icon();
         init_app(cx);
+        hotpatch::watch(cx);
         // The settings may have been read before the system could take the long-press items.
         home_shortcuts::install();
         #[cfg(target_os = "android")]

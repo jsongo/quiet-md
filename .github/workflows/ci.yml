@@ -34,6 +34,10 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ${{ matrix.os || 'ubuntu-22.04' }}
     timeout-minutes: 30
+    # The iOS entry needs a macOS runner, which GitHub sometimes can't give ("not acquired by Runner … capacity",
+    # three pushes in a row on 12-15): that is no failure of the code, so it doesn't turn main red. Its result still
+    # shows here when it runs, and the nightly macOS job checks the same target in full.
+    continue-on-error: ${{ matrix.os == 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
@@ -124,10 +128,6 @@ jobs:
     # Packaging is two fat-LTO `dist` builds (Apple Silicon, then Intel), close to an hour each since
     # 2026-12-06 (the codebase grew); with the tests that is about 2.5 hours, and 90 / 120 cut it off.
     timeout-minutes: 180
-    # actions: read for the web-panel job's artifact, fetched while this run goes on
-    permissions:
-      contents: read
-      actions: read
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
@@ -184,13 +184,6 @@ jobs:
 
       # Both packages share this ARM runner; do not allocate a second Mac job.
       # Ad-hoc CI packages are for validation, not public distribution.
-      # The agent panel's web build for the app's Resources/web, from the web-panel job.
-      - name: Fetch the web build for the agent panel
-        if: steps.filter.outputs.skip != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-web-build.sh
-
       - name: Package Apple Silicon
         if: steps.filter.outputs.skip != 'true'
         env:
@@ -335,10 +328,6 @@ jobs:
     if: needs.gate.outputs.full == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
-    # actions: read for the web-panel job's artifact, fetched while this run goes on
-    permissions:
-      contents: read
-      actions: read
     # The AppImage shipped with a release comes from this job: build Google sign-in's desktop secret in (signin.rs).
     env:
       QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
@@ -364,7 +353,7 @@ jobs:
         if: steps.filter.outputs.skip != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev python3 imagemagick fonts-noto-core fonts-noto-cjk
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev python3 imagemagick fonts-noto-core fonts-noto-cjk zsync
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.filter.outputs.skip != 'true'
@@ -395,14 +384,6 @@ jobs:
       - name: Verify Linux package
         if: steps.filter.outputs.skip != 'true'
         run: scripts/package-linux.sh
-
-      # The web build for Quiet in an agent's side panel (the web-panel job, built meanwhile), packaged in the
-      # AppImage and the .deb (usr/share/quiet/web).
-      - name: Fetch the web build for the agent panel
-        if: steps.filter.outputs.skip != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-web-build.sh
 
       - name: Build and inspect AppImage
         if: steps.filter.outputs.skip != 'true'
@@ -445,9 +426,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The web build for Quiet in an agent's side panel (web/build.sh), beside the Linux job so its time
-  # doesn't add to that one's: the AppImage and the .deb take it from here. wasm-bindgen-cli of
-  # Cargo.lock's version and binaryen's wasm-opt, as web/build.sh wants them.
+  # The web build for Quiet in an agent's side panel (web/build.sh), checked to build: it is published on
+  # its own (scripts/publish-web-panel.sh), not packaged. wasm-bindgen-cli of Cargo.lock's version and
+  # binaryen's wasm-opt, as web/build.sh wants them.
   web-panel:
     name: Web build (agent panel)
     needs: gate

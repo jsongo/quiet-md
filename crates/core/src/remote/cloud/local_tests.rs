@@ -1896,3 +1896,27 @@ fn keys_without_their_anchor_dont_unlock() {
 fn cloud_log_genesis_count(pc: &Pc) -> usize {
     crate::remote::cloud::e2ee::account::KeyService::key_log(&pc.api(), 0).unwrap().iter().filter(|(_, b)| b.contains("genesis")).count()
 }
+
+/// 设置 › 同步's 云同步 switch (12-14): off keeps the session and the links (turned on, it goes on where it
+/// stopped); signing out or in turns it on again, ready for the next sign-in.
+#[test]
+fn the_sync_switch_keeps_the_session_and_the_links() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "a");
+    assert!(!switched_off(&a.home.data));
+    a.on(None);
+    set_switch(&a.home.data, false).unwrap();
+    assert!(switched_off(&a.home.data));
+    let c = a.home.load();
+    assert!(c.user.is_some() && c.link("k").is_some() && a.home.token().is_some());
+    set_switch(&a.home.data, false).unwrap();
+    set_switch(&a.home.data, true).unwrap();
+    set_switch(&a.home.data, true).unwrap();
+    assert!(!switched_off(&a.home.data));
+    set_switch(&a.home.data, false).unwrap();
+    sign_out(&a.home, cloud.clone(), "macos").unwrap();
+    assert!(!switched_off(&a.home.data));
+    set_switch(&a.home.data, false).unwrap();
+    sign_in(&a.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    assert!(!switched_off(&a.home.data));
+}

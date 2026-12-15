@@ -1092,3 +1092,112 @@ fn an_agents_files_are_named_in_the_commit() {
     a.sync(&r);
     assert!(crate::writers::load(&lib).is_empty());
 }
+
+// ------------------------------------------------------------ one file that won't come
+
+/// The remote with one file's contents (`BAD`) failing as `fail` says, alone or in a batch.
+struct Faulty<'a>(&'a FakeRemote, RefCell<Option<Box<dyn Fn() -> Error>>>);
+const BAD: &str = "won't come";
+impl Faulty<'_> {
+    fn check(&self, b: &[u8]) -> Result<()> {
+        if b == BAD.as_bytes() && let Some(f) = &*self.1.borrow() { return Err(f()) }
+        Ok(())
+    }
+}
+impl SyncRemote for Faulty<'_> {
+    fn head(&self, b: &str) -> Result<Option<Sha>> { self.0.head(b) }
+    fn changed(&self, f: &str, t: &str) -> Result<Vec<super::super::Change>> { self.0.changed(f, t) }
+    fn tree(&self, c: &str) -> Result<Vec<super::super::Entry>> { self.0.tree(c) }
+    fn blob(&self, s: &str) -> Result<Vec<u8>> { let b = self.0.blob(s)?; self.check(&b)?; Ok(b) }
+    fn blobs(&self, s: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> { let all = self.0.blobs(s)?; for b in all.values() { self.check(b)? } Ok(all) }
+    fn snapshot(&self, c: &str) -> Result<Vec<(String, Vec<u8>)>> { self.0.snapshot(c) }
+    fn commit(&self, b: &str, p: Option<&str>, c: &[(String, Option<Vec<u8>>)], m: &str) -> Result<Sha> { self.0.commit(b, p, c, m) }
+}
+
+/// A library of `n` pages, the middle one (and a picture) whose contents won't come.
+fn library_with_one_bad(a: &Device, r: &FakeRemote, n: usize) {
+    for i in 0..n { a.write(&format!("n{i:04}.md"), &if i == n / 2 { BAD.to_string() } else { format!("第 {i} 篇") }); }
+    a.write("pics/p.png", "png");
+    a.sync(r);
+}
+
+/// A first download stopped at the same file on every try (12-13: 744 of 1,460, a self-hosted
+/// server): a file that won't come is left out and named, the rest come, and the next rounds
+/// neither take its absence for a removal nor stop at it again; once it comes, it's there.
+#[test]
+fn one_file_that_wont_come_is_left_out_and_the_rest_come() {
+    let n = BATCH_COUNT + 20;
+    let bad = format!("n{:04}.md", n / 2);
+    for (kind, fail, strikes) in [
+        ("gone", Box::new(|| Error::NotFound("no such object".into())) as Box<dyn Fn() -> Error>, 1),
+        ("unwritable", Box::new(|| Error::Local("invalid name".into())), 1),
+        ("failing", Box::new(|| Error::Other("500".into())), STRIKES),
+        ("hanging", Box::new(|| Error::Offline("timed out".into())), STRIKES),
+        ("panicking", Box::new(|| panic!("a bug taking one file")), 1),
+    ] {
+        let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Phone"));
+        library_with_one_bad(&a, &r, n);
+        let faulty = Faulty(&r, RefCell::new(Some(fail)));
+        // the same file again and again: the rounds before stop at it, as any round stopped by its trouble
+        for _ in 1..strikes { assert!(b.cloud_sync(&faulty, &RefCell::new(vec![]), false).is_err(), "{kind}"); assert_eq!(b.state().strikes.get(&bad), Some(&1), "{kind}") }
+        let out = b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap();
+        assert_eq!(out.missing.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), [bad.as_str()], "{kind}");
+        assert_eq!(b.files().len(), n, "{kind}: all but it, the picture too");
+        assert!(b.read(&bad).is_none() && b.read("pics/p.png").is_some(), "{kind}");
+        let st = b.state();
+        assert!(!st.files.contains_key(&bad) && st.missing.contains_key(&bad) && st.strikes.is_empty(), "{kind}");
+        // left alone till it's due: no removal goes up, nothing stops
+        let again = b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap();
+        assert_eq!(again.missing.len(), 1, "{kind}");
+        assert!(again.uploaded.is_empty(), "{kind}");
+        assert_eq!(remote_text(&r).get(&bad).map(String::as_str), Some(BAD), "{kind}");
+        // due and still failing: named, never stopping the round
+        let mut st = b.state(); st.missing.get_mut(&bad).unwrap().at = 0; st.save(&b.state).unwrap();
+        let again = b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap();
+        assert_eq!((again.missing.len(), b.state().missing[&bad].tries), (1, 2), "{kind}");
+        // another device changes something meanwhile: it comes, the left-out file stays out
+        a.write("n0000.md", "改了");
+        a.sync(&r);
+        b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap();
+        assert_eq!(b.read("n0000.md").as_deref(), Some("改了"), "{kind}");
+        // the trouble over and the file due: it comes
+        *faulty.1.borrow_mut() = None;
+        let mut st = b.state(); st.missing.get_mut(&bad).unwrap().at = 0; st.save(&b.state).unwrap();
+        let out = b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap();
+        assert!(out.missing.is_empty(), "{kind}");
+        assert_eq!(b.read(&bad).as_deref(), Some(BAD), "{kind}");
+        assert!(b.state().files.contains_key(&bad) && b.state().missing.is_empty(), "{kind}");
+        assert_eq!(b.files(), a.files(), "{kind}");
+    }
+}
+
+/// What isn't one file's trouble still stops the round, and leaves nothing out: signed out, paused.
+#[test]
+fn a_round_stopped_for_everything_leaves_no_file_out() {
+    let n = 40;
+    for fail in [Box::new(|| Error::Auth("expired".into())) as Box<dyn Fn() -> Error>, Box::new(|| Error::Offline(crate::remote::PAUSED.into())), Box::new(|| Error::Quota("full".into()))] {
+        let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Phone"));
+        library_with_one_bad(&a, &r, n);
+        let faulty = Faulty(&r, RefCell::new(Some(fail)));
+        for _ in 0..3 { assert!(b.cloud_sync(&faulty, &RefCell::new(vec![]), false).is_err()) }
+        let st = b.state();
+        assert!(st.missing.is_empty() && st.strikes.is_empty());
+        *faulty.1.borrow_mut() = None;
+        b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap();
+        assert_eq!(b.files(), a.files());
+    }
+}
+
+/// A file removed on the remote while left out here: no longer missing.
+#[test]
+fn a_left_out_file_removed_there_is_forgotten() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Phone"));
+    library_with_one_bad(&a, &r, 10);
+    let faulty = Faulty(&r, RefCell::new(Some(Box::new(|| Error::NotFound("gone".into())))));
+    assert_eq!(b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap().missing.len(), 1);
+    a.remove("n0005.md");
+    a.sync(&r);
+    let out = b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap();
+    assert!(out.missing.is_empty() && b.state().missing.is_empty());
+    assert_eq!(b.files(), a.files());
+}

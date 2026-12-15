@@ -95,6 +95,14 @@ describe("web", () => {
     expect(next).toBe("/");
   });
 
+  it("sends Google back to a listed proxy (the new web client's staging preview), only a listed one", async () => {
+    const env = webEnv({ GOOGLE_WEB_CLIENT_ID: "web-client.apps.googleusercontent.com", GOOGLE_WEB_CLIENT_SECRET: "s", PROXIED_BY: "https://next.example" });
+    const back = async (via: string) => new URL((await web.fetch(new Request(`${SITE}/auth/google`, { headers: { "Quiet-Site": via }, redirect: "manual" }), env)).headers.get("Location")!).searchParams.get("redirect_uri");
+    expect(await back("https://next.example")).toBe("https://next.example/auth/google/callback");
+    expect(await back("https://evil.example")).toBe(`${SITE}/auth/google/callback`);
+    expect(new URL((await get("/auth/google", undefined, env)).headers.get("Location")!).searchParams.get("redirect_uri")).toBe(`${SITE}/auth/google/callback`);
+  });
+
   it("refuses changes from other sites", async () => {
     const cookie = await webSignIn("origin@example.com");
     for (const origin of [null, "https://evil.example"]) {

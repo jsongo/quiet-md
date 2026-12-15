@@ -20,6 +20,12 @@ use crate::{Input, execute};
 const URI: &str = "ui://quiet/panel";
 const MIME: &str = "text/html;profile=mcp-app";
 const DOC: &str = "quiet://doc/";
+/// What the web build and this server agree on: the HTTP routes and their bodies (http.rs, mirror.rs, the
+/// 数据表 wire), `/boot`, and the globals panel.html gives the page (`QUIET_MD_PANEL`, `quietHost`,
+/// `quietPart`). The web build is published apart (web.rs) and fetched by this number and `store::FORMAT`,
+/// so a build must work with every `quiet` of its number: change any of these so that an older `quiet` or an
+/// older build would misread the other, and raise it (then publish a build: scripts/publish-web-panel.sh).
+pub const API: u32 = 1;
 /// The page (written with the web build): `{{ORIGIN}}` and `{{TOKEN}}` filled in.
 const PAGE: &str = include_str!("panel.html");
 
@@ -41,13 +47,8 @@ fn token() -> String { uuid::Uuid::new_v4().simple().to_string() }
 /// Start the HTTP server and the rescans. `args`: `quiet mcp`'s; `library`: its `--library DIR` for every call.
 pub fn start(args: &[String], library: &[String]) -> std::io::Result<Arc<Panel>> {
     let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    // Given, or beside the program (a Mac app's Resources, `web` next to quiet.exe or in an AppImage's tree; the
-    // ~/.local/bin link followed); else fetched once per version (web.rs), started now so the panel finds it ready.
-    let beside = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e)).and_then(|e| {
-        let d = e.parent()?.to_path_buf();
-        [d.join("../Resources/web"), d.join("web"), d.join("../share/quiet/web")].into_iter().find(|w| web::whole(w))
-    });
-    let web = opt("--web").map(PathBuf::from).or_else(|| std::env::var_os("QUIET_WEB_DIR").map(PathBuf::from)).or(beside);
+    // Given; else the one fetched from download.quiet.md for this API (web.rs), started now so the panel finds it ready.
+    let web = opt("--web").map(PathBuf::from).or_else(|| std::env::var_os("QUIET_WEB_DIR").map(PathBuf::from));
     if web.is_none() { web::start(); }
     // As `Session::open` finds them: `--library DIR` alone, else the app's list (`QUIET_MD_HOME`, `QUIET_MD_FOLDERS`).
     let tops: Vec<(String, PathBuf)> = match library.get(1) {
@@ -173,9 +174,11 @@ impl Panel {
         if uri == URI {
             let html = PAGE.replace("{{ORIGIN}}", &self.origin).replace("{{TOKEN}}", &self.token);
             let o = [self.origin.as_str()];
+            // ttlMs 0: the page names this process's port and token, so a host must not keep it (Claude's client
+            // caches a resources/read by its URI, up to a day, and served a later session the port of one gone: Failed to fetch)
             return Ok(json!({ "contents": [{ "uri": URI, "mimeType": MIME, "text": html, "_meta": {
                 "ui": { "prefersBorder": false, "csp": { "connectDomains": o, "resourceDomains": o } },
-                "openai/ui": { "preferredDisplayMode": "fullscreen", "availableDisplayModes": ["inline", "fullscreen"] } } }] }));
+                "openai/ui": { "preferredDisplayMode": "fullscreen", "availableDisplayModes": ["inline", "fullscreen"] } } }], "ttlMs": 0 }));
         }
         let path = uri.strip_prefix(DOC).map(fdl_core::markdown::percent_decode).ok_or_else(|| format!("no resource {uri}"))?;
         let v = self.quiet(&["read", &path, "--as", "md", "--max-chars", "200000"])?;

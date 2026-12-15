@@ -294,9 +294,9 @@ enum Pass { Resized(String), Done(Option<EditorLayout>) }
 // caret
 // ---------------------------------------------------------------------------
 
-fn line_start_x(m: &dyn Measure, b: &TextBox, line: &str) -> (f64, f64) {
+fn line_start_x(m: &dyn Measure, b: &TextBox, line: &str, rtl: bool) -> (f64, f64) {
     let w = get_line_width(m, line, b.font);
-    (match b.align { TextAlign::Center => (b.width - w) / 2., TextAlign::Right => b.width - w, TextAlign::Left => 0. }, w)
+    (match b.align { TextAlign::Center => (b.width - w) / 2., TextAlign::Right => b.width - w, TextAlign::Left if rtl => b.width - w, TextAlign::Left => 0. }, w)
 }
 
 /// `getLineDirection`: the direction of the hard line around `offset`.
@@ -322,9 +322,9 @@ pub fn caret_index_at(m: &dyn Measure, b: &TextBox, value: &str, point: Point, w
     let i = ((ly / b.line_height_px).floor().min(lines.len() as f64 - 1.)).max(0.) as usize;
     let line = &lines[i];
     if line.text.is_empty() { return line.start; }
-    let (sx, w) = line_start_x(m, b, &line.text);
-    let target = lx - sx;
     let rtl = line_is_rtl(value, line.start);
+    let (sx, w) = line_start_x(m, b, &line.text, rtl);
+    let target = lx - sx;
     let mut best = (0, f64::INFINITY);
     for off in line.text.char_indices().map(|(i, _)| i).chain([line.text.len()]) {
         let before = get_line_width(m, &line.text[..off], b.font);
@@ -341,11 +341,12 @@ pub fn caret_viewport_bounds(m: &dyn Measure, b: &TextBox, value: &str, caret: u
     // at a soft break, the caret shows at the start of the next line
     let i = lines.iter().rposition(|l| l.start <= caret).unwrap_or(0);
     let line = &lines[i];
-    let (sx, w) = line_start_x(m, b, &line.text);
+    let rtl = line_is_rtl(value, line.start);
+    let (sx, w) = line_start_x(m, b, &line.text, rtl);
     let src = value.get(line.start..line.end).unwrap_or(&line.text);
     let off = caret.min(line.end) - line.start;
     let before = get_line_width(m, src.get(..off).unwrap_or(src), b.font);
-    let x = sx + if line_is_rtl(value, line.start) { w - before } else { before };
+    let x = sx + if rtl { w - before } else { before };
     let center = [b.x + b.width / 2., b.y + b.height / 2.];
     let [x1, y1] = to_view(point_rotate_rads([b.x + x, b.y + i as f64 * b.line_height_px], center, b.angle));
     let [x2, y2] = to_view(point_rotate_rads([b.x + x, b.y + (i + 1) as f64 * b.line_height_px], center, b.angle));

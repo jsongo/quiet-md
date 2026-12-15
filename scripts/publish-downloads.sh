@@ -16,8 +16,7 @@
 # --fonts uploads the downloadable fonts (packaging/fonts.json: the board's Xiaolai, 设置's document fonts) as
 # fonts/<name>-<hash>.<ext>, built by tools/fonts/stage.py (skipped when already served). Copies fetch them
 # when first needed, so they must be there before a release: publishing packages does this step first.
-# --web uploads the web build the `quiet` command shows in an agent's side panel (web/v<version>/, fetched on
-# first use); publishing packages does it too.
+# Publishing packages first checks that the agent panel's web build is there (scripts/publish-web-panel.sh).
 set -euo pipefail
 export PYTHONIOENCODING=utf-8
 cd "$(dirname "$0")/.."
@@ -73,37 +72,17 @@ if [ "$1" = --fonts ]; then
   publish_fonts; exit 0
 fi
 
-# The web build for Quiet in an agent's panel (`quiet mcp --app`, integrations/codex/PANEL.md): built once
-# (web/build.sh, no libraries), its files under web/v<version>/ with quiet-web-<version>.json listing their
-# SHA-256, signed like a package; the `quiet` command of that version fetches it on first use (crates/cli/src/panel/web.rs).
-publish_web() {
-  local built="$work/web" packed="$work/web-br" list="$work/quiet-web-$expected.json"
-  web/build.sh "$built" >/dev/null || { echo "web/build.sh failed" >&2; exit 1; }
-  rm -rf "$built/libraries" "$built/index.html"
-  # Beside each file a brotli copy where that is much smaller (the wasm 26 → 7 MB): the `quiet` command
-  # fetches it instead and unpacks it (R2 doesn't compress application/wasm, and a proxy may not pass it on).
-  command -v brotli >/dev/null || { echo "brotli is not installed (brew install brotli)" >&2; exit 1; }
-  (cd "$built" && find . -type f | sed 's|^\./||') | while read -r f; do
-    mkdir -p "$packed/$(dirname "$f")"; brotli -q 11 -c "$built/$f" >"$packed/$f.br"
-    [ $(wc -c <"$packed/$f.br") -lt $(( $(wc -c <"$built/$f") * 9 / 10 )) ] || rm "$packed/$f.br"
-  done
-  python3 web/manifest.py "$built" "$packed" "$expected" >"$list"
-  [ -z "${DRY_RUN:-}" ] && sign "$list" "quiet-web-$expected.json" "$list.minisig"
-  (cd "$built" && find . -type f | sed 's|^\./||') | while read -r f; do
-    case "$f" in *.wasm) type=application/wasm ;; *.js) type="text/javascript; charset=utf-8" ;; *.ttf) type=font/ttf ;; *.otf) type=font/otf ;; *.woff2) type=font/woff2 ;; *) type=application/octet-stream ;; esac
-    put "web/v$expected/$f" "$built/$f" "$type" "public, max-age=31536000, immutable"
-    [ -f "$packed/$f.br" ] && put "web/v$expected/$f.br" "$packed/$f.br" application/octet-stream "public, max-age=31536000, immutable"
-  done
-  # the list last: a copy finds nothing (and waits for the next try) until every file is there
-  put "web/v$expected/quiet-web-$expected.json.minisig" "$list.minisig" "text/plain; charset=utf-8" "public, max-age=31536000, immutable"
-  put "web/v$expected/quiet-web-$expected.json" "$list" "application/json" "public, max-age=31536000, immutable"
-  [ -n "${DRY_RUN:-}" ] || curl -sf "$host/web/v$expected/quiet-web-$expected.json" >/dev/null || { echo "web/v$expected is not served" >&2; exit 1; }
-  echo "$host/web/v$expected/ ($(wc -c <"$built/quiet_md_bg.wasm" | tr -d ' ') bytes of wasm, $(wc -c <"$packed/quiet_md_bg.wasm.br" | tr -d ' ') as brotli)"
+# The web build for Quiet in an agent's panel is published apart (scripts/publish-web-panel.sh), not in the
+# packages: the `quiet` of this release fetches its channel's build, so there must be one before the release.
+check_web() {
+  local api format channel
+  api=$(sed -n 's/^pub const API: u32 = \([0-9]*\);.*/\1/p' crates/cli/src/panel/mod.rs)
+  format=$(sed -n 's/^pub const FORMAT: u32 = \([0-9]*\);.*/\1/p' crates/core/src/store.rs)
+  channel="a$api-f$format"
+  curl -sf "$host/web-panel/$channel.json" >/dev/null && { echo "$host/web-panel/$channel.json is served"; return; }
+  echo "No web build for the agent panel's channel $channel: run scripts/publish-web-panel.sh first" >&2
+  [ -n "${DRY_RUN:-}" ] || exit 1
 }
-if [ "$1" = --web ]; then
-  [ $# -eq 1 ] || { echo "--web takes no packages" >&2; exit 1; }
-  publish_web; exit 0
-fi
 
 # The policy text is signed as is; its trusted comment names it by SHA-256, so the signature fits no other
 # text and is never mistaken for a package's. Refused when a platform's newest package is older than required.
@@ -148,7 +127,7 @@ fi
 
 # Before any package: a copy that cannot fetch a font falls back (boards: the system's CJK font).
 publish_fonts
-publish_web
+check_web
 for file in "$@"; do
   name=$(basename "$file")
   case "$name" in

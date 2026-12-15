@@ -994,6 +994,11 @@ pub struct Block {
 }
 
 impl Block {
+    /// A line of only `[TOC]`, Typora's 目录 (either case): drawn as the page's headings, kept as it is.
+    pub fn is_toc(&self) -> bool {
+        self.kind == BlockKind::Text && self.children.is_empty() && self.text.text.trim().eq_ignore_ascii_case("[toc]") && self.text.runs.iter().all(|r| r.marks == Marks::default())
+    }
+
     pub fn new(kind: BlockKind, text: RichText) -> Self {
         Block {
             id: BlockId::new(),

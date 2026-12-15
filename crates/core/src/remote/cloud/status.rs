@@ -58,6 +58,10 @@ pub struct CloudStatus {
     /// End-to-end encryption on this device (desktop; cloud-e2ee.md §6, §15).
     #[serde(default, skip_serializing_if = "E2ee::is_off")]
     pub e2ee: E2ee,
+    /// 设置 › 同步's 云同步 switch is off (12-14, [`super::local::switched_off`]; signed out and not signing
+    /// in or setting a server up): the page is the switch alone, no folder syncs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_off: bool,
 }
 
 /// End-to-end encryption as 设置 › 同步 shows it (cloud-e2ee.md §15: one quiet 端到端加密 and a lock, no
@@ -292,6 +296,9 @@ pub enum Reason {
     TooLarge { files: Vec<(String, u64)> },
     /// Names this system can't write, not downloaded.
     BadNames { files: Vec<String> },
+    /// Files whose download failed (gone from the service, refused here, failing again and again):
+    /// left out, the rest synced; tried again now and then (`engine::State::missing`).
+    Missing { files: Vec<(String, crate::remote::engine::Why)> },
     /// Sign in again.
     SignIn,
     /// Update Quiet.

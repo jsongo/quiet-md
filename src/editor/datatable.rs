@@ -248,6 +248,11 @@ impl Editor {
         for (view, _) in self.datatables.views.values() { view.update(cx, |v, cx| v.commit_pending(cx)); }
     }
 
+    /// Keep the notes typed in the tables' record panels, a cell being edited left as it is (`Workspace::flush_in_use`).
+    pub fn save_table_notes(&mut self, cx: &mut Context<Self>) {
+        for (view, _) in self.datatables.views.values() { view.update(cx, crate::table::save_notes); }
+    }
+
     /// ⌘F with a 数据库 in front: its own 查找 (the table full-pane, a database file's page, or a table
     /// in the page holding the keys), as the page's is for its text. False: the page's find is meant.
     pub fn find_in_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

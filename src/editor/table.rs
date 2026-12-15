@@ -39,10 +39,9 @@ pub struct TableUi {
     /// Lines being moved, as carried with the pointer (worked out as it moves: the bars' places
     /// are cleared before the table is drawn).
     pub lift: Option<Lift>,
-    /// A table whose rows or columns were picked from outside it (its bars, a grip): its empty
-    /// 表注 line stays hidden, so the table doesn't move down under the pointer, till the next
-    /// click in the page.
-    pub quiet_caption: Option<BlockId>,
+    /// A table whose empty 表注 was asked for (表格菜单 › 添加标题), and whether its field has had the
+    /// caret yet: the line shows till the caret has been in it and left (render.rs).
+    pub caption_open: Option<(BlockId, bool)>,
     /// The pointer is on the toolbar's delete button: what would go turns red.
     pub danger: bool,
     pub filled: Option<Filled>,
@@ -226,7 +225,6 @@ impl Editor {
         self.slash = None;
         self.toolbar_hidden = false;
         self.tables.danger = false;
-        if self.core.cell_of(self.core.sel.head.block).is_none_or(|c| c.0 != table) && self.core.cell_sel.is_none_or(|s| s.table != table) { self.tables.quiet_caption = Some(table) }
         let kind = if cols { CellSelKind::Cols } else { CellSelKind::Rows };
         let head = if cols { (0, i) } else { (i, 0) };
         if !shift
@@ -258,7 +256,6 @@ impl Editor {
         self.menu = None;
         self.slash = None;
         self.tables.danger = false;
-        if self.core.cell_of(self.core.sel.head.block).is_none_or(|c| c.0 != table) { self.tables.quiet_caption = Some(table) }
         let kind = if cols { CellSelKind::Cols } else { CellSelKind::Rows };
         let held = self.core.cell_sel.is_some_and(|s| s.kind == kind)
             && self.core.cell_range().is_some_and(|(t, r)| t == table && if cols { (r.left..=r.right).contains(&i) } else { (r.top..=r.bottom).contains(&i) });
@@ -523,7 +520,7 @@ impl Editor {
     }
 }
 
-/// 填充柄: the small square on the selected range's (or the caret's cell's) bottom right corner (the crosshair over it),
+/// 填充柄: the small square on the selected cells' bottom right corner (the crosshair over it),
 /// over the cells round it; after a drop, its options button beside it and, open, its menu.
 fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -> AnyElement {
     use fdl_core::table::fill::Fill;
@@ -533,11 +530,6 @@ fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -
         .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
             cx.stop_propagation();
             window.prevent_default();
-            // from the caret's cell: that cell becomes the selection the drag goes on from
-            if let Some(s) = e.core.caret_cell().filter(|s| s.table == table) {
-                (e.menu, e.slash, e.marked) = (None, None, None);
-                e.core.select_cells(s);
-            }
             e.tables.filled = None;
             e.tables.drag = Some(Drag::Fill { table, to: None });
             cx.notify();
@@ -557,8 +549,8 @@ fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -
                     .child(item("table-fill-copy", "copy", "复制单元格", Fill::Copy))
                     .child(item("table-fill-series", "list-ordered", "填充序列", Fill::Series)))).with_priority(6)))
     });
-    // over the cells after this one, which paint later
-    deferred(div().absolute().inset_0().child(knob).children(opts)).with_priority(3).into_any_element()
+    // over the cells after this one, which paint later; under the page's toolbars and menus (priority 1 up, #753)
+    deferred(div().absolute().inset_0().child(knob).children(opts)).with_priority(0).into_any_element()
 }
 
 /// Places a child of a row-bar segment `top` px below its top edge, or, for
@@ -683,9 +675,9 @@ impl R<'_> {
         let corner = range.filter(|_| !ed.read_only && self.focused && !danger && moving.is_none() && sel.is_some_and(|s| s.kind == CellSelKind::Range))
             .filter(|_| ed.tables.drag.as_ref().is_none_or(|d| matches!(d, Drag::Fill { .. })))
             .map(|g| (g.bottom, g.right));
-        // one cell needs no selecting first: the caret's has the 填充柄 too (#707; not on a touch screen, where the text's own handles are)
-        let own = ed.core.caret_cell().filter(|s| s.table == id && self.focused && !ed.read_only && !ed.touch.on && !ed.dragging && ed.tables.drag.is_none());
-        let corner = corner.or_else(|| own.map(|s| t.expand(s.raw(t))).map(|g| (g.bottom, g.right)));
+        // Only cells selected as cells have it (one cell too: Esc in a cell, #705): never the cell the
+        // caret types in, which read as a stray blue dot (user report 2026-12-14, as 飞书). The 数据表
+        // keeps its own on the selected cell.
         let filled = ed.tables.filled.filter(|f| f.before.table == id && f.generation == ed.core.generation && ed.tables.drag.is_none());
         let caret_in = !ed.core.in_block_mode() && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|c| c.0 == id);
         // The whole table selected as a block (or inside a text range).
@@ -1097,10 +1089,12 @@ impl R<'_> {
         let (scroll, bar) = ed.tables.hscroll.borrow_mut().entry(id).or_insert_with(|| (ScrollHandle::new(), Default::default())).clone();
         // 表注: one centred line above the table, as wide as the grid, like an
         // image description under its image. Inline formulas render unless the
-        // field is being typed in. An empty one only shows while the table is
-        // selected or its caption edited, so it never outshines the table.
+        // field is being typed in. An empty one takes no room: clicking into the
+        // table or picking its rows moves nothing (as 飞书, Notion and Google Docs,
+        // user report 2026-12-14); 表格菜单 › 添加标题 opens it, and it stays
+        // while its field has the caret.
         let caption_text = t.caption.as_deref().unwrap_or_default();
-        let caption_active = !ed.read_only && ed.tables.quiet_caption != Some(id) && (whole || caret_in || sel.is_some() || ed.caption_is_editing(id));
+        let caption_active = !ed.read_only && (ed.caption_is_editing(id) || ed.tables.caption_open.is_some_and(|(o, _)| o == id));
         let show_caption = root && (!caption_text.trim().is_empty() || caption_active);
         let caption_row = (show_caption && !self.ghost)
             .then(|| ed.caption_field(id))

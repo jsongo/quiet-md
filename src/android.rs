@@ -154,6 +154,7 @@ pub(crate) fn install_back() {
             gpui::Keystroke::parse("escape").is_ok_and(|k| window.dispatch_keystroke(k, cx))
         }).unwrap_or(false);
         closed || h.update(cx, |w, window, cx| {
+            if w.close_list_menus(window, cx) { return true }
             // A phone's drawer closes before the page goes back.
             if w.sidebar_open && w.drawer(window) { w.sidebar_open = false; cx.notify(); return true }
             // 设置 and 回收站 aren't places on the page stack: 返回 as their own ← does (回收站 to 设置's

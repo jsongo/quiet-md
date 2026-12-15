@@ -277,6 +277,7 @@ impl Workspace {
     /// Shuts a row's menu, or the 新建 menu unless it has the keys (its own Esc shuts its submenu
     /// first): whether one was open.
     pub(crate) fn close_list_menus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.folder_page.sort_sheet.take().is_some() { crate::phone::sheet_closed("folder-sort-sheet"); cx.notify(); return true }
         let create = self.create_menu.is_some() && !self.create_nav.focus.as_ref().is_some_and(|f| f.is_focused(window));
         // a row's menu with the keys shuts itself on Esc and gives the focus back (`Popover::keyboard`)
         let row = self.row_menu.is_some() && !crate::design::menu_has_focus(window);

@@ -256,6 +256,11 @@ describe("a self-hosted server", () => {
     await bucket.put("t/a", b);
     await bucket.put("t/b", enc.encode("bee"));
     await bucket.put("u/c", enc.encode("sea"));
+    // read only when asked, the body a piece at a time (a Worker's 128 MB, 12-13)
+    const whole = await bucket.get("t/a");
+    expect(new Uint8Array(await new Response(whole!.body).arrayBuffer())).toEqual(b);
+    const tail = await bucket.get("t/a", { range: { offset: 2 * PIECE } });
+    expect(new Uint8Array(await new Response(tail!.body).arrayBuffer())).toEqual(b.subarray(2 * PIECE));
     const part = await bucket.get("t/a", { range: { offset: PIECE - 5, length: 20 } });
     expect(new Uint8Array(await part!.arrayBuffer())).toEqual(b.subarray(PIECE - 5, PIECE + 15));
     expect((await bucket.get("t/a"))!.size).toBe(b.length);

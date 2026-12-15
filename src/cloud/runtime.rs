@@ -165,6 +165,10 @@ pub struct Runtime {
     pub cloudflare: bool,
     /// End-to-end encryption: what was last seen of it, and a pairing under way.
     pub e2ee: super::e2ee::State,
+    /// 设置 › 同步's 云同步 switch off while signed in ([`local::switched_off`]): no folder syncs, nothing is asked.
+    pub off: bool,
+    /// The switch turned on while signed out: the ways to sign in show until one goes through or is cancelled.
+    pub wanting: bool,
 }
 
 impl Runtime {
@@ -173,6 +177,7 @@ impl Runtime {
         let home = Home::new();
         let (mut rt, rx) = Runtime::with(home.clone(), http_for(&home.base, None));
         rt.known = local::known_servers(&home.data);
+        rt.off = local::switched_off(&home.data);
         boot(home, rt.events.clone());
         (rt, rx)
     }
@@ -182,7 +187,7 @@ impl Runtime {
         let (tx, rx) = channel();
         let rt = Runtime {
             http, home, events: tx, token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, last_focus_pull: None, e2ee: Default::default(),
+            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, last_focus_pull: None, e2ee: Default::default(), off: false, wanting: false,
             server: None, setup: None, known: vec![], cloudflare: false,
         };
         (rt, rx)
@@ -221,6 +226,7 @@ impl Runtime {
 
     /// Starts the threads of every linked folder that has none, stops those no longer linked.
     pub fn reconcile(&mut self) {
+        if self.off { self.workers.clear(); return }
         let links = self.home.load().folders;
         self.workers.retain(|k, _| links.iter().any(|l| &l.key == k));
         let Some(ctx) = self.ctx() else { self.workers.clear(); return };
@@ -268,6 +274,7 @@ impl Runtime {
     /// The account's usage and libraries, at most once a minute unless `force`d.
     pub fn refresh_account(&mut self, force: bool) {
         if !force && self.last_account.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) { return }
+        if self.off { return }
         let Some(token) = self.token.clone() else { return };
         self.last_account = Some(Instant::now());
         let (home, http, tx) = (self.home.clone(), self.http.clone(), self.events.clone());
@@ -313,7 +320,36 @@ impl Runtime {
         if let Some(l) = libraries { self.libraries = l }
         if let Some(d) = deleted { self.deleted = d }
         if let Some(x) = export { self.export = x }
+        if token.is_some() { self.remember_seen() }
     }
+
+    /// 设置 › 同步 as last seen, for the next start to draw at once: the account's space, folders,
+    /// devices, ways to sign in, the server's account of itself and end-to-end encryption's state came
+    /// a request at a time and each moved the page down as it came (12-13, a server of one's own a
+    /// second a request away). Kept for the one signed in, beside the session; what comes replaces it.
+    pub fn remember_seen(&self) {
+        let Some(user) = self.home.load().user.map(|u| u.id) else { return };
+        let seen = Seen { user, usage: self.usage, libraries: self.libraries.clone(), sessions: self.sessions.clone(), deleted: self.deleted.clone(), export: self.export.clone(),
+            sign_ins: self.sign_ins.clone(), server: self.server.clone(), e2ee: self.e2ee.seen() };
+        if let Ok(b) = serde_json::to_vec(&seen) { let p = seen_file(&self.home); let tmp = p.with_extension("json.tmp"); if std::fs::write(&tmp, &b).is_ok() { let _ = std::fs::rename(&tmp, &p); } }
+    }
+
+    /// The page as last seen ([`Runtime::remember_seen`]), where nothing newer has come yet and the same person is signed in.
+    pub fn recall_seen(&mut self) {
+        let Some(user) = self.home.load().user.map(|u| u.id) else { return };
+        let Some(seen) = std::fs::read(seen_file(&self.home)).ok().and_then(|b| serde_json::from_slice::<Seen>(&b).ok()).filter(|s| s.user == user) else { return };
+        if self.usage.is_none() { self.usage = seen.usage }
+        if self.libraries.is_empty() { self.libraries = seen.libraries }
+        if self.sessions.is_empty() { self.sessions = seen.sessions }
+        if self.deleted.is_empty() { self.deleted = seen.deleted }
+        if self.export.is_none() { self.export = seen.export }
+        if self.sign_ins.is_empty() { self.sign_ins = seen.sign_ins }
+        if self.server.is_none() { self.server = seen.server }
+        if let Some(e) = seen.e2ee { self.e2ee.recall(e) }
+    }
+
+    /// Signed out: the page as last seen goes too.
+    pub fn forget_seen(&self) { let _ = std::fs::remove_file(seen_file(&self.home)); }
 
     /// The account asked again now if the last look missed its folders and the wait is over.
     pub fn retry_account(&mut self) {
@@ -363,6 +399,22 @@ const ACCOUNT_RETRY: [Duration; 5] = [Duration::from_secs(2), Duration::from_sec
 pub fn background(name: &str, f: impl FnOnce() + Send + 'static) { let _ = std::thread::Builder::new().name(name.into()).spawn(f); }
 
 pub fn log(s: &str) { crate::logging::write(s) }
+
+/// [`Runtime::remember_seen`]'s file: per service, in the app's data.
+fn seen_file(home: &Home) -> PathBuf { home.data.join("cloud").join(format!("seen-{}.json", local::host(&home.base))) }
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Seen {
+    user: String,
+    #[serde(default)] usage: Option<Usage>,
+    #[serde(default)] libraries: Vec<Library>,
+    #[serde(default)] sessions: Vec<api::Session>,
+    #[serde(default)] deleted: Vec<DeletedLibrary>,
+    #[serde(default)] export: Option<Export>,
+    #[serde(default)] sign_ins: Vec<api::SignInMethod>,
+    #[serde(default)] server: Option<api::ServerInfo>,
+    #[serde(default)] e2ee: Option<super::e2ee::Seen>,
+}
 
 // ------------------------------------------------------------ one folder's threads
 
@@ -550,6 +602,11 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         }
         // Stopped (the folder renamed or merged, the app quitting): not paused by the person, the link stays on.
         if let Ok((Done::Paused { .. }, _)) = &r { if stop.load(Ordering::SeqCst) { return } paused.store(true, Ordering::SeqCst); let _ = ctx.home.update(|c| if let Some(l) = c.link_mut(&key) { l.paused = true }); }
+        // what moved, and what didn't come (for 复制同步日志)
+        if let Ok((_, o)) = &r && (!o.downloaded.is_empty() || !o.uploaded.is_empty() || !o.missing.is_empty() || !o.conflicts.is_empty()) {
+            log(&format!("cloud: {} synced: {} down, {} up, {} merged, {} conflicts, {} not downloaded", link.path.display(), o.downloaded.len(), o.uploaded.len(), o.merged.len(), o.conflicts.len(), o.missing.len()));
+            for (p, w) in &o.missing { log(&format!("cloud: {} not downloaded: {p} ({w:?})", link.path.display())) }
+        }
         match &r {
             Ok(_) => { failures = 0; blocked = false }
             Err(e) => {

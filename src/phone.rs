@@ -59,6 +59,9 @@ struct Swipe {
     width: f32,
     /// Let go past this, the row is deleted.
     full: f32,
+    /// Points a second across, rightward positive, smoothed; and when it was last moved.
+    vel: f32,
+    last: Instant,
 }
 
 /// A long-pressed row, lifted over its menu.
@@ -102,6 +105,16 @@ struct DrawerPull {
 
 /// A let-go drawer faster than this (pt/s) goes the way it was flung, however far out.
 const FLING: f32 = 400.;
+
+/// A row let go at `x`, moving at `vel` (pt/s, rightward positive): whether it stays open over its
+/// actions, `open` wide. A flick goes the way it was flung, however short (a quick one travels
+/// 30 or 40 points and used to fall shut); else a third of the way is enough.
+fn stays_open(x: f32, vel: f32, open: f32) -> bool {
+    if open <= 0. { return false }
+    if vel < -ROW_FLING { x > 0. } else if vel > ROW_FLING { false } else { x > open / 3. }
+}
+/// A let-go row faster than this (pt/s) was flung.
+const ROW_FLING: f32 = 200.;
 
 fn ease(t: f32) -> f32 { 1. - (1. - t).powi(3) }
 
@@ -238,13 +251,17 @@ impl Workspace {
                 // Let go past `full` it deletes: most of the way across, and clear of the open actions.
                 let n = self.entries.iter().find(|e| e.id == id).map_or(0, |e| self.phone_actions(e).len()) as f32;
                 let full = (width * FULL).max(n * if drawer { DRAWER_ACTION_W } else { ACTION_W } + 48.);
-                self.phone.swipe = Some(Swipe { id, x: (from - dx).clamp(0., width), drag: true, settle: None, drawer, width, full });
+                // A quick flick may be this one step and the lifting: its speed is taken from it (about two frames).
+                self.phone.swipe = Some(Swipe { id, x: (from - dx).clamp(0., width), drag: true, settle: None, drawer, width, full, vel: dx / 0.03, last: Instant::now() });
                 cx.notify();
                 true
             }
             TouchPhase::Moved => {
                 let Some(s) = self.phone.swipe.as_mut().filter(|s| s.drag && s.drawer == drawer) else { return self.phone.swipe.as_ref().is_some_and(|s| s.drawer == drawer) && dx.abs() > dy.abs() };
                 let was = s.x;
+                let dt = s.last.elapsed().as_secs_f32().max(0.004);
+                s.vel = 0.6 * (dx / dt) + 0.4 * s.vel;
+                s.last = Instant::now();
                 s.x = (s.x - dx).clamp(0., s.width);
                 // Past this the release deletes: a tick as the finger crosses it, either way.
                 let full = s.full;
@@ -255,6 +272,9 @@ impl Workspace {
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 let Some(s) = self.phone.swipe.as_mut().filter(|s| s.drag && s.drawer == drawer) else { return false };
                 s.drag = false;
+                // The finger's last step comes with its lifting; one that stopped first flung nothing.
+                s.x = (s.x - dx).clamp(0., s.width);
+                let vel = if s.last.elapsed().as_secs_f32() > 0.1 { 0. } else { s.vel };
                 let (id, full) = (s.id.clone(), s.full);
                 let actions = self.entries.iter().find(|e| e.id == id).map(|e| self.phone_actions(e)).unwrap_or(&[]);
                 let open = actions.len() as f32 * if drawer { DRAWER_ACTION_W } else { ACTION_W };
@@ -264,7 +284,7 @@ impl Workspace {
                     s.settle = Some((Instant::now(), s.x, 0.));
                     self.phone_act(&id, Action::Delete, cx);
                 } else {
-                    s.settle = Some((Instant::now(), s.x, if s.x > open / 2. { open } else { 0. }));
+                    s.settle = Some((Instant::now(), s.x, if stays_open(s.x, vel, open) { open } else { 0. }));
                 }
                 cx.notify();
                 true
@@ -692,6 +712,8 @@ impl Workspace {
         }
         rows.push(item("ph-move", "folder-input", crate::settings::text("移动到")).on_click(done(|w, id, window, cx| w.open_move(vec![id.to_string()], window, cx), &e.id)).into_any_element());
         rows.push(item("ph-rename", "pen-line", crate::settings::text("重命名")).on_click(done(|w, id, window, cx| w.start_rename(id, window, cx), &e.id)).into_any_element());
+        // 文件夹级排序, as a folder's row menu has it
+        if folder { rows.push(item("ph-sort", "sort-down", crate::settings::text("排序")).on_click(done(|w, id, _, cx| w.open_folder_sort(id, cx), &e.id)).into_any_element()); }
         rows.push(MenuSeparator::new().into_any_element());
         rows.push(item("ph-del", "bin", crate::settings::text("删除")).destructive(true).on_click(done(|w, id, _, cx| w.ask_delete(id, cx), &e.id)).into_any_element());
         let menu_h = rows.len() as f32 * crate::design::T.tool_h + 16.;
@@ -899,5 +921,21 @@ impl Workspace {
             _ => {}
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{stays_open, ACTION_W};
+
+    #[test]
+    fn a_row_stays_open_after_a_flick_or_a_third_of_the_way() {
+        let open = 2. * ACTION_W;
+        // dragged slowly and let go
+        assert!(stays_open(45., 0., open) && !stays_open(30., 0., open));
+        // flicked left: open however short; flicked back: shut however far out
+        assert!(stays_open(20., -600., open) && !stays_open(110., 600., open));
+        assert!(!stays_open(0., -600., open), "not pulled at all");
+        assert!(!stays_open(80., -600., 0.), "a row with no actions");
     }
 }
