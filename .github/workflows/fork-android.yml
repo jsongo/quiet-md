@@ -20,8 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: fork-android-${{ github.ref }}
-  cancel-in-progress: true
+  group: fork-android-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   android:
