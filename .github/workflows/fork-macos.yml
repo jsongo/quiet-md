@@ -1,19 +1,12 @@
 name: Fork macOS build
 
-# Build ad-hoc signed macOS validation packages for jsongo's fork, without upstream secrets.
-# They are not Developer ID signed, notarized, or published as an auto-updating release.
+# A quick single-architecture .app for trying the fork. No dist LTO, DMG, release
+# signature, notarization, or upstream secrets. Not a published release package.
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - 'crates/core/**'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
-      - 'scripts/release.sh'
-      - 'scripts/make-dmg.sh'
       - '.github/workflows/fork-macos.yml'
 
 permissions:
@@ -25,72 +18,51 @@ concurrency:
 
 jobs:
   macos:
-    name: macOS validation package (${{ matrix.arch }})
+    name: Quick macOS .app (arm64)
     runs-on: macos-15
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-            host: true
-          - arch: x86_64
-            target: x86_64-apple-darwin
-            host: false
+    timeout-minutes: 75
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
-      SIGNING_IDENTITY: '-'
-      MACOS_TARGET: ${{ matrix.target }}
-      CARGO_TARGET_DIR: target/fork-macos-${{ matrix.arch }}
       CARGO_BUILD_JOBS: '4'
+      QUIET_GOOGLE_DESKTOP_SECRET: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Prepare Rust toolchain
-        run: |
-          rustup component add clippy
-          if [ "${{ matrix.host }}" = true ]; then
-            rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          else
-            rustup target add x86_64-apple-darwin
-          fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: fork-macos-${{ matrix.target }}
+          key: fork-macos-quick
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
           env-vars: MACOSX_DEPLOYMENT_TARGET
-      # release.sh uses the maintainer's keychain when available. The runner keychain is not
-      # the fork's release material; do not import or use upstream signing credentials.
-      - name: Build and verify macOS package
-        env:
-          QUIET_GOOGLE_DESKTOP_SECRET: ''
+      - name: Build single-architecture app
         run: |
-          unset NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
-          scripts/release.sh
-      # Use the actual download and updater archive from this build, not just a list of files.
-      - name: Verify and identify packages
-        run: |
-          unzip -t dist-release.*/quiet-md-*-macos-${{ matrix.arch }}-unsigned.zip
-          for f in dist-release.*/quiet-md-*-macos-${{ matrix.arch }}-unsigned.zip dist-release.*/quiet-md-*-macos-${{ matrix.arch }}.dmg; do
-            shasum -a 256 "$f"
-            ls -lh "$f"
-          done
           unset QUIET_GOOGLE_DESKTOP_SECRET NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
-          scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-${{ matrix.arch }}-unsigned.zip "self-test/macos-${{ matrix.arch }}"
+          cargo build --profile quick --locked -p quiet_md
+          app='dist-fork/Quiet.app'
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/quick/quiet_md "$app/Contents/MacOS/"
+          ln -s quiet_md "$app/Contents/MacOS/quiet"
+          cp assets/branding/app-icon.png "$app/Contents/Resources/app-icon.png"
+          cp assets/branding/app-icon.png "$app/Contents/Resources/AppIcon.icns"
+          cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string quiet_md' \
+            -c 'Add :CFBundleIdentifier string com.s1dashu.quietmd.quick' \
+            -c 'Add :CFBundleName string Quiet' \
+            -c 'Add :CFBundlePackageType string APPL' \
+            -c 'Add :CFBundleShortVersionString string 0.2.12' \
+            -c 'Add :CFBundleVersion string 0.2.12' \
+            -c 'Add :LSMinimumSystemVersion string 13.0' \
+            -c 'Add :NSHighResolutionCapable bool true' \
+            "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict --verbose=2 "$app"
+          unset QUIET_GOOGLE_DESKTOP_SECRET NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
+          QUIET_NO_TELEMETRY=1 "$app/Contents/MacOS/quiet" version
+          ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" dist-fork/quiet-md-fork-quick-macos-arm64.zip
+          shasum -a 256 dist-fork/quiet-md-fork-quick-macos-arm64.zip
+          ls -lh dist-fork/quiet-md-fork-quick-macos-arm64.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
         with:
-          name: quiet-md-macos-${{ matrix.arch }}-self-test
-          path: self-test/macos-${{ matrix.arch }}/
-          if-no-files-found: ignore
-          retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: quiet-md-fork-macos-${{ matrix.arch }}
-          path: |
-            dist-release.*/quiet-md-*-macos-${{ matrix.arch }}-unsigned.zip
-            dist-release.*/quiet-md-*-macos-${{ matrix.arch }}-unsigned.zip.sha256
-            dist-release.*/quiet-md-*-macos-${{ matrix.arch }}.dmg
+          name: quiet-md-fork-macos-quick
+          path: dist-fork/quiet-md-fork-quick-macos-arm64.zip
           if-no-files-found: error
           retention-days: 14
