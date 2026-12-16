@@ -316,7 +316,22 @@ impl Workspace {
         let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::settings::tr("新建文件夹", "New Folder") } else { crate::settings::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
         // 排序 has no button here: the top-level folders follow the folder pages' 显示 › 排序 (one setting).
-        let header = self.sidebar_header(add, cx);
+        let desktop = !self.drawer(window) && !crate::cloud::web_client() && !crate::cloud::sync_first();
+        let browsing = desktop && self.browse_open && self.batch.is_none();
+        let browse = (desktop && self.batch.is_none()).then(|| {
+            let tip = if browsing { crate::settings::tr("返回文档树", "Back to document tree") } else { crate::settings::tr("标签", "Tags") };
+            div().id("browse-toggle").size(px(crate::app::HEADER_ACTIONS_H)).flex().items_center().justify_center()
+                .no_drag().cursor_control().rounded(px(ROW_R)).hover(|s| s.bg(Theme::sidebar_hover())).tip(tip, None)
+                .child(icon("view-list", 16., if browsing { Theme::link() } else { Theme::icon() }))
+                .on_click(cx.listener(|w, _, window, cx| {
+                    w.browse_open = !w.browse_open;
+                    if w.browse_open { w.browse.show_tree(); w.sidebar_tab = crate::app::SidebarTab::Folders; }
+                    window.focus(&w.focus, cx);
+                    cx.notify();
+                }))
+        });
+        let actions = add.map(|add| div().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(add).children(browse));
+        let header = self.sidebar_header(actions, cx);
 
         // The two lists the sidebar can show, 文件夹 and 标签: a segmented row under the header.
         let tab = |id: &'static str, which: crate::app::SidebarTab, zh: &'static str, en: &'static str| {
@@ -439,14 +454,15 @@ impl Workspace {
                 )
             });
 
-        // The two lists: the folders (with 置顶 above them and the drop zone around them), or the tags.
-        let tags = self.sidebar_tab == crate::app::SidebarTab::Tags;
-        let body_pane = if tags {
+        // The phone drawer keeps its folder tree; the desktop shows folders, tags, or the browse tree.
+        let tags = desktop && !browsing && self.sidebar_tab == crate::app::SidebarTab::Tags;
+        let tree = if browsing {
+            self.render_browse(window, cx).into_any_element()
+        } else if tags {
             self.render_tag_tree(cx)
         } else {
             self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx).into_any_element()
         };
-
         div()
             .w(px(self.sidebar_w(window)))
             .flex_none()
@@ -454,9 +470,9 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(header)
-            .child(nav)
-            .when(!tags, |d| d.child(fixed))
-            .child(body_pane)
+            .when(desktop, |d| d.child(nav))
+            .when(!browsing && !tags, |d| d.child(fixed))
+            .child(tree)
             // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
             .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
             .child(footer)
