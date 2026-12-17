@@ -8,6 +8,12 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/fork-macos.yml'
+      - 'crates/core/**'
+      - 'src/**'
+      - 'assets/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
 
 permissions:
   contents: read
@@ -19,7 +25,10 @@ concurrency:
 jobs:
   macos:
     name: Quick macOS .app (arm64)
-    runs-on: macos-15
+    # macos-15 (Apple Silicon) frequently sits queued ("not acquired by Runner … capacity");
+    # the Intel runner starts at once and cross-compiles the arm64 app. Override with the
+    # MACOS_RUNNER repository variable (e.g. a self-hosted Apple Silicon runner).
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15-intel' }}
     timeout-minutes: 75
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -35,10 +44,13 @@ jobs:
       - name: Build single-architecture app
         run: |
           unset QUIET_GOOGLE_DESKTOP_SECRET NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
-          cargo build --profile quick --locked -p quiet_md
+          rustup target add aarch64-apple-darwin
+          cargo build --profile quick --locked --target aarch64-apple-darwin -p quiet_md
+          binary='target/aarch64-apple-darwin/quick/quiet_md'
+          lipo "$binary" -verify_arch arm64
           app='dist-fork/Quiet.app'
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          cp target/quick/quiet_md "$app/Contents/MacOS/"
+          cp "$binary" "$app/Contents/MacOS/"
           ln -s quiet_md "$app/Contents/MacOS/quiet"
           cp assets/branding/app-icon.png "$app/Contents/Resources/app-icon.png"
           cp assets/branding/app-icon.png "$app/Contents/Resources/AppIcon.icns"
@@ -56,7 +68,13 @@ jobs:
           codesign --force --sign - "$app"
           codesign --verify --strict --verbose=2 "$app"
           unset QUIET_GOOGLE_DESKTOP_SECRET NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
-          QUIET_NO_TELEMETRY=1 "$app/Contents/MacOS/quiet" version
+          if [ "$(uname -m)" = arm64 ]; then
+            QUIET_NO_TELEMETRY=1 "$app/Contents/MacOS/quiet" version
+          else
+            # Cross-compiled on Intel: the arm64 binary cannot run here; check its format instead.
+            lipo -info "$app/Contents/MacOS/quiet_md"
+            [ "$(lipo -archs "$app/Contents/MacOS/quiet_md")" = arm64 ]
+          fi
           ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" dist-fork/quiet-md-fork-quick-macos-arm64.zip
           shasum -a 256 dist-fork/quiet-md-fork-quick-macos-arm64.zip
           ls -lh dist-fork/quiet-md-fork-quick-macos-arm64.zip
