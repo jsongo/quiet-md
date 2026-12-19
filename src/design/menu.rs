@@ -232,7 +232,9 @@ impl RenderOnce for Popover {
                 .when_some(fit, |d, (h, (handle, bar))| d.max_h(px(h)).overflow_y_scroll().track_scroll(&handle).child(bar.render(&handle)))
                 .when(self.sub, |d| d.child(submenu_area()))
                 // a menu (not a submenu) painted: the submenus painted after it are its own
-                .when(menu && !self.sub, |d| d.child(canvas(|_, _, _| SUB.with(|s| s.borrow_mut().clear()), |_, _, _, _| {}).absolute().inset_0()))
+                // (a point among the rows, as the scrollbar's: a child the box's size would be counted as its
+                // content, its padding again on top, and every menu that fits would scroll by that, #810)
+                .when(menu && !self.sub, |d| d.child(canvas(|_, _, _| SUB.with(|s| s.borrow_mut().clear()), |_, _, _, _| {}).absolute().top(relative(0.5)).left(relative(0.5)).size_0()))
         });
         let sub = self.sub;
         let d = match (keys, rows.clone()) {
@@ -599,8 +601,11 @@ fn end_grace(run: bool, window: &mut Window, cx: &mut App) {
 
 /// Marks where the open submenu is, for its row's way (`Popover::submenu` adds it).
 pub fn submenu_area() -> impl IntoElement {
-    // a few at most: under a popover that isn't a menu nothing clears them
-    canvas(|b, _, _| SUB.with(|s| { let mut s = s.borrow_mut(); if s.len() >= 4 { s.remove(0); } s.push(b) }), |_, _, _, _| {}).absolute().inset_0()
+    // a few at most: under a popover that isn't a menu nothing clears them. It spans the rows, not the
+    // padding round them (a child the box's height would be counted as its content, the padding again
+    // on top, and a submenu that fits would scroll, #810): the box is `PAD` more above and below.
+    let mark = |b: Bounds<Pixels>| Bounds::new(point(b.origin.x, b.origin.y - px(PAD)), size(b.size.width, b.size.height + px(2. * PAD)));
+    canvas(move |b, _, _| SUB.with(|s| { let mut s = s.borrow_mut(); if s.len() >= 4 { s.remove(0); } s.push(mark(b)) }), |_, _, _, _| {}).absolute().top(px(PAD)).bottom(px(PAD)).left_0().right_0()
 }
 
 /// The open submenu `row` opens: the one beside it, nearest across (a submenu holding the row is

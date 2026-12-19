@@ -38,6 +38,12 @@ impl Render for DocInfo {
         let section = |title: &'static str| {
             div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(crate::design::color::foreground()).child(title)
         };
+        // the labels one width, the widest's, so every value starts in one column (#805)
+        let labels = ["创建时间", "最近修改", "总字数", "总字符数", "大小"].map(crate::l10n::text);
+        let label_w = labels.iter().map(|l| {
+            let run = TextRun { len: l.len(), font: font(crate::theme::ui_family()), color: crate::design::color::muted_foreground(), background_color: None, underline: None, strikethrough: None };
+            f32::from(window.text_system().shape_line(SharedString::from(*l), px(13.), &[run], None).width)
+        }).fold(0., f32::max).ceil();
         let tile = |label: &'static str, value: String, big: bool| {
             div()
                 .map(|d| if narrow { d.w_full() } else { d.w(px(278.)) })
@@ -48,7 +54,7 @@ impl Render for DocInfo {
                 .gap(px(16.))
                 .rounded(px(crate::design::R))
                 .bg(crate::design::color::muted())
-                .child(div().text_size(px(13.)).line_height(px(20.)).text_color(crate::design::color::muted_foreground()).child(label))
+                .child(div().flex_none().w(px(label_w)).text_size(px(13.)).line_height(px(20.)).text_color(crate::design::color::muted_foreground()).child(label))
                 .child(
                     div()
                         .text_size(px(if big { 19. } else { 13. }))

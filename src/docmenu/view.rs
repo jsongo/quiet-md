@@ -43,7 +43,7 @@ pub(crate) enum Act {
     Read(bool), FocusSwitch, Refs(bool), Mark, OnTop(bool), Find, Move(String), Pin(String), Lock(String),
     Child(String), Window(String), Copy(String), Template(String), CopyMd, CopyPath { id: String, rel: bool },
     Print(String), Pdf(String), ExportMd(String), BoardFiles(bool), IndentAll, Info, History, PageComment,
-    Comments, Delete(String), Shortcuts, Width(PageWidth),
+    Comments, Delete(String), Shortcuts, Settings, Width(PageWidth),
 }
 pub(crate) type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 
@@ -198,6 +198,10 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
                 .shortcut(k("workspace::ToggleShortcuts", "⌘ + /"))
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::Shortcuts)).into_any_element(),
+            Item::Settings => menu_item("dm-settings", "settings-gear", crate::l10n::text("设置"), false, false)
+                .shortcut(k("workspace::OpenSettings", "⌘ + ,"))
+                .on_hover(hover_sub(stay))
+                .on_click(ask(to, Act::Settings)).into_any_element(),
         }
     };
     for item in &list { menu = menu.child(make(*item, None)); }

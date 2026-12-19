@@ -134,6 +134,8 @@ pub struct TextField {
     /// Draw no caret even when focused (a field that takes keys before it
     /// looks focused, like the emoji search).
     pub hide_caret: bool,
+    /// 平滑光标 (#806): the caret on its way, as the page's (caret_glide.rs).
+    glide: crate::rich_text::caret_glide::CaretGlide,
     selecting: bool,
     /// Typing hides the mouse pointer until it moves (see the editor's).
     pointer_hidden: bool,
@@ -228,6 +230,7 @@ impl TextField {
             tab_events: false,
             shift_newline: false,
             hide_caret: false,
+            glide: Default::default(),
             selecting: false,
             pointer_hidden: false,
             scroll: Rc::new(Cell::new(px(0.))),
@@ -826,6 +829,7 @@ impl EntityInputHandler for TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
+        self.glide.frame();
         // the `design::Field` it sits in rings while it has the focus
         crate::design::field::note_input(&self.focus);
         let mut spec = TextSpec::body();
@@ -853,7 +857,7 @@ impl Render for TextField {
             caret_row_end: false,
             fit_content: false,
             inert: false,
-            glide: None,
+            glide: (focused && !self.hide_caret && !self.masked && crate::prefs::smooth_caret()).then(|| self.glide.clone()),
             marked: if self.masked { None } else { self.marked8() },
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),

@@ -1213,6 +1213,21 @@ mod tests {
     use crate::model::Table;
     use gpui::{Bounds, point, px};
 
+    /// ⇧ + a mouse wheel over a wide table scrolls it sideways, the page not up or down (user report,
+    /// 2026-12-20: the platform reports the wheel as vertical, so neither the table's scroller nor the
+    /// page took it as sideways); a trackpad's swipe and a plain wheel stay as they were.
+    #[test]
+    fn shift_and_a_mouse_wheel_scroll_sideways() {
+        use gpui::{Modifiers, ScrollDelta, ScrollEvent};
+        let ev = |delta, shift| ScrollEvent { delta, modifiers: Modifiers { shift, ..Default::default() }, ..Default::default() };
+        let lines = |d: ScrollDelta| match d { ScrollDelta::Lines(p) => Some((p.x, p.y)), _ => None };
+        assert_eq!(lines(ev(ScrollDelta::Lines(point(0., -3.)), true).scroll_delta()), Some((-3., 0.)));
+        assert_eq!(lines(ev(ScrollDelta::Lines(point(0., -3.)), false).scroll_delta()), Some((0., -3.)));
+        // a mouse that scrolls sideways itself (or a platform that turned it) is left alone
+        assert_eq!(lines(ev(ScrollDelta::Lines(point(-3., 0.)), true).scroll_delta()), Some((-3., 0.)));
+        assert!(matches!(ev(ScrollDelta::Pixels(point(px(0.), px(-40.))), true).scroll_delta(), ScrollDelta::Pixels(p) if p.x == px(0.) && p.y == px(-40.)));
+    }
+
     #[test]
     fn sticky_clip_bounds_keeps_lines_within_visible_table() {
         let grid = Bounds::from_corners(point(px(100.), px(-400.)), point(px(500.), px(600.)));

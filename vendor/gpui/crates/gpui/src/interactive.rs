@@ -537,6 +537,20 @@ pub struct ScrollEvent {
     pub source: ScrollSource,
 }
 
+impl ScrollEvent {
+    /// quiet.md: the delta as scrolling containers take it. A mouse wheel
+    /// turned with shift held scrolls sideways, as in browsers and Finder:
+    /// the platform reports its lines as vertical, so a wide table never
+    /// moved and the page scrolled instead (user report, 2026-12-20). A
+    /// trackpad's pixels are left as they are.
+    pub fn scroll_delta(&self) -> ScrollDelta {
+        match self.delta {
+            ScrollDelta::Lines(d) if self.modifiers.shift && d.x == 0. => ScrollDelta::Lines(point(d.y, 0.)),
+            d => d,
+        }
+    }
+}
+
 /// The former name of [`ScrollEvent`].
 #[deprecated(note = "renamed to `ScrollEvent`")]
 pub type ScrollWheelEvent = ScrollEvent;

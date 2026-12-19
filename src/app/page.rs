@@ -270,6 +270,7 @@ impl Workspace {
             }
             Act::Delete(id) => self.ask_delete(&id, cx),
             Act::Shortcuts => { self.close_doc_menu(cx); self.shortcuts = true; cx.notify(); }
+            Act::Settings => { self.close_doc_menu(cx); self.show_view(crate::shell::View::Settings, cx); }
             Act::Width(w) => self.set_page_width(w, cx),
         }
     }
