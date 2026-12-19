@@ -1,20 +1,9 @@
 name: Fork Android build
 
 # Build an installable test APK for jsongo's fork without the upstream secrets.
-# This is a debug-signed package, not an auto-updating release.
+# This is a debug-signed package, not an auto-updating release. Builds only on manual dispatch.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'packaging/android/**'
-      - 'vendor/gpui_android/**'
-      - 'crates/core/**'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
-      - '.github/workflows/fork-android.yml'
 
 permissions:
   contents: read

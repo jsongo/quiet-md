@@ -3,6 +3,7 @@ name: CI
 # Pushes to main run only the quick job (clippy for Linux, the Windows cfg and the web build, a few
 # minutes). The full jobs (tests, packages, self-tests on macOS, Windows and Linux)
 # run on pull requests, every night and on workflow_dispatch (run it before a release).
+# On the jsongo/quiet-md fork only the macOS validation job runs; the other platforms are skipped.
 on:
   push:
     # check/*: a branch pushed there gets the quick job alone, to lint the other systems before it goes to main.
@@ -32,7 +33,7 @@ jobs:
   quick:
     # GitHub appends the matrix values: "quick (Linux clippy, …)"; a skipped run shows just "quick".
     name: quick
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository != 'jsongo/quiet-md'
     runs-on: ${{ matrix.os || 'ubuntu-22.04' }}
     timeout-minutes: 30
     # The iOS entry needs a macOS runner, which GitHub sometimes can't give ("not acquired by Runner … capacity",
@@ -248,7 +249,7 @@ jobs:
   windows-build:
     name: Windows x64 build
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: windows-2022
     timeout-minutes: 75
     steps:
@@ -333,7 +334,7 @@ jobs:
   linux-build:
     name: Linux x64 build + checks
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     # The AppImage shipped with a release comes from this job: build Google sign-in's desktop secret in (signin.rs).
@@ -440,7 +441,7 @@ jobs:
   web-panel:
     name: Web build (agent panel)
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -476,7 +477,7 @@ jobs:
   android-build:
     name: Android build
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Google sign-in's browser fallback (signin.rs), as the Linux job builds it in.

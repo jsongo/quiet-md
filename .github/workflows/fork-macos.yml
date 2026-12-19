@@ -1,7 +1,8 @@
 name: Fork macOS build
 
 # A quick single-architecture .app for trying the fork. No dist LTO, DMG, release
-# signature, notarization, or upstream secrets. Not a published release package.
+# signature, notarization, or upstream secrets. Pushes to main upload the zip to the
+# rolling `fork-latest` GitHub release, so the newest build is always one click away.
 on:
   workflow_dispatch:
   push:
@@ -16,11 +17,11 @@ on:
       - 'build.rs'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: fork-macos-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: false
+  group: fork-macos-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   macos:
@@ -55,12 +56,14 @@ jobs:
           cp assets/branding/app-icon.png "$app/Contents/Resources/app-icon.png"
           cp assets/branding/app-icon.png "$app/Contents/Resources/AppIcon.icns"
           cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version"
           /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string quiet_md' \
             -c 'Add :CFBundleIdentifier string com.s1dashu.quietmd.quick' \
             -c 'Add :CFBundleName string Quiet' \
             -c 'Add :CFBundlePackageType string APPL' \
-            -c 'Add :CFBundleShortVersionString string 0.2.12' \
-            -c 'Add :CFBundleVersion string 0.2.12' \
+            -c "Add :CFBundleShortVersionString string $version" \
+            -c "Add :CFBundleVersion string $version" \
             -c 'Add :LSMinimumSystemVersion string 13.0' \
             -c 'Add :NSHighResolutionCapable bool true' \
             "$app/Contents/Info.plist"
@@ -76,11 +79,36 @@ jobs:
             [ "$(lipo -archs "$app/Contents/MacOS/quiet_md")" = arm64 ]
           fi
           ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" dist-fork/quiet-md-fork-quick-macos-arm64.zip
-          shasum -a 256 dist-fork/quiet-md-fork-quick-macos-arm64.zip
+          shasum -a 256 dist-fork/quiet-md-fork-quick-macos-arm64.zip | tee dist-fork/quiet-md-fork-quick-macos-arm64.zip.sha256
           ls -lh dist-fork/quiet-md-fork-quick-macos-arm64.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: quiet-md-fork-macos-quick
-          path: dist-fork/quiet-md-fork-quick-macos-arm64.zip
+          path: |
+            dist-fork/quiet-md-fork-quick-macos-arm64.zip
+            dist-fork/quiet-md-fork-quick-macos-arm64.zip.sha256
           if-no-files-found: error
           retention-days: 14
+      - name: Publish to the rolling fork release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag=fork-latest
+          title="Quiet.md fork — latest macOS build (${version})"
+          cat > dist-fork/notes.md <<NOTES
+          Quiet.md fork quick macOS build at [\`${GITHUB_SHA:0:12}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}).
+
+          - version: \`${version}\`
+          - built: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          - platform: macOS Apple Silicon (arm64), ad-hoc signed, unnotarized
+
+          Unzip \`quiet-md-fork-quick-macos-arm64.zip\` and open \`Quiet.app\`.
+          NOTES
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$title" --notes-file dist-fork/notes.md --latest \
+            dist-fork/quiet-md-fork-quick-macos-arm64.zip \
+            dist-fork/quiet-md-fork-quick-macos-arm64.zip.sha256
