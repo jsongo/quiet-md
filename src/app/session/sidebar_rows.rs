@@ -64,10 +64,13 @@ impl Workspace {
     /// the row's page opens there (in a tab, or split off by a pane's edge) and the row goes back
     /// where it was; otherwise it lands in the tree.
     fn let_go_folder_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = { let s = self.sidebar.read(cx); s.drag.active.as_ref().filter(|d| d.started).map(|d| d.at) };
-        if let Some(at) = at && let Some((e, pos, _)) = self.folder_link_target(cx, at) && let Some(ed) = &self.editor {
-            let link = crate::model::InlineDocLink { id: e.id.clone(), title: crate::l10n::display_title(&e.title).to_string() };
-            ed.update(cx, |ed, cx| ed.drop_sidebar_link(pos, link, window, cx));
+        let (at, caret) = { let s = self.sidebar.read(cx); s.drag.active.as_ref().filter(|d| d.started).map(|d| (d.at, d.link_caret.is_some())).unwrap_or((Point::default(), false)) };
+        // Over the body the tree move is cancelled even if the target vanished meanwhile.
+        if caret {
+            if let Some((e, pos, _)) = self.folder_link_target(cx, at) && let Some(ed) = &self.editor {
+                let link = crate::model::InlineDocLink { id: e.id.clone(), title: crate::l10n::display_title(&e.title).to_string() };
+                ed.update(cx, |ed, cx| ed.drop_sidebar_link(pos, link, window, cx));
+            }
             return self.end_folder_drag(true, cx);
         }
         let id = self.sidebar.read(cx).drag.active.as_ref().filter(|d| d.started).map(|d| d.id.clone());
