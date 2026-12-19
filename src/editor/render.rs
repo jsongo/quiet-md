@@ -477,6 +477,13 @@ impl R<'_> {
             placeholder_color: None,
             placeholder_dx: 0.,
             selection,
+            secondary_ends: self.ed.multi_ends.iter().filter(|p| p.block == id).map(|p| p.offset).collect(),
+            secondary: if bm || core.extra.is_empty() || !self.ed.multi_allowed() { Vec::new() } else {
+                core.extra.iter().filter_map(|s| {
+                    if s.is_collapsed() && !(self.focused && self.ed.caret_visible) { return None }
+                    core.selection_range(*s, id, self.units()).filter(|r| !r.is_empty() || s.is_collapsed())
+                }).collect()
+            },
             caret: caret_here.then_some(sel.head.offset),
             caret_row_end: caret_here && self.ed.caret_row_end == Some((id, sel.head.offset)),
             marked: self.ed.marked.as_ref().filter(|(b, _)| *b == id && !self.ghost).map(|(_, r)| r.clone()),
@@ -2382,6 +2389,7 @@ impl Editor {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|ed, ev: &MouseUpEvent, window, cx| {
+                    if ed.finish_multi() { return cx.notify() }
                     ed.end_resize(cx);
                     ed.end_crop_drag(cx);
                     ed.end_col_drag(window, cx);
@@ -2405,7 +2413,10 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
                     // a link to a page: a tab behind, as a browser's middle click
-                    .on_mouse_up(MouseButton::Middle, cx.listener(|e, ev: &MouseUpEvent, _, cx| e.middle_click(ev.position, cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
+                    .on_mouse_up(MouseButton::Middle, cx.listener(|e, ev: &MouseUpEvent, _, cx| {
+                        if e.finish_multi() { cx.notify(); } else { e.middle_click(ev.position, cx); }
+                    }))
                     // Off the page (the sidebar, the 评论 pane, out of the window): no move
                     // reaches the editor, so the handle would stay where the pointer last was.
                     .on_hover(cx.listener(|ed, on: &bool, window, cx| if !*on { ed.hover_left(window.mouse_position(), cx) }))
@@ -2452,6 +2463,7 @@ impl Render for Editor {
 
 impl Editor {
     fn render_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.core.extra.is_empty() && !self.multi_allowed() { self.core.extra.clear(); }
         let t0 = web_time::Instant::now();
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame

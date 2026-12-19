@@ -138,6 +138,7 @@ fn tables(doc: &Document) -> Vec<BlockId> {
 /// One editing command; returns its name for the failure report. `vim` lasts the run
 /// (its register and `.`), as the view's does.
 fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut Core) -> String {
+    c.extra.clear();
     if rng.chance(70) {
         random_selection(c, rng);
     }
@@ -152,7 +153,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(35) {
+    match rng.below(36) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);
@@ -412,6 +413,22 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             c.markdown_inline_shortcut();
             if rng.chance(30) { c.unpair_backspace(); }
             format!("typed_with_options({s:?}, {:?})", c.typing)
+        }
+        35 => {
+            let body: Vec<_> = us.iter().filter(|u| u.text && u.scope.is_none()).map(|u| u.id).collect();
+            c.cell_sel = None;
+            for _ in 0..3 {
+                let id = *rng.pick(&body);
+                c.add_caret(Pos::new(id, offset_in(c, id, rng)));
+            }
+            if rng.chance(50) { c.add_next_occurrence(); c.add_next_occurrence(); }
+            match rng.below(4) {
+                0 => c.multi_delete(prev_grapheme),
+                1 => c.multi_delete(next_word),
+                2 => c.apply_marks(|m| m.bold = true),
+                _ => c.multi_insert(rng.pick(TEXTS), true),
+            }
+            "multi-cursor".into()
         }
         _ => {
             c.trailing_line();
@@ -1484,6 +1501,13 @@ pub(super) fn check(c: &Core) -> Result<(), String> {
     check_blocks(&c.doc.blocks, None, &mut HashSet::new())?;
     check_comments(&c.doc)?;
     let us = c.units();
+    if !c.extra.is_empty() {
+        let mut normalized = c.clone();
+        normalized.set_selections(c.selections());
+        if normalized.selections() != c.selections() {
+            return Err(format!("invalid or overlapping selections {:?}", c.selections()))
+        }
+    }
     if let Some(bs) = c.block_sel {
         // Block mode: the text selection is not shown; its ends are.
         for id in [bs.anchor, bs.head] {

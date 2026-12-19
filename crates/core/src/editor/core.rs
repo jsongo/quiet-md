@@ -13,6 +13,9 @@ use std::time::Duration;
 use web_time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
+#[path = "multi.rs"]
+mod multi;
+
 pub const TITLE: BlockId = BlockId(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -537,7 +540,7 @@ fn head_of(d: &Document) -> Document {
 /// it that have them as they are, so recording a step of a long document copies only the blocks
 /// changed since the step before (Enter in a million characters copied them all, 13–30 ms).
 #[derive(Clone, Default)]
-struct Kept { head: Document, blocks: Vec<std::sync::Arc<Block>> }
+struct Kept { extra: Vec<Selection>, head: Document, blocks: Vec<std::sync::Arc<Block>> }
 
 /// Where `was` has `now`'s top-level blocks as they are: the first `a` of each and the last from
 /// `n` of `now` and from `w` of `was` (an edit is mostly in one place), and between those, for each
@@ -587,7 +590,7 @@ impl Kept {
                 out
             }
         };
-        (Kept { head: head_of(doc), blocks }, bytes)
+        (Kept { extra: Vec::new(), head: head_of(doc), blocks }, bytes)
     }
 
     /// A copy of the document kept.
@@ -626,7 +629,7 @@ impl Kept {
         now.blocks.splice(a..a, back);
         let h = &self.head;
         let doc = Document { title: h.title.clone(), icon: now.icon.clone(), cover: h.cover.clone(), props: h.props.clone(), comments: now.comments.clone(), blocks: std::mem::take(&mut now.blocks) };
-        (doc, Kept { head: now, blocks: kept }, bytes)
+        (doc, Kept { extra: Vec::new(), head: now, blocks: kept }, bytes)
     }
 
     /// Every block, as `Document::for_each_block`.
@@ -663,6 +666,7 @@ pub const PARA_INDENT: &str = "\u{3000}\u{3000}";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
     Typing,
+    MultiTyping,
     Delete,
     /// Typing in an equation's editor.
     Equation,
@@ -742,6 +746,7 @@ fn covers(outer: &[Seg], inner: &[Seg]) -> bool {
 pub struct Core {
     pub doc: Document,
     pub sel: Selection,
+    pub extra: Vec<Selection>,
     /// Set while whole blocks are selected (Esc, handle click, ⌘A, ⇧↑ at a block edge).
     pub block_sel: Option<BlockSel>,
     /// Set while table cells are selected (a cell drag, a row / column bar
@@ -868,6 +873,7 @@ impl Core {
         let start = if doc.title.is_empty() || hidden { TITLE } else { first };
         Core {
             doc,
+            extra: Vec::new(),
             sel: Selection::caret(Pos::new(start, 0)),
             block_sel: None,
             cell_sel: None,
@@ -1252,6 +1258,13 @@ impl Core {
     /// coalesces into one undo step while each keystroke follows the previous
     /// one within 700 ms (the window slides).
     pub fn checkpoint(&mut self, kind: EditKind) {
+        // A single-selection command may follow an undo inside an edit group.
+        // Remember all ranges for undo, but don't leave stale offsets after it.
+        self.checkpoint_selections(kind);
+        self.extra.clear();
+    }
+
+    fn checkpoint_selections(&mut self, kind: EditKind) {
         // where the document is as the history's newest step, if the view asked already (`diff`)
         let known = self.undo.back().and_then(|s| match &*self.diff.0.borrow() {
             Some((k, d)) if *k == (self.generation, std::sync::Arc::as_ptr(s) as usize) => d.clone(),
@@ -1278,7 +1291,9 @@ impl Core {
         );
         if !coalesce && self.group.0 != Some(true) {
             // (the document as it was before this call's bump)
-            let (doc, bytes) = Kept::of(&self.doc, self.undo.back().map(|s| &s.doc), known.as_ref().map(|d| &d.0).or(typed.as_ref()));
+            let (mut doc, bytes) = Kept::of(&self.doc, self.undo.back().map(|s| &s.doc), known.as_ref().map(|d| &d.0).or(typed.as_ref()));
+            doc.extra.clone_from(&self.extra);
+            let bytes = bytes + std::mem::size_of_val(doc.extra.as_slice());
             self.push_undo(Snapshot { doc, sel: self.sel, bytes, generation: Some(self.generation - 1) });
         }
         if self.group.0.is_some() { self.group.0 = Some(true); }
@@ -1399,6 +1414,7 @@ impl Core {
             }
         };
         rename(&mut self.doc, &mut self.sel);
+        if !self.extra.is_empty() { self.fix_selection(); }
         for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
             let snapshot = unshared(snapshot);
             rename(&mut snapshot.doc.head, &mut snapshot.sel);
@@ -1412,7 +1428,9 @@ impl Core {
         // An open group's step is gone (or redone): what it edits next records its own.
         if self.group.0.is_some() { self.group.0 = Some(false); }
         self.generation += 1;
-        let (doc, kept, bytes) = s.doc.trade(std::mem::take(&mut self.doc));
+        let (doc, mut kept, bytes) = s.doc.trade(std::mem::take(&mut self.doc));
+        kept.extra = std::mem::replace(&mut self.extra, s.doc.extra.clone());
+        let bytes = bytes + std::mem::size_of_val(kept.extra.as_slice());
         self.doc = doc;
         self.redo.push(std::sync::Arc::new(Snapshot { doc: kept, sel: self.sel, bytes, generation: None }));
         self.sel = s.sel;
@@ -1430,7 +1448,9 @@ impl Core {
         let Some(s) = self.redo.pop() else { return false };
         if self.group.0.is_some() { self.group.0 = Some(false); }
         self.generation += 1;
-        let (doc, kept, bytes) = s.doc.trade(std::mem::take(&mut self.doc));
+        let (doc, mut kept, bytes) = s.doc.trade(std::mem::take(&mut self.doc));
+        kept.extra = std::mem::replace(&mut self.extra, s.doc.extra.clone());
+        let bytes = bytes + std::mem::size_of_val(kept.extra.as_slice());
         self.doc = doc;
         self.push_undo(Snapshot { doc: kept, sel: self.sel, bytes, generation: None });
         self.sel = s.sel;
@@ -1484,6 +1504,7 @@ impl Core {
         let scope = |id: BlockId| us().iter().find(|u| u.id == id).map(|u| u.scope);
         let crossed = self.cell_sel.is_none() && sel.anchor.block != sel.head.block && scope(sel.anchor.block) != scope(sel.head.block);
         self.sel = if crossed { Selection::caret(sel.head) } else { sel };
+        if !self.extra.is_empty() { self.set_selections(self.selections()); }
     }
 
     // ---- primitive mutations (no checkpoint)
@@ -1731,6 +1752,11 @@ impl Core {
         let from = self.generation;
         let caret = self.sel.is_collapsed() && self.block_sel.is_none() && self.text_of(self.sel.head.block).is_some();
         self.checkpoint(EditKind::Typing);
+        self.insert_text_inner(s);
+        if caret { self.note_text(from, self.sel.head.block) }
+    }
+
+    fn insert_text_inner(&mut self, s: &str) {
         let mut p = self.delete_selection_inner();
         if self.text_of(p.block).is_none() {
             // Caret on an atomic block: typing goes into a new paragraph below.
@@ -1748,7 +1774,6 @@ impl Core {
             t.insert_plain(p.offset, s, marks);
         }
         self.sel = Selection::caret(Pos::new(p.block, p.offset + s.len()));
-        if caret { self.note_text(from, p.block) }
     }
 
     /// The blocks whose text alone changed between generation `since` and now (empty when it is
@@ -1766,6 +1791,7 @@ impl Core {
     /// The ends of the selection, the block selection's too.
     fn sel_ends(&self) -> Vec<BlockId> {
         let mut out = vec![self.sel.anchor.block, self.sel.head.block];
+        out.extend(self.extra.iter().flat_map(|s| [s.anchor.block, s.head.block]));
         out.extend(self.block_sel.iter().flat_map(|b| [b.anchor, b.head]));
         out
     }
@@ -3667,7 +3693,7 @@ impl Core {
     pub fn toggle_mark(&mut self, get: fn(&Marks) -> bool, set: fn(&mut Marks, bool)) { self.hinted(&self.sel_ends(), Some(1), |c| c.toggle_mark_here(get, set)) }
 
     fn toggle_mark_here(&mut self, get: fn(&Marks) -> bool, set: fn(&mut Marks, bool)) {
-        if self.sel.is_collapsed() {
+        if self.sel.is_collapsed() && self.extra.iter().all(Selection::is_collapsed) {
             let p = self.sel.head;
             let mut m = self.pending_marks.clone().unwrap_or_else(|| self.text_of(p.block).map(|t| t.marks_at(p.offset)).unwrap_or_default());
             let v = get(&m);
@@ -3675,18 +3701,12 @@ impl Core {
             self.pending_marks = Some(m);
             return;
         }
-        let us = self.units();
-        let targets: Vec<(BlockId, Range<usize>)> = us
-            .iter()
-            .filter(|u| u.text && u.id != TITLE && !self.is_code(u.id))
-            .filter_map(|u| self.range_in(u.id, &us).map(|r| (u.id, r)))
-            .filter(|(_, r)| !r.is_empty())
-            .collect();
+        let targets = self.mark_targets();
         if targets.is_empty() {
             return;
         }
         let all = targets.iter().all(|(id, r)| self.text_of(*id).unwrap().all_marks(r.clone(), get));
-        self.checkpoint(EditKind::Other);
+        self.checkpoint_selections(EditKind::Other);
         for (id, r) in targets {
             self.text_mut(id).unwrap().update_marks(r, |m| set(m, !all));
         }
@@ -3696,17 +3716,18 @@ impl Core {
     pub fn apply_marks(&mut self, f: impl Fn(&mut Marks) + Copy) { self.hinted(&self.sel_ends(), Some(1), |c| c.apply_marks_here(f)) }
 
     fn apply_marks_here(&mut self, f: impl Fn(&mut Marks) + Copy) {
-        let us = self.units();
-        let targets: Vec<(BlockId, Range<usize>)> = us
-            .iter()
-            .filter(|u| u.text && u.id != TITLE && !self.is_code(u.id))
-            .filter_map(|u| self.range_in(u.id, &us).map(|r| (u.id, r)))
-            .filter(|(_, r)| !r.is_empty())
-            .collect();
+        if !self.extra.is_empty() && self.sel.is_collapsed() && self.extra.iter().all(Selection::is_collapsed) {
+            let p = self.sel.head;
+            let mut m = self.pending_marks.take().unwrap_or_else(|| self.text_of(p.block).map(|t| t.marks_at(p.offset)).unwrap_or_default());
+            f(&mut m);
+            self.pending_marks = Some(m);
+            return
+        }
+        let targets = self.mark_targets();
         if targets.is_empty() {
             return;
         }
-        self.checkpoint(EditKind::Other);
+        self.checkpoint_selections(EditKind::Other);
         for (id, r) in targets {
             self.text_mut(id).unwrap().update_marks(r, f);
         }

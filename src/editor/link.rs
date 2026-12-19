@@ -240,12 +240,17 @@ impl Editor {
             _ if outside.is_some() => outside.clone().unwrap_or_default(),
             _ => normalize(&link),
         };
-        if text == orig_text && (link == orig_link || url == orig_link) {
+        if self.core.extra.is_empty() && text == orig_text && (link == orig_link || url == orig_link) {
             return;
         }
         if !file && !anchor && outside.is_none() && !contains_url(&url) {
             return self.toast(crate::l10n::tr("请输入有效的链接", "Enter a valid link"), cx);
         }
+        if only_link && !self.core.extra.is_empty() {
+            self.core.apply_marks(|m| m.link = Some(url.clone()));
+            return self.changed(window, cx)
+        }
+        self.core.extra.clear();
         self.core.sel = Selection { anchor: Pos::new(block, range.start), head: Pos::new(block, range.end) };
         self.core.checkpoint(EditKind::Other);
         self.core.break_coalescing();

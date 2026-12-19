@@ -40,6 +40,10 @@ actions!(
         Tab,
         ShiftTab,
         Escape,
+        NextOccurrence,
+        SplitSelection,
+        CaretAbove,
+        CaretBelow,
         SelectAll,
         Copy,
         CopyMarkdown,
@@ -150,6 +154,10 @@ pub fn bind_keys(cx: &mut App) {
     }
     let c = Some("Editor");
     cx.bind_keys([
+        KeyBinding::new("cmd-d", NextOccurrence, c),
+        KeyBinding::new("alt-shift-i", SplitSelection, c),
+        KeyBinding::new("cmd-alt-up", CaretAbove, c),
+        KeyBinding::new("cmd-alt-down", CaretBelow, c),
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("shift-backspace", Backspace, c),
         KeyBinding::new("ctrl-backspace", Backspace, c),

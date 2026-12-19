@@ -301,6 +301,7 @@ impl VimState {
 
     /// After an undo or redo by ⌘Z / ⌘⇧Z: Normal has no selection, so the caret is where the change starts, as after `u`.
     pub fn after_undo(&self, core: &mut Core) {
+        core.extra.clear();
         if self.mode == VimMode::Normal && !core.sel.is_collapsed() && core.block_sel.is_none() && core.cell_sel.is_none() { core.sel = Selection::caret(core.ordered().0); }
         if self.mode == VimMode::Normal { self.clamp_normal_caret(core); }
     }
@@ -320,6 +321,7 @@ impl VimState {
     }
 
     pub fn enter_normal(&mut self, core: &mut Core) {
+        core.extra.clear();
         let was_insert = self.mode == VimMode::Insert;
         self.mode = VimMode::Normal;
         self.clear_pending();
@@ -591,7 +593,7 @@ impl VimState {
                     if !core.redo() { break }
                     ok = true;
                 }
-                if ok { core.sel = Selection::caret(core.ordered().0) }
+                if ok { core.extra.clear(); core.sel = Selection::caret(core.ordered().0); }
                 self.clamp_normal_caret(core);
                 VimOutcome::stay(ok)
             }
@@ -911,7 +913,7 @@ impl VimState {
                     ok = true;
                 }
                 // At the start of what changed (the edit's own range when it had one).
-                if ok { core.sel = Selection::caret(core.ordered().0) }
+                if ok { core.extra.clear(); core.sel = Selection::caret(core.ordered().0); }
                 self.clamp_normal_caret(core);
                 VimOutcome::stay(ok)
             }

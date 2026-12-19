@@ -860,6 +860,8 @@ impl Render for TextField {
             glide: (focused && !self.hide_caret && !self.masked && crate::prefs::smooth_caret()).then(|| self.glide.clone()),
             marked: if self.masked { None } else { self.marked8() },
             cache: self.cache.clone(),
+            secondary: Vec::new(),
+            secondary_ends: Vec::new(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
             block_caret: false,
             line_select: false,

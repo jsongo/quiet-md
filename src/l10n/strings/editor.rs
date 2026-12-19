@@ -1,6 +1,10 @@
 //! 编辑器：块、菜单、评论、拼写、图表: the Chinese key, then 繁體中文, 日本語, 한국어, Français, Español, العربية, Türkçe, Tiếng Việt
 //! ("" where there is none yet: English shows). `python3 tools/l10n/keys.py --missing ja` lists what is left.
 pub(super) const STRINGS: &[super::Row] = &[
+    ("选中下一处相同文本", ["選取下一個相同文字", "次の一致項目を選択に追加", "다음 일치 항목 선택", "Ajouter l’occurrence suivante", "Añadir la siguiente coincidencia", "تحديد التطابق التالي", "Sonraki eşleşmeyi seç", "Chọn kết quả trùng khớp tiếp theo"]),
+    ("按行拆分选区", ["依行分割選取範圍", "選択範囲を行ごとに分割", "선택 영역을 줄별로 분할", "Scinder la sélection par ligne", "Dividir la selección por líneas", "تقسيم التحديد حسب الأسطر", "Seçimi satırlara böl", "Tách vùng chọn theo dòng"]),
+    ("在上方添加光标", ["在上方加入游標", "上にカーソルを追加", "위에 커서 추가", "Ajouter un curseur au-dessus", "Añadir cursor arriba", "إضافة مؤشر بالأعلى", "Üste imleç ekle", "Thêm con trỏ phía trên"]),
+    ("在下方添加光标", ["在下方加入游標", "下にカーソルを追加", "아래에 커서 추가", "Ajouter un curseur au-dessous", "Añadir cursor abajo", "إضافة مؤشر بالأسفل", "Alta imleç ekle", "Thêm con trỏ phía dưới"]),
     ("渐变", ["漸層", "グラデーション", "그라데이션", "Dégradés", "Degradados", "تدرّجات", "Gradyanlar", "Chuyển sắc"]),
     ("极光", ["極光", "オーロラ", "오로라", "Aurores", "Auroras", "شفق قطبي", "Kutup Işıkları", "Cực quang"]),
     ("山峦", ["山巒", "山並み", "산", "Paysages", "Montañas", "جبال", "Dağlar", "Núi non"]),

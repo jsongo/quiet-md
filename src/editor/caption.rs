@@ -146,6 +146,8 @@ fn caption_label(id: BlockId, text: &str) -> RichTextElement {
         caret_row_end: false,
         marked: None,
         cache: Default::default(),
+        secondary: Vec::new(),
+        secondary_ends: Vec::new(),
         show_caret: false,
         block_caret: false,
         line_select: false,

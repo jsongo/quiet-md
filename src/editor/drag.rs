@@ -338,6 +338,7 @@ impl Editor {
 
     /// A press on a block handle: the drag starts once the pointer moves.
     pub(super) fn press_handle(&mut self, id: BlockId, at: Point<Pixels>) {
+        self.core.extra.clear();
         if matches!(self.core.kind_of(id), None | Some(BlockKind::Grid | BlockKind::Column { .. })) {
             return;
         }

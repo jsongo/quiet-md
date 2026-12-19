@@ -247,6 +247,9 @@ mod tests {
             assert_eq!(keys(KeyBinding::new("cmd-ctrl-c", InlineCode, v)), ["ctrl-shift-c"]);
             assert_eq!(keys(KeyBinding::new("ctrl-alt-1", ApplyColorPreset1, v)), ["alt-shift-1"]);
         }
+        use crate::editor::keymap::{NextOccurrence, SplitSelection};
+        assert_eq!(keys(KeyBinding::new("cmd-d", NextOccurrence, Some("Editor"))), ["ctrl-d"]);
+        assert_eq!(keys(KeyBinding::new("alt-shift-i", SplitSelection, Some("Editor"))), ["alt-shift-i"]);
         // The Editor's own Ctrl+D (Cocoa's delete) still goes off the Mac.
         assert!(pc_binding(KeyBinding::new("ctrl-d", crate::editor::keymap::Delete, Some("Editor"))).is_none());
     }
@@ -327,6 +330,7 @@ pub fn windows_keys(s: &str) -> String {
             continue;
         }
         if cmd && ctrl { shift = true; }
+        else if cmd && alt { ctrl = true; }
         else if cmd { match key.as_str() {
             "←" => key = "Home".into(), "→" => key = "End".into(),
             "↑" => { key = "Home".into(); ctrl = true; } "↓" => { key = "End".into(); ctrl = true; }
@@ -490,6 +494,10 @@ pub(crate) fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "TurnQuote" => (4, "引用", "Quote"),
         "InsertDivider" => (4, "分隔线", "Divider"),
         "InsertTable" => (4, "插入表格", "Insert table"),
+        "NextOccurrence" => (4, "选中下一处相同文本", "Add next occurrence"),
+        "SplitSelection" => (4, "按行拆分选区", "Split selection into lines"),
+        "CaretAbove" => (4, "在上方添加光标", "Add cursor above"),
+        "CaretBelow" => (4, "在下方添加光标", "Add cursor below"),
         "AlignLeft" => (4, "左对齐", "Align left"),
         "AlignCenter" => (4, "居中对齐", "Align center"),
         "AlignRight" => (4, "右对齐", "Align right"),
@@ -643,6 +651,7 @@ mod key_text_tests {
     use super::windows_keys as w;
     #[test]
     fn mac_key_text_reads_as_windows_keys() {
+        assert_eq!(w("⌘ D / ⌥ ⇧ I / ⌘ ⌥ ↑ / ⌘ ⌥ ↓"), "Ctrl+D / Alt+Shift+I / Ctrl+Alt+↑ / Ctrl+Alt+↓");
         assert_eq!(w("<code>⌘ ⌥ 1</code>"), "<code>Ctrl+Alt+1</code>");
         assert_eq!(w("<code>⌘ +</code> / <code>⌘ -</code>"), "<code>Ctrl++</code> / <code>Ctrl+-</code>");
         assert_eq!(w("<code>⌘ ⇧ &gt;</code>"), "<code>Ctrl+Shift+&gt;</code>");

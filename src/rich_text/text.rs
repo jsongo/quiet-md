@@ -376,6 +376,8 @@ pub struct RichTextElement {
     /// Horizontal nudge for the placeholder glyphs only (caret stays put).
     pub placeholder_dx: f32,
     pub selection: Option<Range<usize>>,
+    pub secondary: Vec<Range<usize>>,
+    pub secondary_ends: Vec<usize>,
     pub caret: Option<usize>,
     /// The caret sits at the end of a wrapped row: draw it there rather than
     /// at the start of the row below (both are the same text offset).
@@ -1371,7 +1373,7 @@ impl Element for RichTextElement {
         for r in self.kept.iter().flat_map(|r| layout.rects_for(r.clone())) {
             window.paint_quad(fill(r, kept));
         }
-        if let Some(sel) = &self.selection {
+        for sel in self.selection.iter().chain(self.secondary.iter().filter(|r| !r.is_empty())) {
             let rects = if self.line_select {
                 if self.text.is_empty() { vec![Bounds::new(bounds.origin, size(bounds.size.width, lh))] }
                 else { layout.rows.iter().filter(|r| r.range.start <= sel.end && (r.range.end > sel.start || r.range.start >= sel.start)).map(|r| Bounds::new(point(bounds.left(), bounds.top() + r.y), size(bounds.size.width, r.h))).collect() }
@@ -1420,7 +1422,7 @@ impl Element for RichTextElement {
         }
         for eq in prepaint.placed.iter().filter(|e| e.geom.ext.is_none()) {
             let ix = eq.geom.ix;
-            let selected = self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end);
+            let selected = self.selection.iter().chain(&self.secondary).any(|s| s.start <= ix && ix + 3 <= s.end);
             let pressed = self.pressed(ix);
             let hovered = self.hovered(eq, window);
             let ph = eq.geom.placeholder;
@@ -1493,6 +1495,14 @@ impl Element for RichTextElement {
             }
         }
         self.paint_spelling(layout, window);
+        for range in self.secondary.iter().filter(|r| r.is_empty()) {
+            let p = if self.secondary_ends.contains(&range.start) {
+                layout.position_at_row_end(range.start)
+            } else { layout.position_for(range.start) };
+            let h = px(self.spec.size * 1.18);
+            let top = p.y + (lh - h) / 2.;
+            window.paint_quad(fill(Bounds::new(point(p.x, top), size(px(2.), h)), Theme::caret()).corner_radii(px(1.)));
+        }
         if (self.show_caret || self.glide.is_some())
             && !self.block_caret
             && let Some(c) = self.caret
@@ -1543,7 +1553,7 @@ impl RichTextElement {
         let EqBody::Button { line, font, color, disabled, editing, bh, wrap_h, pad } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
         let v = eq.view;
-        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+        if self.selection.iter().chain(&self.secondary).any(|s| s.start <= ix && ix + 3 <= s.end) {
             // `.docx-button-component__wrapper--selected`, behind the button.
             window.paint_quad(fill(Bounds::new(v.origin, size(v.size.width, px(*wrap_h))), Theme::selection()));
         }
@@ -1584,7 +1594,7 @@ impl RichTextElement {
         let EqBody::File { line, font, kind, icon, text_x } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
         let v = eq.view;
-        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+        if self.selection.iter().chain(&self.secondary).any(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(v, Theme::selection()));
         }
         let o = eq.origin;
@@ -1605,7 +1615,7 @@ impl RichTextElement {
         let v = eq.view;
         let hovered = !deleted && self.hovered(eq, window);
         // Hovered, only its words take the link's hover colour, as a web link's do (#658: no fill).
-        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+        if self.selection.iter().chain(&self.secondary).any(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(v, Theme::selection()));
         }
         let o = eq.origin;
@@ -1632,7 +1642,7 @@ impl RichTextElement {
     fn paint_note(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
         let EqBody::Note { line, font, at } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
-        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+        if self.selection.iter().chain(&self.secondary).any(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(eq.view, Theme::selection()));
         }
         let color = if self.hovered(eq, window) { Theme::link_hover() } else { Theme::link() };
@@ -1646,7 +1656,7 @@ impl RichTextElement {
         let EqBody::Reminder { line, icon, icon_color, filled, text_x } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
         let v = eq.view;
-        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+        if self.selection.iter().chain(&self.secondary).any(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(v, Theme::selection()));
         }
         let o = eq.origin;

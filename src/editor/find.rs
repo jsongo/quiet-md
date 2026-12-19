@@ -63,6 +63,7 @@ const BTN_W: f32 = 80.;
 
 impl Editor {
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.core.extra.clear();
         // a 数据库 in front searches its cells (it has no 替换)
         if self.find_in_table(window, cx) { return }
         // Seed the query with a single-line selection, like the browser find bar.
@@ -118,6 +119,7 @@ impl Editor {
     }
 
     fn reveal_hit(&mut self, hit: Option<(BlockId, Range<usize>)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.core.extra.clear();
         let Some((id, r)) = hit else { return false };
         self.core.block_sel = None;
         self.core.cell_sel = None;
