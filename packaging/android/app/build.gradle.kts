@@ -50,8 +50,6 @@ dependencies {
     implementation("androidx.credentials:credentials:1.6.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.2.0")
-    // End-to-end encryption's recovery key, brought back on a new phone on the same Google account (BlockStore.kt).
+    // End-to-end encryption's escrow key, read on a new phone on the same Google account to make old encrypted folders plaintext (BlockStore.kt).
     implementation("com.google.android.gms:play-services-auth-blockstore:16.4.0")
-    // 扫码 when pairing a device: Google's code scanner, no camera permission (QuietActivity.scanQr).
-    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }

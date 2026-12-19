@@ -12,7 +12,7 @@ use crate::board::frame::{FrameState, update_frame_membership_of_selected_elemen
 use crate::board::groups::get_selected_elements_by_group;
 use crate::board::history::CaptureUpdateAction;
 use crate::board::selection::{SelectedOpts, get_selected_elements};
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 
 fn group_count(elements: &[Element], a: &AppState) -> Option<usize> {
     let selected = get_selected_elements(elements, &a.selected_element_ids, SelectedOpts::default());

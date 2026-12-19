@@ -22,7 +22,7 @@ use crate::board::types::{Element, ElementType};
 use crate::board::Hooks;
 use crate::design::{Button, ButtonSize, Field, FieldSize};
 use crate::input::{TextField, TextFieldEvent};
-use crate::settings::tr;
+use crate::l10n::tr;
 
 /// `.exc-stats { width: 204px }`.
 const W: f32 = 204.;

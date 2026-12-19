@@ -3,7 +3,7 @@
 //! the toast that ends it, and the 导入报告 page listing what changed form.
 
 use crate::model::{Block, BlockKind, Document, InlineDocLink, InlineKind, Marks, RichText};
-use crate::settings::tr;
+use crate::l10n::tr;
 use fdl_core::siyuan::{self, Report};
 use std::path::Path;
 
@@ -120,7 +120,7 @@ fn report_page(r: &Report) -> Document {
     }
     let refs = |list: &[siyuan::Ref], out: &mut Vec<Block>| for x in list {
         let mut t = RichText::default();
-        t.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(InlineDocLink { id: x.page.clone(), title: x.doc.clone() }))), ..Default::default() });
+        t.push(crate::model::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(InlineDocLink { id: x.page.clone(), title: x.doc.clone() }))), ..Default::default() });
         t.push(&format!("{}{}", tr("：", ": "), x.text), Marks::default());
         out.push(bullet(t));
     };

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::core::{Pos, Selection};
 use super::overlays::at;
 use super::view::{Editor, EditorEvent};
-use crate::settings::display_title;
+use crate::l10n::display_title;
 use crate::model::{BlockId, DocLink};
 use crate::editor_theme::Theme;
 use crate::editor_ui::{TipExt, icon, ui_text};
@@ -168,7 +168,7 @@ impl Editor {
         }
         if *l.docs != docs {
             let titles = docs.iter().map(|d| (d.id.clone(), (d.title.clone(), d.icon.clone()))).collect();
-            super::text::DOC_TITLES.with(|t| *t.borrow_mut() = titles);
+            crate::rich_text::text::DOC_TITLES.with(|t| *t.borrow_mut() = titles);
             l.docs = Rc::new(docs);
             l.generation += 1;
         }
@@ -180,6 +180,9 @@ impl Editor {
 
     /// Distinct link targets of the open document, in order.
     pub(super) fn doc_refs(&mut self) -> &[String] {
+        if self.links.refs.0 != Some(self.core.generation) && self.plain_since(self.links.refs.0) {
+            self.links.refs.0 = Some(self.core.generation);
+        }
         if self.links.refs.0 != Some(self.core.generation) {
             let mut seen = HashSet::new();
             let refs = self.core.doc.doc_links().into_iter().map(|l| l.target).filter(|t| seen.insert(t.clone())).collect();
@@ -208,7 +211,7 @@ impl Editor {
 
     pub(super) fn maybe_open_mention(&mut self, trigger_len: usize) {
         let h = self.core.sel.head;
-        if h.block == crate::editor::core::TITLE || self.core.is_code(h.block) || h.offset < trigger_len {
+        if h.block == fdl_core::editor::core::TITLE || self.core.is_code(h.block) || h.offset < trigger_len {
             return;
         }
         if !self.core.kind_of(h.block).is_some_and(|k| k.has_text()) {
@@ -316,7 +319,7 @@ impl Editor {
         let pad = crate::design::menu::PAD;
         let mut list = crate::design::scroll::make_room(div().id("mention-list").max_h(px(366.)).overflow_y_scroll().track_scroll(&self.mention_scroll).py(px(pad)).flex().flex_col(), "mention-list", pad).child(crate::design::scroll::bar("mention-list", &self.mention_scroll, crate::design::geo().menu_r));
         if results.is_empty() {
-            list = list.child(div().p(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(ui_text(crate::settings::text("没有匹配结果，换个关键词试试吧"))));
+            list = list.child(div().p(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(ui_text(crate::l10n::text("没有匹配结果，换个关键词试试吧"))));
         }
         for (k, d) in results.into_iter().enumerate() {
             let title = display_title(&d.title).to_string();
@@ -440,12 +443,12 @@ impl Editor {
             .id("refs-help")
             .ml(px(4.))
             .child(icon("circle-help", 14., Theme::icon()))
-            .tip_above(crate::settings::text("本文被以下文档所引用"), None);
+            .tip_above(crate::l10n::text("本文被以下文档所引用"), None);
         let close = Button::ghost("refs-hide")
             .sized(ButtonSize::Xs)
             .icon("x")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::HideRefs)))
-            .tip_above(crate::settings::text("隐藏引用列表"), None);
+            .tip_above(crate::l10n::text("隐藏引用列表"), None);
         let tabs = div()
             .flex()
             .items_center()
@@ -458,9 +461,9 @@ impl Editor {
                     .flex()
                     .items_center()
                     // 子文档 only when there are any: a page without children keeps the two tabs it had.
-                    .when(nc > 0, |d| d.child(tab("refs-tab-children", crate::settings::text("子文档"), nc, Tab::Children)))
-                    .child(tab("refs-tab-back", crate::settings::text("反向引用"), nb, Tab::Back).child(help))
-                    .child(tab("refs-tab-refs", crate::settings::text("本文引用"), nr, Tab::Refs)),
+                    .when(nc > 0, |d| d.child(tab("refs-tab-children", crate::l10n::text("子文档"), nc, Tab::Children)))
+                    .child(tab("refs-tab-back", crate::l10n::text("反向引用"), nb, Tab::Back).child(help))
+                    .child(tab("refs-tab-refs", crate::l10n::text("本文引用"), nr, Tab::Refs)),
             )
             .child(close);
         let mut list = div().py(px(12.)).pr(px(20.)).flex().flex_col();
@@ -468,7 +471,7 @@ impl Editor {
         let font = window.text_style().font();
         let title_row = |id: String, row: usize, chevron: Option<bool>, cx: &mut Context<Self>| {
             let d = docs.iter().find(|d| d.id == id);
-            let name = d.map(|d| display_title(&d.title).to_string()).unwrap_or_else(|| crate::settings::text("此文档已被删除").into());
+            let name = d.map(|d| display_title(&d.title).to_string()).unwrap_or_else(|| crate::l10n::text("此文档已被删除").into());
             let glyph = if d.is_some_and(|d| d.folder) {
                 folder_avatar(16.).mr(px(4.)).into_any_element()
             } else {
@@ -505,7 +508,7 @@ impl Editor {
                                 cx.notify();
                             }))
                             .child(icon(if expanded { "triangle-down" } else { "triangle-right" }, 12., color::muted_foreground()))
-                            .tip_above(if expanded { crate::settings::text("收起") } else { crate::settings::text("展开") }, None),
+                            .tip_above(if expanded { crate::l10n::text("收起") } else { crate::l10n::text("展开") }, None),
                     )
                 })
                 .child(
@@ -522,7 +525,8 @@ impl Editor {
                         .cursor_control()
                         .hover(|s| s.bg(Theme::fill_hover_strong()))
                         .active(|s| s.bg(Theme::fill_pressed()))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDoc(open.clone()))))
+                        .on_click(cx.listener({ let open = open.clone(); move |_, ev: &ClickEvent, _, cx| cx.emit(EditorEvent::OpenDoc(open.clone(), crate::shell::OpenIn::click(&ev.modifiers(), cx))) }))
+                        .map(|d| super::link::page_link(d, super::link::LinkTo::Doc(open.clone()), cx))
                         .child(glyph)
                         .child(div().min_w_0().truncate().text_size(px(15.)).text_color(Theme::link()).child(ui_text(name))),
                 )
@@ -541,7 +545,7 @@ impl Editor {
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(Theme::text_caption())
-                    .child(ui_text(if back { crate::settings::text("本文暂未被其它文档引用") } else { crate::settings::text("本文暂未引用其它文档") })),
+                    .child(ui_text(if back { crate::l10n::text("本文暂未被其它文档引用") } else { crate::l10n::text("本文暂未引用其它文档") })),
             );
         } else if shown_tab == Tab::Children {
             // The sidebar row's glyph and name, in the reference rows' link style.
@@ -566,7 +570,8 @@ impl Editor {
                             .cursor_control()
                             .hover(|s| s.bg(Theme::fill_hover_strong()))
                             .active(|s| s.bg(Theme::fill_pressed()))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDoc(open.clone()))))
+                            .on_click(cx.listener({ let open = open.clone(); move |_, ev: &ClickEvent, _, cx| cx.emit(EditorEvent::OpenDoc(open.clone(), crate::shell::OpenIn::click(&ev.modifiers(), cx))) }))
+                            .map(|d| super::link::page_link(d, super::link::LinkTo::Doc(open.clone()), cx))
                             .child(glyph)
                             .child(div().min_w_0().truncate().text_size(px(15.)).text_color(Theme::link()).child(ui_text(display_title(&c.title).to_string()))),
                     ),
@@ -613,7 +618,8 @@ impl Editor {
                             .cursor_control()
                             .hover(|s| s.bg(Theme::fill_hover_strong()))
                             .active(|s| s.bg(Theme::fill_pressed()))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDocAt(target.clone(), ordinal))))
+                            .on_click(cx.listener({ let target = target.clone(); move |_, ev: &ClickEvent, _, cx| cx.emit(EditorEvent::OpenDocAt(target.clone(), ordinal, crate::shell::OpenIn::click(&ev.modifiers(), cx))) }))
+                            .map(|d| super::link::page_link(d, super::link::LinkTo::DocAt(target.clone(), ordinal), cx))
                             .child(div().absolute().left(px(8.)).top(px(3.)).text_color(Theme::text_placeholder()).child("•"))
                             .child(StyledText::new(text).with_runs(runs)),
                     );
@@ -638,7 +644,7 @@ impl Editor {
                         e.links.more[more_ix] = true;
                         cx.notify();
                     }))
-                    .child(ui_text(crate::settings::text("查看更多"))),
+                    .child(ui_text(crate::l10n::text("查看更多"))),
             );
         }
         // A quiet box: the light fill inside the note, crisp corners.

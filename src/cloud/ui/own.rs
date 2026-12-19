@@ -7,19 +7,16 @@
 
 use super::*;
 use crate::design::{Button, ButtonSize, Card, Item, Notice, Progress, Segment, Segmented, Separator, Spinner, alpha, color, geo, icon};
-use crate::settings::group;
+use crate::cloud::Cloud;
+use crate::l10n::tr;
+use fdl_core::remote::cloud::status::*;
+use crate::design::rows::group;
 use super::page::phone_like;
 use gpui::prelude::FluentBuilder;
 
-/// This computer's text boxes (`Workspace::own_inputs`); None in the 组件库 panel and where there is no
+/// This computer's text boxes (`settings::own_server::inputs`); None in the 组件库 panel and where there is no
 /// keyboard to type a token with.
 pub struct Inputs { pub connect: AnyElement, pub token: AnyElement, pub domain: AnyElement, pub connect_open: bool, pub domain_open: bool }
-
-/// Connecting to or deploying a server of one's own is under way or asked for, none connected yet.
-pub fn choosing(s: &CloudStatus) -> bool {
-    // A link offered from outside is asked about whichever server this is.
-    matches!(s.setup, Some(Setup::Offer { .. })) || s.server.is_none() && matches!(s.setup, Some(Setup::Choose | Setup::Token { .. } | Setup::Address { .. } | Setup::Connecting | Setup::Deploying { .. } | Setup::Failed { .. }))
-}
 
 /// What a paste that is neither a connection link nor a server's address gets.
 pub fn not_a_link() -> &'static str {
@@ -27,8 +24,8 @@ pub fn not_a_link() -> &'static str {
 }
 
 /// What the connection link is and where it comes from, said wherever one is asked for.
-fn what_link_is() -> &'static str {
-    if crate::cloud::web_client() { tr("粘贴服务器的连接链接，它长这样：https://….workers.dev/pair#qk_…。在已经连上的设备上点「设置 › 同步 › 添加设备」就能拿到一条；部署完成时 Quiet 也显示过它。只有服务器地址也可以，粘贴进来会告诉你下一步。这个浏览器会直接和你的服务器同步，不经过 quiet.md；部署服务器要在 Quiet 应用里或者用命令行。", "Paste the server’s connection link, which looks like https://….workers.dev/pair#qk_…. Choose Settings › Sync › Add Device on a device that’s connected to get one; Quiet also showed it when the server was deployed. The server’s address alone works too: paste it and you’re told what’s next. This browser then syncs straight with your server, not through quiet.md; deploy a server from the Quiet app or the command line.") }
+pub(crate) fn what_link_is() -> &'static str {
+    if crate::platform::web_client() { tr("粘贴服务器的连接链接，它长这样：https://….workers.dev/pair#qk_…。在已经连上的设备上点「设置 › 同步 › 添加设备」就能拿到一条；部署完成时 Quiet 也显示过它。只有服务器地址也可以，粘贴进来会告诉你下一步。这个浏览器会直接和你的服务器同步，不经过 quiet.md；部署服务器要在 Quiet 应用里或者用命令行。", "Paste the server’s connection link, which looks like https://….workers.dev/pair#qk_…. Choose Settings › Sync › Add Device on a device that’s connected to get one; Quiet also showed it when the server was deployed. The server’s address alone works too: paste it and you’re told what’s next. This browser then syncs straight with your server, not through quiet.md; deploy a server from the Quiet app or the command line.") }
     else if phone_like() { tr("在已经连上的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码。也可以把连接链接（https://…/pair#…）粘贴到这里；只有服务器地址也可以，粘贴进来会告诉你下一步。", "On a computer that’s connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera. Or paste the connection link (https://…/pair#…) here; the server’s address alone works too, and you’re told what’s next.") }
     else { tr("粘贴服务器的连接链接，它长这样：https://….workers.dev/pair#qk_…。部署完成时 Quiet 显示过它；在已经连上的设备上点「设置 › 同步 › 添加设备」也能拿到一条新的。只有服务器地址也可以，粘贴进来会告诉你下一步。", "Paste the server’s connection link, which looks like https://….workers.dev/pair#qk_…. Quiet showed it when the server was deployed; Settings › Sync › Add Device on a device that’s connected gives a new one. The server’s address alone works too: paste it and you’re told what’s next.") }
 }
@@ -40,7 +37,7 @@ fn what_link_is() -> &'static str {
 pub fn address_card(base: &str, cloudflare: bool, on: &OnAct, connect: Option<AnyElement>, busy: bool, cancel: bool) -> Card {
     let g = geo();
     let head = |t: &'static str| div().text_size(px(g.text)).line_height(px(g.text * 1.375)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(t);
-    let deploys = !phone_like() && !crate::cloud::web_client();
+    let deploys = !phone_like() && !crate::platform::web_client();
     let section = || div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(8.));
     Card::new("sync-own-address").w_full()
         .child(section().pt(px(16.))
@@ -63,7 +60,7 @@ pub fn address_card(base: &str, cloudflare: bool, on: &OnAct, connect: Option<An
 }
 
 /// Servers of one's own this device was connected to and isn't now, each with 重新连接.
-fn known_group(s: &CloudStatus, on: &OnAct) -> Option<AnyElement> {
+pub(crate) fn known_group(s: &CloudStatus, on: &OnAct) -> Option<AnyElement> {
     if s.known.is_empty() { return None }
     let rows = s.known.iter().take(3).enumerate().map(|(i, b)| div().w_full().child(Item::new(host(b))
         .description(Some(tr("这台设备以前连接过它。", "This device was connected to it before.").to_string()))
@@ -73,32 +70,15 @@ fn known_group(s: &CloudStatus, on: &OnAct) -> Option<AnyElement> {
 
 /// A link from outside, asked about: 「连接到 <host>？」 and 连接.
 pub fn offer(link: &str, on: &OnAct) -> Option<Notice> {
-    let c = fdl_core::remote::cloud::local::Connection::parse(link)?;
+    let c = fdl_core::app_url::Connection::parse(link)?;
     Some(Notice::new(tr("只连接你自己部署的、或者信任的人给你的服务器。连接后可以选择哪些文件夹和它同步。", "Only connect to a server you deployed yourself or got from someone you trust. Once connected, you choose which folders sync with it."))
         .title(crate::localized_format!("连接到 {}？", "Connect to {}?", host(&c.base)))
         .action(Button::primary("sync-own-offer-connect").sized(ButtonSize::Sm).label(tr("连接", "Connect")).on_click(send(on, Act::ConnectTo(link.to_string()))))
         .action(Button::outline("sync-own-offer-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::DismissSetup))))
 }
 
-/// Whether the page shows 「Quiet 账号 / 自己的服务器」: signed out, or on (or setting up) a server of one's own.
-/// The web client holds one at a time (its copies and session are this browser's): only before connecting.
-/// Without [`crate::cloud::selfhost_entries`] only while on one already (to go back to Quiet's).
-pub fn shows_chooser(s: &CloudStatus) -> bool {
-    let on = crate::cloud::selfhost_entries();
-    if crate::cloud::web_client() { return on && s.server.is_none() && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn)) }
-    s.server.is_some() || on && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn))
-}
-
-/// 「Quiet 账号 / 自己的服务器」.
-pub fn chooser(s: &CloudStatus, on: &OnAct) -> Div {
-    let own = s.server.is_some() || choosing(s);
-    div().w_full().flex().justify_center().child(Segmented::new().named("sync-server")
-        .child(Segment::new(("sync-server", 0usize), tr("Quiet 账号", "Quiet account")).selected(!own).on_click(send(on, Act::UseOfficial)))
-        .child(Segment::new(("sync-server", 1usize), tr("自己的服务器", "Your own server")).selected(own).on_click(send(on, Act::UseOwn))))
-}
-
-fn text_sm(s: impl Into<SharedString>) -> Div { div().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(crate::ui::ui_para(s.into())) }
-fn muted(s: impl Into<SharedString>) -> Div { text_sm(s).text_color(color::muted_foreground()) }
+pub(crate) fn text_sm(s: impl Into<SharedString>) -> Div { div().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(crate::ui::ui_para(s.into())) }
+pub(crate) fn muted(s: impl Into<SharedString>) -> Div { text_sm(s).text_color(color::muted_foreground()) }
 
 /// A deploy's step as the person reads it.
 pub fn step_text(i: usize) -> &'static str {
@@ -112,6 +92,149 @@ pub fn step_text(i: usize) -> &'static str {
     }
 }
 
+/// What the server is called here: its host (and port, for a local one).
+pub fn host(base: &str) -> String { fdl_core::app_url::host(base).replace('_', ":") }
+
+/// Just deployed, or a key made again with Cloudflare: the link to keep, said plainly — it is the server's
+/// key, the other devices connect with it — with 复制链接 and 存成文件…; 添加设备 can always make another.
+pub fn keep_notice(link: &str, app_link: &str, on: &OnAct) -> Card {
+    let g = geo();
+    let (copy, save, done) = (link.to_string(), link.to_string(), on.clone());
+    Card::new("sync-own-keep").w_full().child(div().w_full().px(px(g.item_px)).py(px(16.)).flex().gap(px(16.))
+        .when(crate::cloud::phones_shown(), |d| d.child(qr(app_link, 3.)))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
+            .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("存好这条连接链接", "Keep this connection link")))
+            .child(muted(if crate::cloud::phones_shown() { tr("它是服务器的钥匙：手机、别的电脑和网页版连接这台服务器都要用它。存到密码管理器，或者存成文件放在安全的地方，别发给别人。以后也可以在已经连上的设备上点「添加设备」，拿一条一次性的新链接。", "It’s the server’s key: phones, other computers and the web app connect to this server with it. Keep it in a password manager, or save it to a file somewhere safe, and don’t share it. A device that’s connected can always make a one-time link with Add Device.") }
+                else { tr("它是服务器的钥匙：别的电脑和网页版连接这台服务器都要用它。存到密码管理器，或者存成文件放在安全的地方，别发给别人。以后也可以在已经连上的设备上点「添加设备」，拿一条一次性的新链接。", "It’s the server’s key: other computers and the web app connect to this server with it. Keep it in a password manager, or save it to a file somewhere safe, and don’t share it. A device that’s connected can always make a one-time link with Add Device.") }))
+            .child(div().w_full().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(color::muted()).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::foreground()).font_family(crate::theme::MONO_FONT).child(link.to_string()))
+            .child(div().flex().flex_wrap().gap(px(8.))
+                .child(Button::primary("sync-own-keep-copy").sized(ButtonSize::Sm).icon("copy").label(tr("复制链接", "Copy Link")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
+                .when(!phone_like() && !crate::platform::web_client(), |d| d.child(Button::outline("sync-own-keep-save").sized(ButtonSize::Sm).label(tr("存成文件…", "Save to a File…")).on_click(send(on, Act::SaveLink(save.clone())))))
+                .child(Button::ghost("sync-own-keep-done").sized(ButtonSize::Sm).label(tr("已经存好了", "I’ve Kept It")).on_click(move |_, w, cx| done(Act::DismissSetup, w, cx))))))
+}
+
+/// The text 存成文件… writes: what the link is, how to use it, the link.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+pub fn link_file(link: &str, base: &str) -> String {
+    if !crate::cloud::phones_shown() {
+        return crate::localized_format!("Quiet 同步服务器的连接链接\n\n服务器：{}\n连接链接（服务器的钥匙，别发给别人）：\n{}\n\n在另一台设备上连接：打开 Quiet 的「设置 › 同步 › 自己的服务器」，把上面的链接粘贴进去，点「连接」。\n", "Quiet sync server connection link\n\nServer: {}\nConnection link (the server’s key; don’t share it):\n{}\n\nTo connect another device: in Quiet, open Settings › Sync › Your own server, paste the link above and choose Connect.\n", host(base), link)
+    }
+    crate::localized_format!("Quiet 同步服务器的连接链接\n\n服务器：{}\n连接链接（服务器的钥匙，别发给别人）：\n{}\n\n在另一台设备上连接：打开 Quiet 的「设置 › 同步 › 自己的服务器」，把上面的链接粘贴进去，点「连接」。\n手机：用相机扫已连接电脑上「添加设备」显示的二维码，或者粘贴这条链接。\n", "Quiet sync server connection link\n\nServer: {}\nConnection link (the server’s key; don’t share it):\n{}\n\nTo connect another device: in Quiet, open Settings › Sync › Your own server, paste the link above and choose Connect.\nOn a phone: scan the QR code Add Device shows on a connected computer, or paste this link.\n", host(base), link)
+}
+
+/// A link to add a device with: its QR code (a phone's camera opens Quiet with it), the link to copy,
+/// how long it works.
+pub(crate) fn link_row(link: &str, app_link: &str, expires: Option<u64>, key: bool, on: &OnAct) -> AnyElement {
+    let g = geo();
+    let title = if key { tr("新的密钥", "The new key") } else { tr("添加设备", "Add a device") };
+    let text = if key { tr("旧的连接链接已经失效，已连接的设备不受影响。这个链接只显示这一次，需要时保存到密码管理器。", "The old connection link no longer works; devices already connected stay connected. This link is shown only now: keep it in a password manager if you need it.").to_string() } else {
+        let until = expires.map(|e| crate::ui::format_time(e / 1000)).unwrap_or_default();
+        if crate::cloud::phones_shown() { crate::localized_format!("在 iPhone 或 iPad 上用相机扫这个二维码，选「在 Quiet 中打开」；在电脑上把链接粘贴到「设置 › 同步 › 自己的服务器」。只能用一次，{}前有效。", "On iPhone or iPad, scan this code with the Camera and choose Open in Quiet; on a computer, paste the link in Settings › Sync › Your own server. It works once, until {}.", until) }
+        else { crate::localized_format!("在另一台电脑上把链接粘贴到「设置 › 同步 › 自己的服务器」。只能用一次，{}前有效。", "On another computer, paste the link in Settings › Sync › Your own server. It works once, until {}.", until) }
+    };
+    let (copy, done) = (link.to_string(), on.clone());
+    div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().gap(px(16.))
+        .when(crate::cloud::phones_shown(), |d| d.child(qr(app_link, 4.)))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
+            .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(title))
+            .child(muted(text))
+            .child(div().w_full().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(color::muted()).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::foreground()).font_family(crate::theme::MONO_FONT).child(link.to_string()))
+            .child(div().flex().gap(px(8.))
+                .child(Button::outline("sync-own-copy").sized(ButtonSize::Sm).icon("copy").label(tr("拷贝链接", "Copy Link")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
+                .child(Button::ghost("sync-own-link-done").sized(ButtonSize::Sm).label(tr("完成", "Done")).on_click(move |_, w, cx| done(Act::DismissSetup, w, cx)))))
+        .into_any_element()
+}
+
+/// `text`'s QR code, `m` points a module, on white with a margin of two (cameras read it in the dark look too).
+pub fn qr(text: &str, m: f32) -> Div {
+    let rows = fdl_core::remote::cloud::local::qr(text);
+    let n = rows.len() as f32;
+    div().flex_none().p(px(2. * m)).bg(gpui::white()).rounded(px(6.)).border_1().border_color(alpha(color::foreground(), 0.1)).size(px((n + 4.) * m + 2.))
+        .child(div().size(px(n * m)).flex().flex_col().children(rows.into_iter().map(|r| div().h(px(m)).flex().children(r.into_iter().map(|on| div().size(px(m)).when(on, |d| d.bg(gpui::black())))))))
+}
+
+/// A Durable Objects region's name.
+pub fn region_name(r: &str) -> String {
+    match r {
+        "enam" => tr("北美东部", "Eastern North America"), "wnam" => tr("北美西部", "Western North America"), "sam" => tr("南美", "South America"),
+        "weur" => tr("西欧", "Western Europe"), "eeur" => tr("东欧", "Eastern Europe"), "apac" => tr("亚太", "Asia-Pacific"), "oc" => tr("大洋洲", "Oceania"),
+        "afr" => tr("非洲", "Africa"), "me" => tr("中东", "Middle East"), _ => tr("自动", "Automatic"),
+    }.to_string()
+}
+
+/// 断开连接 in place of 退出登录 and 注销账号: a server of one's own has no account to delete.
+pub fn footer(on: &OnAct) -> Div {
+    let row = Item::new(tr("断开连接", "Disconnect").to_string())
+        .description(Some(if crate::platform::web_client() { tr("这个浏览器不再和这台服务器同步，这里的副本和登录信息都会清除，服务器上的文件夹都还在。服务器和其他设备不受影响。", "This browser stops syncing with the server, and its copies and session here are cleared; your folders stay on the server. The server and other devices are unaffected.") } else if phone_like() { tr("这台设备不再和这台服务器同步，文件都会保留。服务器和其他设备不受影响。", "This device stops syncing with the server; its files stay. The server and other devices are unaffected.") } else { tr("这台电脑不再和这台服务器同步，文件都会保留。服务器和其他设备不受影响；要删除服务器，在 Cloudflare 里删掉这个 Worker。", "This computer stops syncing with the server; its files stay. The server and other devices are unaffected; to remove the server, delete its Worker in Cloudflare.") }.to_string()))
+        .child(Button::outline("sync-own-disconnect").sized(ButtonSize::Sm).label(tr("断开连接", "Disconnect")).on_click(send(on, Act::SignOut)));
+    group("sync-own-footer", None, vec![div().w_full().child(row).into_any_element()])
+}
+
+// ---- the text boxes (one set for the app: a page drawn again keeps what was typed)
+
+/// Which box.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Input { Connect, Token, Domain }
+
+pub(crate) struct Boxes { pub(crate) connect: Entity<crate::input::TextField>, pub(crate) token: Entity<crate::input::TextField>, pub(crate) domain: Entity<crate::input::TextField>, pub(crate) _subs: Vec<Subscription> }
+impl Global for Boxes {}
+
+impl Boxes {
+    fn of(&self, i: Input) -> &Entity<crate::input::TextField> { match i { Input::Connect => &self.connect, Input::Token => &self.token, Input::Domain => &self.domain } }
+}
+
+/// What's typed in box `i` (empty before the page made them).
+pub fn text(i: Input, cx: &App) -> String { cx.try_global::<Boxes>().map(|b| b.of(i).read(cx).text.clone()).unwrap_or_default() }
+
+/// Empties box `i` (the token once used: it waits in the keychain, not on the page).
+pub fn clear(i: Input, cx: &mut App) { if let Some(e) = cx.try_global::<Boxes>().map(|b| b.of(i).clone()) { e.update(cx, |f, cx| f.set_text("", cx)) } }
+
+/// 部署 (or 找回, with the address one came back with): with the token typed and the domain, if any; the
+/// token's box empties.
+pub fn deploy(cx: &mut App) {
+    let (t, d) = (text(Input::Token, cx), text(Input::Domain, cx));
+    if t.trim().is_empty() { return }
+    match Cloud::status(cx).setup.clone() { Some(Setup::Token { recover: Some(base), .. }) => Cloud::recover(Some(&t), &base, cx), _ => Cloud::deploy(&t, Some(d.trim().to_string()).filter(|d| !d.is_empty()), cx) }
+    clear(Input::Token, cx)
+}
+
+// ---- what's open on the page, and the token taken off the clipboard
+
+/// 已经有服务器？ and 使用自己的域名… opened; the last clipboard text tried as a token (not tried twice).
+#[derive(Clone, Default)]
+pub struct Flow { pub connect_open: bool, pub domain_open: bool, #[cfg_attr(target_family = "wasm", allow(dead_code))] pub(crate) tried: String }
+impl Global for Flow {}
+
+/// Opens the connect box or the domain box.
+pub fn open(i: Input, cx: &mut App) {
+    let mut f = cx.try_global::<Flow>().cloned().unwrap_or_default();
+    match i { Input::Connect => f.connect_open = true, Input::Domain => f.domain_open = true, Input::Token => {} }
+    cx.set_global(f)
+}
+
+/// Connecting to or deploying a server of one's own is under way or asked for, none connected yet.
+pub fn choosing(s: &CloudStatus) -> bool {
+    // A link offered from outside is asked about whichever server this is.
+    matches!(s.setup, Some(Setup::Offer { .. })) || s.server.is_none() && matches!(s.setup, Some(Setup::Choose | Setup::Token { .. } | Setup::Address { .. } | Setup::Connecting | Setup::Deploying { .. } | Setup::Failed { .. }))
+}
+
+/// Whether the page shows 「Quiet 账号 / 自己的服务器」: signed out, or on (or setting up) a server of one's own.
+/// The web client holds one at a time (its copies and session are this browser's): only before connecting.
+/// Without [`crate::cloud::selfhost_entries`] only while on one already (to go back to Quiet's).
+pub fn shows_chooser(s: &CloudStatus) -> bool {
+    let on = crate::cloud::selfhost_entries();
+    if crate::platform::web_client() { return on && s.server.is_none() && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn)) }
+    s.server.is_some() || on && (choosing(s) || matches!(s.account, AccountState::SignedOut | AccountState::SigningIn))
+}
+
+/// 「Quiet 账号 / 自己的服务器」.
+pub fn chooser(s: &CloudStatus, on: &OnAct) -> Div {
+    let own = s.server.is_some() || choosing(s);
+    div().w_full().flex().justify_center().child(Segmented::new("sync-server")
+        .child(Segment::new(("sync-server", 0usize), tr("Quiet 账号", "Quiet account")).selected(!own).on_click(send(on, Act::UseOfficial)))
+        .child(Segment::new(("sync-server", 1usize), tr("自己的服务器", "Your own server")).selected(own).on_click(send(on, Act::UseOwn))))
+}
+
 /// None connected. A computer's app: one card, 部署到 Cloudflare, with 已经有服务器？ opening the box for a
 /// link; once Cloudflare's token page is open, what to do there (the token is taken off the clipboard
 /// when Quiet comes back to the front: [`watch`]), a domain only where it's needed, then the deploy's
@@ -122,7 +245,7 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
     let (connect, token, domain, connect_open, domain_open) = inputs.map_or((None, None, None, false, false), |i| (Some(i.connect), Some(i.token), Some(i.domain), i.connect_open, i.domain_open));
     let failure = match &s.setup { Some(Setup::Failed { message }) => Some(Notice::new(message.clone()).title(tr("没能完成", "That didn’t work")).action(Button::outline("sync-own-dismiss").sized(ButtonSize::Sm).label(tr("知道了", "OK")).on_click(send(on, Act::DismissSetup)))), _ => None };
     let offered = match &s.setup { Some(Setup::Offer { link }) => offer(link, on), _ => None };
-    let deploys = !phone_like() && !crate::cloud::web_client();
+    let deploys = !phone_like() && !crate::platform::web_client();
     // an address with no key: where the key comes from, the box for a link in it
     if let Some(Setup::Address { base, cloudflare }) = &s.setup { return div().w_full().flex().flex_col().gap(px(g.section_gap)).children(offered).children(failure).child(address_card(base, *cloudflare, on, connect, busy, true)) }
     let connect_row = div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
@@ -180,9 +303,6 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
     }
 }
 
-/// What the server is called here: its host (and port, for a local one).
-pub fn host(base: &str) -> String { fdl_core::remote::cloud::local::host(base).replace('_', ":") }
-
 /// The server connected to: where it is, what it runs, its space, then 添加设备 / 更换密钥 / 升级服务器.
 pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
     let g = geo();
@@ -221,72 +341,6 @@ pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
     card
 }
 
-/// Just deployed, or a key made again with Cloudflare: the link to keep, said plainly — it is the server's
-/// key, the other devices connect with it — with 复制链接 and 存成文件…; 添加设备 can always make another.
-pub fn keep_notice(link: &str, app_link: &str, on: &OnAct) -> Card {
-    let g = geo();
-    let (copy, save, done) = (link.to_string(), link.to_string(), on.clone());
-    Card::new("sync-own-keep").w_full().child(div().w_full().px(px(g.item_px)).py(px(16.)).flex().gap(px(16.))
-        .when(crate::cloud::phones_shown(), |d| d.child(qr(app_link, 3.)))
-        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
-            .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("存好这条连接链接", "Keep this connection link")))
-            .child(muted(if crate::cloud::phones_shown() { tr("它是服务器的钥匙：手机、别的电脑和网页版连接这台服务器都要用它。存到密码管理器，或者存成文件放在安全的地方，别发给别人。以后也可以在已经连上的设备上点「添加设备」，拿一条一次性的新链接。", "It’s the server’s key: phones, other computers and the web app connect to this server with it. Keep it in a password manager, or save it to a file somewhere safe, and don’t share it. A device that’s connected can always make a one-time link with Add Device.") }
-                else { tr("它是服务器的钥匙：别的电脑和网页版连接这台服务器都要用它。存到密码管理器，或者存成文件放在安全的地方，别发给别人。以后也可以在已经连上的设备上点「添加设备」，拿一条一次性的新链接。", "It’s the server’s key: other computers and the web app connect to this server with it. Keep it in a password manager, or save it to a file somewhere safe, and don’t share it. A device that’s connected can always make a one-time link with Add Device.") }))
-            .child(div().w_full().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(color::muted()).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::foreground()).font_family(crate::theme::MONO_FONT).child(link.to_string()))
-            .child(div().flex().flex_wrap().gap(px(8.))
-                .child(Button::primary("sync-own-keep-copy").sized(ButtonSize::Sm).icon("copy").label(tr("复制链接", "Copy Link")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
-                .when(!phone_like() && !crate::cloud::web_client(), |d| d.child(Button::outline("sync-own-keep-save").sized(ButtonSize::Sm).label(tr("存成文件…", "Save to a File…")).on_click(send(on, Act::SaveLink(save.clone())))))
-                .child(Button::ghost("sync-own-keep-done").sized(ButtonSize::Sm).label(tr("已经存好了", "I’ve Kept It")).on_click(move |_, w, cx| done(Act::DismissSetup, w, cx))))))
-}
-
-/// The text 存成文件… writes: what the link is, how to use it, the link.
-pub fn link_file(link: &str, base: &str) -> String {
-    if !crate::cloud::phones_shown() {
-        return crate::localized_format!("Quiet 同步服务器的连接链接\n\n服务器：{}\n连接链接（服务器的钥匙，别发给别人）：\n{}\n\n在另一台设备上连接：打开 Quiet 的「设置 › 同步 › 自己的服务器」，把上面的链接粘贴进去，点「连接」。\n", "Quiet sync server connection link\n\nServer: {}\nConnection link (the server’s key; don’t share it):\n{}\n\nTo connect another device: in Quiet, open Settings › Sync › Your own server, paste the link above and choose Connect.\n", host(base), link)
-    }
-    crate::localized_format!("Quiet 同步服务器的连接链接\n\n服务器：{}\n连接链接（服务器的钥匙，别发给别人）：\n{}\n\n在另一台设备上连接：打开 Quiet 的「设置 › 同步 › 自己的服务器」，把上面的链接粘贴进去，点「连接」。\n手机：用相机扫已连接电脑上「添加设备」显示的二维码，或者粘贴这条链接。\n", "Quiet sync server connection link\n\nServer: {}\nConnection link (the server’s key; don’t share it):\n{}\n\nTo connect another device: in Quiet, open Settings › Sync › Your own server, paste the link above and choose Connect.\nOn a phone: scan the QR code Add Device shows on a connected computer, or paste this link.\n", host(base), link)
-}
-
-/// A link to add a device with: its QR code (a phone's camera opens Quiet with it), the link to copy,
-/// how long it works.
-fn link_row(link: &str, app_link: &str, expires: Option<u64>, key: bool, on: &OnAct) -> AnyElement {
-    let g = geo();
-    let title = if key { tr("新的密钥", "The new key") } else { tr("添加设备", "Add a device") };
-    let text = if key { tr("旧的连接链接已经失效，已连接的设备不受影响。这个链接只显示这一次，需要时保存到密码管理器。", "The old connection link no longer works; devices already connected stay connected. This link is shown only now: keep it in a password manager if you need it.").to_string() } else {
-        let until = expires.map(|e| crate::ui::format_time(e / 1000)).unwrap_or_default();
-        if crate::cloud::phones_shown() { crate::localized_format!("在 iPhone 或 iPad 上用相机扫这个二维码，选「在 Quiet 中打开」；在电脑上把链接粘贴到「设置 › 同步 › 自己的服务器」。只能用一次，{}前有效。", "On iPhone or iPad, scan this code with the Camera and choose Open in Quiet; on a computer, paste the link in Settings › Sync › Your own server. It works once, until {}.", until) }
-        else { crate::localized_format!("在另一台电脑上把链接粘贴到「设置 › 同步 › 自己的服务器」。只能用一次，{}前有效。", "On another computer, paste the link in Settings › Sync › Your own server. It works once, until {}.", until) }
-    };
-    let (copy, done) = (link.to_string(), on.clone());
-    div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().gap(px(16.))
-        .when(crate::cloud::phones_shown(), |d| d.child(qr(app_link, 4.)))
-        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
-            .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(title))
-            .child(muted(text))
-            .child(div().w_full().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(color::muted()).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::foreground()).font_family(crate::theme::MONO_FONT).child(link.to_string()))
-            .child(div().flex().gap(px(8.))
-                .child(Button::outline("sync-own-copy").sized(ButtonSize::Sm).icon("copy").label(tr("拷贝链接", "Copy Link")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
-                .child(Button::ghost("sync-own-link-done").sized(ButtonSize::Sm).label(tr("完成", "Done")).on_click(move |_, w, cx| done(Act::DismissSetup, w, cx)))))
-        .into_any_element()
-}
-
-/// `text`'s QR code, `m` points a module, on white with a margin of two (cameras read it in the dark look too).
-pub fn qr(text: &str, m: f32) -> Div {
-    let rows = fdl_core::remote::cloud::local::qr(text);
-    let n = rows.len() as f32;
-    div().flex_none().p(px(2. * m)).bg(gpui::white()).rounded(px(6.)).border_1().border_color(alpha(color::foreground(), 0.1)).size(px((n + 4.) * m + 2.))
-        .child(div().size(px(n * m)).flex().flex_col().children(rows.into_iter().map(|r| div().h(px(m)).flex().children(r.into_iter().map(|on| div().size(px(m)).when(on, |d| d.bg(gpui::black())))))))
-}
-
-/// A Durable Objects region's name.
-pub fn region_name(r: &str) -> String {
-    match r {
-        "enam" => tr("北美东部", "Eastern North America"), "wnam" => tr("北美西部", "Western North America"), "sam" => tr("南美", "South America"),
-        "weur" => tr("西欧", "Western Europe"), "eeur" => tr("东欧", "Eastern Europe"), "apac" => tr("亚太", "Asia-Pacific"), "oc" => tr("大洋洲", "Oceania"),
-        "afr" => tr("非洲", "Africa"), "me" => tr("中东", "Middle East"), _ => tr("自动", "Automatic"),
-    }.to_string()
-}
-
 /// Connected before, the session gone (signed out here, or this device removed on another): the address and connecting again.
 pub fn disconnected(srv: &OwnServer, s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
     let g = geo();
@@ -299,75 +353,6 @@ pub fn disconnected(srv: &OwnServer, s: &CloudStatus, on: &OnAct, inputs: Option
         return page.child(address_card(&srv.base, srv.cloudflare, on, connect, false, false));
     }
     page.child(setup(&CloudStatus { setup: s.setup.clone(), known: s.known.clone(), ..Default::default() }, on, inputs))
-}
-
-/// 断开连接 in place of 退出登录 and 注销账号: a server of one's own has no account to delete.
-pub fn footer(on: &OnAct) -> Div {
-    let row = Item::new(tr("断开连接", "Disconnect").to_string())
-        .description(Some(if crate::cloud::web_client() { tr("这个浏览器不再和这台服务器同步，这里的副本和登录信息都会清除，服务器上的文件夹都还在。服务器和其他设备不受影响。", "This browser stops syncing with the server, and its copies and session here are cleared; your folders stay on the server. The server and other devices are unaffected.") } else if phone_like() { tr("这台设备不再和这台服务器同步，文件都会保留。服务器和其他设备不受影响。", "This device stops syncing with the server; its files stay. The server and other devices are unaffected.") } else { tr("这台电脑不再和这台服务器同步，文件都会保留。服务器和其他设备不受影响；要删除服务器，在 Cloudflare 里删掉这个 Worker。", "This computer stops syncing with the server; its files stay. The server and other devices are unaffected; to remove the server, delete its Worker in Cloudflare.") }.to_string()))
-        .child(Button::outline("sync-own-disconnect").sized(ButtonSize::Sm).label(tr("断开连接", "Disconnect")).on_click(send(on, Act::SignOut)));
-    group("sync-own-footer", None, vec![div().w_full().child(row).into_any_element()])
-}
-
-// ---- the text boxes (one set for the app: a page drawn again keeps what was typed)
-
-/// Which box.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Input { Connect, Token, Domain }
-
-struct Boxes { connect: Entity<crate::input::TextField>, token: Entity<crate::input::TextField>, domain: Entity<crate::input::TextField>, _subs: Vec<Subscription> }
-impl Global for Boxes {}
-
-impl Boxes {
-    fn of(&self, i: Input) -> &Entity<crate::input::TextField> { match i { Input::Connect => &self.connect, Input::Token => &self.token, Input::Domain => &self.domain } }
-}
-
-/// What's typed in box `i` (empty before the page made them).
-pub fn text(i: Input, cx: &App) -> String { cx.try_global::<Boxes>().map(|b| b.of(i).read(cx).text.clone()).unwrap_or_default() }
-
-/// Empties box `i` (the token once used: it waits in the keychain, not on the page).
-pub fn clear(i: Input, cx: &mut App) { if let Some(e) = cx.try_global::<Boxes>().map(|b| b.of(i).clone()) { e.update(cx, |f, cx| f.set_text("", cx)) } }
-
-/// The boxes, made the first time; ↩ in one connects or deploys.
-pub fn inputs(cx: &mut Context<Workspace>) -> Inputs {
-    if !cx.has_global::<Boxes>() {
-        let field = |placeholder: &'static str, mono: bool, cx: &mut Context<Workspace>| cx.new(|cx| { let mut f = crate::input::TextField::new(placeholder, cx); f.placeholder_color = color::muted_foreground(); f.mono = mono; f });
-        let connect = field(tr("https://…/pair#…", "https://…/pair#…"), true, cx);
-        let token = field(tr("Cloudflare API 令牌", "Cloudflare API token"), true, cx);
-        let domain = field(tr("sync.example.com", "sync.example.com"), false, cx);
-        let submit = |act: Act| move |_: &mut Workspace, _: Entity<crate::input::TextField>, ev: &crate::input::TextFieldEvent, cx: &mut Context<Workspace>| {
-            if *ev != crate::input::TextFieldEvent::Submit { return }
-            match act {
-                Act::Connect => { let t = text(Input::Connect, cx); if !t.trim().is_empty() { Cloud::connect(&t, cx) } }
-                _ => {
-                    let (t, d) = (text(Input::Token, cx), text(Input::Domain, cx));
-                    if t.trim().is_empty() { return }
-                    match Cloud::status(cx).setup.clone() { Some(Setup::Token { recover: Some(base), .. }) => Cloud::recover(Some(&t), &base, cx), _ => Cloud::deploy(&t, Some(d.trim().to_string()).filter(|d| !d.is_empty()), cx) }
-                    clear(Input::Token, cx)
-                }
-            }
-        };
-        let subs = vec![cx.subscribe(&connect, submit(Act::Connect)), cx.subscribe(&token, submit(Act::Deploy)), cx.subscribe(&domain, submit(Act::Deploy))];
-        cx.set_global(Boxes { connect, token, domain, _subs: subs });
-    }
-    let b = cx.global::<Boxes>();
-    let boxed = |id: &'static str, e: &Entity<crate::input::TextField>| crate::design::Field::new(id).w_full().child(div().flex_1().min_w_0().flex().child(e.clone())).into_any_element();
-    let f = cx.try_global::<Flow>().cloned().unwrap_or_default();
-    Inputs { connect: boxed("sync-own-connect-field", &b.connect), token: boxed("sync-own-token-field", &b.token), domain: boxed("sync-own-domain-field", &b.domain), connect_open: f.connect_open, domain_open: f.domain_open }
-}
-
-// ---- what's open on the page, and the token taken off the clipboard
-
-/// 已经有服务器？ and 使用自己的域名… opened; the last clipboard text tried as a token (not tried twice).
-#[derive(Clone, Default)]
-pub struct Flow { pub connect_open: bool, pub domain_open: bool, tried: String }
-impl Global for Flow {}
-
-/// Opens the connect box or the domain box.
-pub fn open(i: Input, cx: &mut App) {
-    let mut f = cx.try_global::<Flow>().cloned().unwrap_or_default();
-    match i { Input::Connect => f.connect_open = true, Input::Domain => f.domain_open = true, Input::Token => {} }
-    cx.set_global(f)
 }
 
 /// The clipboard's text, once, when Quiet comes back to the front while Cloudflare's token page is out:

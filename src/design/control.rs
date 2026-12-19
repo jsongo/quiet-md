@@ -3,8 +3,8 @@
 //!
 //! ```ignore
 //! Checkbox::new(done)
-//! Switch::new(on).disabled(!can)
-//! Segmented::new().child(Segment::new("asc", "A → Z").selected(asc).on_click(…)).child(…)
+//! Switch::new("wrap", on).disabled(!can)
+//! Segmented::new("order").child(Segment::new("asc", "A → Z").selected(asc).on_click(…)).child(…)
 //! ```
 
 use super::base::{element, icon, label, under};
@@ -12,16 +12,27 @@ use super::{Pointer, color, geo, shadow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+/// `aria-invalid` on a choice control (corners `r`): a `destructive` edge (`/50` in the dark) unless
+/// it is on, and a 3pt `destructive/20` (`/40`) ring round its border.
+fn invalid(d: Div, r: f32, on: bool) -> Div {
+    let dark = crate::theme::dark();
+    let ring = super::alpha(color::destructive(), if dark { 0.4 } else { 0.2 });
+    d.relative().when(!on, |d| d.border_color(if dark { super::alpha(color::destructive(), 0.5) } else { color::destructive() }))
+        .child(super::focus::halo(r, true, ring, super::focus::RING_W))
+}
+
 /// The checkbox: 16pt, corners 4, on an `input` hairline with shadow-xs; on, `primary` with a 14pt
 /// `primary-foreground` tick (`[&>svg]:size-3.5`).
 #[derive(IntoElement)]
-pub struct Checkbox { base: Div, on: bool, partial: bool, disabled: bool }
+pub struct Checkbox { base: Div, on: bool, partial: bool, disabled: bool, invalid: bool }
 impl Styled for Checkbox { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Checkbox {
-    pub fn new(on: bool) -> Self { Checkbox { base: div(), on, partial: false, disabled: false } }
+    pub fn new(on: bool) -> Self { Checkbox { base: div(), on, partial: false, disabled: false, invalid: false } }
     /// Some of a set checked (`data-state=indeterminate`): filled like on, a dash for the tick.
     pub fn partial(mut self, on: bool) -> Self { self.partial = on; self }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    /// `aria-invalid` (a required box left unticked).
+    pub fn invalid(mut self, on: bool) -> Self { self.invalid = on; self }
 }
 impl RenderOnce for Checkbox {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
@@ -29,9 +40,11 @@ impl RenderOnce for Checkbox {
         let mut d = self.base;
         let caller = std::mem::take(d.style());
         let d = d.size(px(g.checkbox)).flex_none().flex().items_center().justify_center().rounded(px(g.checkbox_r)).when(self.disabled, |d| d.opacity(0.5));
-        let mut d = if self.on { d.bg(color::primary()).child(icon("todo-check", 14., color::primary_foreground())) }
+        let d = if self.on { d.bg(color::primary()).child(icon("todo-check", 14., color::primary_foreground())) }
             else if self.partial { d.bg(color::primary()).child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(color::primary_foreground())) }
             else { d.border_1().border_color(color::input()).bg(color::field()).shadow(shadow::xs()) };
+        let filled = self.on || self.partial;
+        let mut d = if self.invalid { invalid(d, g.checkbox_r, filled) } else { d };
         d.style().refine(&caller);
         d
     }
@@ -41,17 +54,19 @@ impl RenderOnce for Checkbox {
 /// off (`input/80` in the dark); the thumb `background`, in the dark `foreground` off and
 /// `primary-foreground` on.
 #[derive(IntoElement)]
-pub struct Switch { base: Div, on: bool, disabled: bool, key: Option<ElementId> }
+pub struct Switch { base: Div, on: bool, disabled: bool, invalid: bool, key: ElementId }
 impl Styled for Switch { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Switch {
-    pub fn new(on: bool) -> Self { Switch { base: div(), on, disabled: false, key: None } }
+    /// A switch that slides to a new state where it is (shadcn's `transition-all`) rather than
+    /// jumping: it remembers its last state under `key` and eases the thumb and the track over
+    /// `SLIDE` when it flips.
+    pub fn new(key: impl Into<ElementId>, on: bool) -> Self { Switch { base: div(), on, disabled: false, invalid: false, key: key.into() } }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
-    /// Slides to a new state where it is (shadcn's `transition-all`) rather than jumping: the switch
-    /// remembers its last state under `key` and eases the thumb and the track over `SLIDE` when it flips.
-    pub fn keyed(mut self, key: impl Into<ElementId>) -> Self { self.key = Some(key.into()); self }
+    /// `aria-invalid`.
+    pub fn invalid(mut self, on: bool) -> Self { self.invalid = on; self }
 }
 
-/// How long a keyed switch takes to slide (Radix's thumb `transition-transform`, about 150ms).
+/// How long a switch takes to slide (the thumb's `transition-transform`, about 150ms).
 const SLIDE: std::time::Duration = std::time::Duration::from_millis(150);
 
 fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
@@ -63,20 +78,18 @@ impl RenderOnce for Switch {
         let (g, dark, on) = (geo(), crate::theme::dark(), self.on);
         let thumb_of = |on: bool| if !dark { color::popover() } else if on { color::primary_foreground() } else { color::foreground() };
         let track_of = |on: bool| if on { color::primary() } else { color::switch_off() };
-        // 0 off, 1 on; a keyed switch that just flipped is part way there
-        let t = match self.key {
-            Some(key) => {
-                // when it last flipped; none: at rest (a browser's clock starts at 0, so no "SLIDE ago")
-                let st = window.use_keyed_state((key, "switch"), cx, |_, _| (on, None::<web_time::Instant>));
-                let (was, at) = *st.read(cx);
-                let at = if was != on { let now = web_time::Instant::now(); st.update(cx, |s, _| *s = (on, Some(now))); Some(now) } else { at };
-                let k = at.map_or(1., |at| (at.elapsed().as_secs_f32() / SLIDE.as_secs_f32()).min(1.));
-                if k < 1. { window.request_animation_frame(); }
-                // ease-out, as Radix's default easing reads
-                let e = 1. - (1. - k) * (1. - k);
-                if on { e } else { 1. - e }
-            }
-            None => if on { 1. } else { 0. },
+        // 0 off, 1 on; one that just flipped is part way there
+        let t = {
+            // when it last flipped; none: at rest (a browser's clock starts at 0, so no "SLIDE ago")
+            let st = window.use_keyed_state((self.key, "switch"), cx, |_, _| (on, None::<web_time::Instant>));
+            let (was, at) = *st.read(cx);
+            let now = cx.background_executor().now();
+            let at = if was != on { st.update(cx, |s, _| *s = (on, Some(now))); Some(now) } else { at };
+            let k = at.map_or(1., |at| (now.duration_since(at).as_secs_f32() / SLIDE.as_secs_f32()).min(1.));
+            if k < 1. { window.request_animation_frame(); }
+            // ease-out, as Radix's default easing reads
+            let e = 1. - (1. - k) * (1. - k);
+            if on { e } else { 1. - e }
         };
         let travel = g.switch_w - 2. - g.thumb;
         let h = track_h(g.switch_h, g.thumb, window.scale_factor());
@@ -84,9 +97,11 @@ impl RenderOnce for Switch {
         let caller = std::mem::take(d.style());
         // Touch: the Taptic Engine ticks as it is thrown.
         let off = self.disabled;
-        let mut d = d.on_mouse_down(MouseButton::Left, move |_, _, _| if !off { crate::phone::haptic(crate::phone::Haptic::Selection) }).flex_none().w(px(g.switch_w)).h(px(h)).px(px(1.)).rounded_full().flex().items_center()
+        let d = d.on_mouse_down(MouseButton::Left, move |_, _, _| if !off { crate::platform::haptic(crate::platform::Haptic::Selection) }).flex_none().w(px(g.switch_w)).h(px(h)).px(px(1.)).rounded_full().flex().items_center()
             .bg(mix(track_of(false), track_of(true), t)).shadow(shadow::xs()).when(self.disabled, |d| d.opacity(0.5))
             .child(div().ml(px(travel * t)).size(px(g.thumb)).rounded_full().bg(mix(thumb_of(false), thumb_of(true), t)));
+        // `border border-transparent` in place of the 1pt inset, so `aria-invalid` can colour it
+        let mut d = if self.invalid { invalid(d.px_0().border_1(), h / 2., false) } else { d };
         d.style().refine(&caller);
         d
     }
@@ -101,21 +116,21 @@ fn track_h(nominal: f32, thumb: f32, s: f32) -> f32 {
     ((thumb * s).round() + 2. * clear) / s
 }
 
-/// A segmented control's track (`TabsList`: `muted`, `rounded-lg`, p-[3px], h-9); its segments are
-/// `Segment`s.
+/// A segmented control's track (`TabsList`: `muted`, `rounded-lg`, p-[3px], h-9; `line`, clear with a
+/// 2pt underline under the picked one); its segments are `Segment`s. One tab stop for the track
+/// (Base UI's `Tabs`, `focus::Roving`): ← → move the focus, ↩ / space pick (`activateOnFocus` is
+/// off). Its id must be unique among its siblings.
 #[derive(IntoElement)]
-pub struct Segmented { base: Div, name: Option<ElementId> }
+pub struct Segmented { base: Div, id: ElementId, line: bool }
 impl Styled for Segmented { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl ParentElement for Segmented { fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) { self.base.extend(elements) } }
-impl Default for Segmented { fn default() -> Self { Self::new() } }
 impl Segmented {
-    pub fn new() -> Self { Segmented { base: div(), name: None } }
-    /// One tab stop for the track, the arrows moving the pick (Radix's `Tabs`, `focus::Roving`);
-    /// needs a name unique among its siblings.
-    pub fn named(mut self, id: impl Into<ElementId>) -> Self { self.name = Some(id.into()); self }
+    pub fn new(id: impl Into<ElementId>) -> Self { Segmented { base: div(), id: id.into(), line: false } }
+    /// `variant="line"`: no track; the picked segment underlined in `foreground`, gap-1.
+    pub fn line(mut self) -> Self { self.line = true; self }
     /// A track of `opts` with `picked` raised, each segment `(id, i)`.
     pub fn of(id: &'static str, opts: &[&str], picked: usize) -> Self {
-        let mut t = Self::new().named(id);
+        let mut t = Self::new(id);
         for (i, o) in opts.iter().enumerate() { t = t.child(Segment::new((id, i), o.to_string()).selected(i == picked)); }
         t
     }
@@ -125,21 +140,46 @@ impl RenderOnce for Segmented {
         let g = geo();
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.flex_none().h(px(g.seg_h)).p(px(g.seg_pad)).rounded(px(g.seg_r)).bg(color::muted()).flex().items_center();
+        let mut d = d.flex_none().h(px(g.seg_h)).p(px(g.seg_pad)).flex().items_center()
+            .when(!self.line, |d| d.rounded(px(g.seg_r)).bg(color::muted())).when(self.line, |d| d.gap(px(4.)));
         d.style().refine(&caller);
-        match self.name { Some(id) => super::focus::Roving::new(id, d).picks().into_any_element(), None => d.into_any_element() }
+        let d = super::focus::Roving::new(self.id, d).across().into_any_element();
+        if self.line { Line(d).into_any_element() } else { d }
     }
 }
 
-/// One segment (`TabsTrigger`: the track's height less 1, `rounded-md`, px-2, gap-1.5, a clear 1pt
-/// border; `foreground/60`, `muted-foreground` in the dark, `foreground` under the pointer). Picked:
-/// `background` with shadow-sm and `foreground`; in the dark `input/30` on an `input` border.
+thread_local! {
+    /// A `line` track being laid out: its segments draw the underline.
+    static LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// A `line` track's content: the segments inside know.
+struct Line(AnyElement);
+impl Element for Line {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let was = LINE.with(|l| l.replace(true));
+        let l = self.0.request_layout(window, cx);
+        LINE.with(|l| l.set(was));
+        (l, ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) { self.0.prepaint(window, cx); }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) { self.0.paint(window, cx) }
+}
+
+/// One segment (`TabsTrigger`: the track's height less 1, `rounded-md`, px-2 (pl-1.5 with a glyph
+/// before a label), gap-1.5, a clear 1pt border; `foreground/60`, `muted-foreground` in the dark,
+/// `foreground` under the pointer). Picked: `background` with shadow-sm and `foreground`; in the dark
+/// `input/30` on an `input` border; in a `line` track, clear with a 2pt `foreground` underline. With
+/// the keyboard on it, a `ring` border and the ring.
 #[derive(IntoElement)]
 pub struct Segment { base: Stateful<Div>, label: SharedString, icon: Option<SharedString>, selected: bool, disabled: bool, pick: Option<super::focus::Pick> }
 element!(Segment);
 impl Segment {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self { Segment { base: div().id(id), label: label.into(), icon: None, selected: false, disabled: false, pick: None } }
-    /// Its click, which the arrow keys also run when they move onto it in a named track.
+    /// Its click (a pointer's, or ↩ / space with the keyboard on it).
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         let f: super::focus::Pick = std::rc::Rc::new(f);
         let g = f.clone();
@@ -154,16 +194,20 @@ impl Segment {
 }
 impl RenderOnce for Segment {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (g, on, t, ic, off, dark) = (geo(), self.selected, self.label, self.icon, self.disabled, crate::theme::dark());
+        let (g, on, t, ic, off, dark, line) = (geo(), self.selected, self.label, self.icon, self.disabled, crate::theme::dark(), LINE.with(|l| l.get()));
         let fg = if on { color::foreground() } else if dark { color::muted_foreground() } else { super::alpha(color::foreground(), 0.6) };
         let pick = self.pick;
+        // `has-data-[icon=inline-start]:pl-1.5`
+        let pl = if ic.is_some() && !t.is_empty() { 6. } else { 8. };
         under(self.base, |d| {
-            let d = super::focus::member(d, g.button_r, on, off, pick, window, cx);
-            let d = d.flex_1().h(px(g.seg_h - 2. * g.seg_pad - 1.)).px(px(8.)).flex().items_center().justify_center().gap(px(6.)).rounded(px(g.button_r)).border_1().border_color(gpui::transparent_black())
+            let d = d.flex_1().h(px(g.seg_h - 2. * g.seg_pad - 1.)).pl(px(pl)).pr(px(8.)).flex().items_center().justify_center().gap(px(6.)).rounded(px(g.button_r)).border_1().border_color(gpui::transparent_black())
                 .whitespace_nowrap().text_size(px(g.text)).text_color(fg).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_control())
                 .when_some(ic, |d, n| d.child(icon(&n, 16., fg))).when(!t.is_empty(), |d| d.child(label(t)));
-            if !on { return d.when(!off, |d| d.hover(|s| s.text_color(color::foreground()))) }
-            if dark { d.bg(super::alpha(color::input(), 0.3)).border_color(color::input()) } else { d.bg(color::background()).shadow(shadow::sm()) }
+            let d = if !on { d.when(!off, |d| d.hover(|s| s.text_color(color::foreground()))) }
+                else if line { d.relative().child(div().absolute().left_0().right_0().bottom(px(-5.)).h(px(2.)).bg(color::foreground())) }
+                else if dark { d.bg(super::alpha(color::input(), 0.3)).border_color(color::input()) } else { d.bg(color::background()).shadow(shadow::sm()) };
+            // after the picked border, so the keyboard's `ring` border wins
+            super::focus::member_with(d, g.button_r, true, on, off, pick, window, cx)
         })
     }
 }
@@ -171,22 +215,43 @@ impl RenderOnce for Segment {
 /// A radio (`RadioGroupItem`: a 16pt disc on an `input` hairline, `input/30` in the dark; picked,
 /// `primary` with an 8pt `primary-foreground` dot). The caller's row takes the click.
 #[derive(IntoElement)]
-pub struct Radio { base: Div, on: bool, disabled: bool }
+pub struct Radio { base: Div, on: bool, disabled: bool, invalid: bool }
 impl Styled for Radio { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Radio {
-    pub fn new(on: bool) -> Self { Radio { base: div(), on, disabled: false } }
+    pub fn new(on: bool) -> Self { Radio { base: div(), on, disabled: false, invalid: false } }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    /// `aria-invalid`.
+    pub fn invalid(mut self, on: bool) -> Self { self.invalid = on; self }
 }
 impl RenderOnce for Radio {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let g = geo();
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.size(px(g.checkbox)).flex_none().flex().items_center().justify_center().rounded_full().border_1()
+        let d = d.size(px(g.checkbox)).flex_none().flex().items_center().justify_center().rounded_full().border_1()
             .bg(if self.on { color::primary() } else { color::field() }).border_color(if self.on { color::primary() } else { color::input() }).when(self.disabled, |d| d.opacity(0.5))
             .when(self.on, |d| d.child(div().size(px(8.)).rounded_full().bg(color::primary_foreground())));
+        let mut d = if self.invalid { invalid(d, g.checkbox / 2., self.on) } else { d };
         d.style().refine(&caller);
         d
+    }
+}
+
+/// Radios one under another (`RadioGroup`: grid gap-3): one tab stop, the picked one (else the
+/// first); ← → ↑ ↓ move the focus and pick (Base UI's radio takes the focus by picking), space picks.
+/// Its children are rows of a `Radio` and its label, each a `focus::focusable(..).picked(on).space_only()`.
+#[derive(IntoElement)]
+pub struct RadioGroup { base: Div, id: ElementId }
+impl Styled for RadioGroup { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
+impl ParentElement for RadioGroup { fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) { self.base.extend(elements) } }
+impl RadioGroup { pub fn new(id: impl Into<ElementId>) -> Self { RadioGroup { base: div(), id: id.into() } } }
+impl RenderOnce for RadioGroup {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let mut d = self.base;
+        let caller = std::mem::take(d.style());
+        let mut d = d.flex().flex_col().gap(px(12.));
+        d.style().refine(&caller);
+        super::focus::Roving::new(self.id, d).picks()
     }
 }
 
@@ -224,17 +289,20 @@ impl RenderOnce for Swatch {
 }
 
 /// shadcn's `Slider`: a 6pt `muted` track, the part up to the value `primary`, a 16pt thumb
-/// (`background` on a `primary` hairline, shadow-sm) with a 4pt `ring/50` halo under the pointer
-/// and while the keyboard has it. It draws `value` (0–1); the caller turns presses and drags on it
+/// (`bg-white` in both looks on a `primary` hairline, shadow-sm) with a 4pt `ring/50` halo under the
+/// pointer and while the keyboard has it (`ring-4`). `vertical`: upright, at least 160 tall, the value
+/// rising from the foot. It draws `value` (0–1); the caller turns presses and drags on it
 /// into a value. `mixed`: no value to show (a selection that differs), so no range. With `keys`
 /// it is in the tab order and takes Radix's keys.
 #[derive(IntoElement)]
-pub struct Slider { base: Stateful<Div>, value: f32, mixed: bool, disabled: bool, keys: Option<(f32, SliderChange)> }
+pub struct Slider { base: Stateful<Div>, value: f32, mixed: bool, disabled: bool, vertical: bool, keys: Option<(f32, SliderChange)> }
 /// What a slider's keys set it to (0–1).
 pub type SliderChange = std::rc::Rc<dyn Fn(f32, &mut Window, &mut App)>;
 element!(Slider);
 impl Slider {
-    pub fn new(id: impl Into<ElementId>, value: f32) -> Self { Slider { base: div().id(id), value: value.clamp(0., 1.), mixed: false, disabled: false, keys: None } }
+    pub fn new(id: impl Into<ElementId>, value: f32) -> Self { Slider { base: div().id(id), value: value.clamp(0., 1.), mixed: false, disabled: false, vertical: false, keys: None } }
+    /// `data-vertical`: min-h-40, a w-1.5 track; the caller turns a pointer's y into the value.
+    pub fn vertical(mut self) -> Self { self.vertical = true; self }
     pub fn mixed(mut self, on: bool) -> Self { self.mixed = on; self }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
     /// The keyboard (Radix's Slider): in the tab order, the ring round the thumb; ← ↓ and → ↑ move
@@ -281,19 +349,25 @@ impl RenderOnce for Slider {
                     cx.stop_propagation();
                 });
         }
-        let t = SLIDER_THUMB;
+        let (t, up) = (SLIDER_THUMB, self.vertical);
         let halo = BoxShadow { color: color::focus_ring(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false };
-        let mut thumb_sh = shadow::sm();
+        let mut thumb_sh = shadow::sm_rest();
         let mut hover_sh = vec![halo];
         hover_sh.append(&mut thumb_sh.clone());
         let group = SharedString::from("design-slider");
-        under(self.base, |d| d.relative().w_full().h(px(t)).flex().items_center().group(group.clone()).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_control())
-            .child(div().w_full().h(px(6.)).rounded_full().bg(color::muted()).overflow_hidden()
-                .when(!mixed, |d| d.child(div().h_full().w(relative(v)).rounded_full().bg(color::primary()))))
-            // the thumb's centre runs from half a thumb in to half a thumb short of the end
-            .child(div().absolute().top_0().left(relative(v)).ml(px(-t * v)).size(px(t)).rounded_full().border_1().border_color(color::primary()).bg(color::background())
-                .shadow(std::mem::take(&mut thumb_sh)).when(!off, |d| d.group_hover(group, move |s| s.shadow(hover_sh.clone())))
-                .when(ringed, |d| d.child(super::focus::ring(t / 2.)))))
+        // `bg-white` in the dark look too, so its shadow-sm stays
+        let thumb = div().absolute().size(px(t)).rounded_full().border_1().border_color(color::primary()).bg(super::hex(super::neutral::N0))
+            .shadow(std::mem::take(&mut thumb_sh)).when(!off, |d| d.group_hover(group.clone(), move |s| s.shadow(hover_sh.clone())))
+            .when(ringed, |d| d.child(super::focus::halo(t / 2., true, color::focus_ring(), 4.)));
+        // the thumb's centre runs from half a thumb in to half a thumb short of the end
+        let thumb = if up { thumb.left_0().top(relative(1. - v)).mt(px(-t * (1. - v))) } else { thumb.top_0().left(relative(v)).ml(px(-t * v)) };
+        let track = div().rounded_full().bg(color::muted()).overflow_hidden().flex();
+        let track = if up { track.relative().w(px(6.)).when(!mixed, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(relative(v)).rounded_full().bg(color::primary()))) }
+            else { track.w_full().h(px(6.)).when(!mixed, |d| d.child(div().h_full().w(relative(v)).rounded_full().bg(color::primary()))) };
+        // upright, the track stretches the box's height
+        under(self.base, |d| d.relative().flex().justify_center().when(!up, |d| d.items_center()).group(group).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_control())
+            .when(up, |d| d.w(px(t)).min_h(px(160.))).when(!up, |d| d.w_full().h(px(t)))
+            .child(track).child(thumb))
     }
 }
 

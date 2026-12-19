@@ -1,4 +1,5 @@
-//! The recovery key and the optional recovery password (cloud-e2ee.md §6.2, §6.4).
+//! The recovery key (cloud-e2ee.md §6.2), read back from its code: the one way left into an encrypted
+//! folder no device has the keys for, so it can be made plaintext (cloud-e2ee-removal.md).
 //!
 //! The recovery key is shown as a code of 28 Crockford Base32 characters in 7 groups of four
 //! (`ABCD-EFGH-…`), the same in every interface language: 128 random bits and a 12-bit check.
@@ -13,9 +14,9 @@ use bip39::{Language, Mnemonic};
 use sha2::Digest;
 use zeroize::Zeroizing;
 
-/// The recovery key: 32 bytes, and the code they came from when made from one.
+/// The recovery key: 32 bytes, and the code they came from when made from one (only the tests show it again).
 #[derive(Clone)]
-pub struct RecoveryKey(Secret, Option<Zeroizing<[u8; 16]>>);
+pub struct RecoveryKey(Secret, #[cfg_attr(not(any(test, feature = "e2ee-fixtures")), allow(dead_code))] Option<Zeroizing<[u8; 16]>>);
 
 /// Crockford's Base32: digits and capitals without I, L, O, U.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -23,18 +24,18 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub const CODE_LEN: usize = 28;
 
 impl RecoveryKey {
-    /// A new recovery key, for showing as a code.
+    /// A new recovery key, as 0.2.8–0.2.13 made them (the tests' encrypted libraries).
+    #[cfg(any(test, feature = "e2ee-fixtures"))]
     pub fn generate() -> RecoveryKey { Self::from_code_bytes(super::random::<16>()) }
-    /// 32 random bytes, never shown (the escrow key).
-    pub fn random() -> RecoveryKey { RecoveryKey(super::secret(), None) }
     pub fn from_bytes(b: [u8; 32]) -> RecoveryKey { RecoveryKey(Zeroizing::new(b), None) }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "e2ee-fixtures"))]
     pub fn from_code_bytes_for_test(c: [u8; 16]) -> RecoveryKey { Self::from_code_bytes(c) }
     fn from_code_bytes(c: [u8; 16]) -> RecoveryKey { RecoveryKey(hkdf::<32>(&c, b"", b"quiet/e2ee/1/recovery/code"), Some(Zeroizing::new(c))) }
     pub fn bytes(&self) -> &[u8; 32] { &self.0 }
 
     /// The code, `XXXX-XXXX-…` (7 groups); `None` for a key that wasn't made from one (an old
     /// one read from its words, the escrow key).
+    #[cfg(any(test, feature = "e2ee-fixtures"))]
     pub fn code(&self) -> Option<String> {
         let c = self.1.as_ref()?;
         let check = sha2::Sha256::digest(&c[..]);
@@ -46,6 +47,7 @@ impl RecoveryKey {
     }
 
     /// The 24 words of a key made before codes (tests; nothing shows them any more).
+    #[cfg(any(test, feature = "e2ee-fixtures"))]
     pub fn words(&self, chinese: bool) -> Vec<String> {
         let lang = if chinese { Language::SimplifiedChinese } else { Language::English };
         Mnemonic::from_entropy_in(lang, &*self.0).expect("32 bytes make 24 words").words().map(String::from).collect()
@@ -113,7 +115,8 @@ fn split(text: &str) -> Vec<String> {
     out
 }
 
-/// The password's Argon2id parameters, kept beside its boxes so they can be raised later.
+/// The recovery password's Argon2id parameters, as the device log names them (the password itself is
+/// no longer taken: the recovery code is the way in).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PasswordParams {
     /// KiB of memory.
@@ -122,29 +125,4 @@ pub struct PasswordParams {
     pub p: u32,
     #[serde(with = "super::b64::serde_bytes")]
     pub salt: Vec<u8>,
-}
-
-impl PasswordParams {
-    /// m = 128 MiB, t = 3, p = 1 (§6.4), a fresh salt.
-    pub fn new() -> PasswordParams { PasswordParams { m: 128 * 1024, t: 3, p: 1, salt: super::random::<16>().to_vec() } }
-}
-
-impl Default for PasswordParams { fn default() -> Self { PasswordParams::new() } }
-
-/// The shortest password taken (§6.4; the interface also asks for zxcvbn ≥ 3).
-pub const MIN_PASSWORD: usize = 12;
-
-/// The password's recipient key ([`password_key`]'s).
-pub fn password_recipient(password: &str, p: &PasswordParams) -> Result<xwing::PrivateKey> { Ok(password_key(password, p)?.recipient()) }
-
-/// The key a recovery password stands for: Argon2id(password) as a held key's 32 bytes, so it is
-/// a recipient of the root keys and signs (only `AddDevice`, see the device log) like the escrow key.
-pub fn password_key(password: &str, p: &PasswordParams) -> Result<RecoveryKey> {
-    if password.chars().count() < MIN_PASSWORD { return fail("the password is too short") }
-    if p.m < 19 * 1024 || p.t < 2 || p.salt.len() < 16 { return fail("parameters weaker than allowed") }
-    let params = argon2::Params::new(p.m, p.t, p.p, Some(32)).map_err(|e| Error(format!("Argon2 parameters: {e}")))?;
-    let a = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-    let mut seed = Zeroizing::new([0u8; 32]);
-    a.hash_password_into(password.as_bytes(), &p.salt, &mut *seed).map_err(|e| Error(format!("Argon2: {e}")))?;
-    Ok(RecoveryKey::from_bytes(*seed))
 }

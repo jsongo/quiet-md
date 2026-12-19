@@ -18,7 +18,7 @@
 
 use super::*;
 use crate::board::action::BoardAction;
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::design::toolbar::TOOLBAR_H;
 use crate::design::{self, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover, Segment, Segmented};
 use crate::board::app_state::{BoxSelectionMode, InputDevice};
@@ -105,12 +105,12 @@ pub(crate) fn main_menu(me: &BoardView, window: &mut Window, cx: &mut Context<Bo
                 super::colors::CANVAS_BACKGROUND_PICKS, BoardAction::ViewBackgroundColor, me.elements(), window, cx)));
         // 4 under the bar, left edges aligned (shadcn's `sideOffset`)
         let sub = prefs_open.then(|| {
-            let top = PREFS_ROW.with(|r| r.get()).map_or(0., |(row, menu)| f32::from(row.top() - menu.top()) - design::menu::PAD);
-            design::beside_in(crate::design::menu_w::MD, top, design::menu::SIDE_OFFSET, preferences(me, cx))
+            let top = PREFS_ROW.with(|r| r.get()).map_or(0., |(row, menu)| f32::from(row.top() - menu.top()) - design::menu::SUB_RISE);
+            design::beside_in(crate::design::menu_w::MD, top, design::menu::SUB_GAP, preferences(me, cx))
         });
         if sub.is_none() { SUB.with(|b| b.set(None)); }
         let menu = div().relative().child(menu).children(sub);
-        col = col.child(div().absolute().top(px(TOOLBAR_H + design::menu::SIDE_OFFSET)).left_0().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(3)));
+        col = col.child(div().absolute().top(px(TOOLBAR_H + design::menu::SIDE_OFFSET)).left_0().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::DIALOG)));
     }
     col
 }
@@ -124,7 +124,7 @@ fn preferences(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement 
     let run = |act: BoardAction| cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| me.run(act.clone(), window, cx));
     let back = { let board = cx.entity().downgrade(); move |_: &mut Window, cx: &mut App| { let _ = board.update(cx, |_, cx| set_pop(Some(Pop::MainMenu), cx)); } };
     let radio = |id: &'static str, label: &'static str, choices: [(&'static str, BoardAction, bool); 2]| {
-        let mut seg = Segmented::new();
+        let mut seg = Segmented::new(id);
         for (i, (l, act, on)) in choices.into_iter().enumerate() { seg = seg.child(Segment::new((id, i), l).selected(on).on_click(run(act))); }
         div().id(id).relative().children(crate::devtools::anchor_probe(id)).h(px(design::menu::ROW_H)).px(px(design::geo().menu_row_px)).flex().items_center().justify_between().gap(px(design::geo().menu_gap))
             .child(div().text_color(design::color::foreground()).child(label)).child(seg)

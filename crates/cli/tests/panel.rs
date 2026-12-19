@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use fdl_core::model::{Document, RichText};
-use fdl_core::store::Store;
+use fdl_core::api::doc::model::{Document, RichText};
+use fdl_core::api::library::store::Store;
 use serde_json::{Value, json};
 
 struct App { child: Child, input: ChildStdin, output: BufReader<ChildStdout>, origin: String, token: String, lib: PathBuf, n: u64 }
@@ -23,11 +23,11 @@ impl App {
         let lib = std::env::temp_dir().join(format!("quiet-panel-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&lib);
         let mut store = Store::open_at(lib.clone()).unwrap();
-        let blocks = fdl_core::paste::markdown_to_blocks("# Goals\nShip the panel.", fdl_core::paste::Off { file: true, ..Default::default() });
+        let blocks = fdl_core::api::convert::paste::markdown_to_blocks("# Goals\nShip the panel.", fdl_core::api::convert::paste::Off { file: true, ..Default::default() });
         store.create_from(&Document { title: RichText::plain("Plan"), blocks, ..Default::default() }).unwrap();
         drop(store);
         // This process's start of the folder's history goes on in the background: its files would be news to the panel.
-        fdl_core::objects::settle(&lib);
+        fdl_core::api::sync::objects::settle(&lib);
         let web = lib.join("web-build");
         std::fs::create_dir_all(&web).unwrap();
         std::fs::write(web.join("quiet_md.js"), "export default 1").unwrap();
@@ -266,7 +266,7 @@ fn locks_the_real_lock_file() {
     let (b, _, _) = boot(&app);
     // The server runs with QUIET_MD_HOME: its local data is that home's temporary one (`local_data_dir` there).
     let home = app.lib.canonicalize().unwrap_or_else(|_| app.lib.clone());
-    let local = std::env::temp_dir().join("quiet-md-local").join("homes").join(fdl_core::store::library_key(&home));
+    let local = std::env::temp_dir().join("quiet-md-local").join("homes").join(fdl_core::api::util::app_dirs::library_key(&home));
     let real = local.join("locks").join(format!("panel-test-{}.lock", std::process::id()));
     let p = format!("/tmp/quiet-md/locks/{}", real.file_name().unwrap().to_string_lossy());
     std::fs::write(app.lib.join("before.txt"), "x").unwrap();
@@ -294,12 +294,12 @@ fn locks_the_real_lock_file() {
 /// made over a stamp the file no longer has is refused.
 #[test]
 fn reads_and_writes_tables() {
-    use fdl_core::table::{Dirty, Doc, Op, Value, sample, sqlite, wire};
+    use fdl_core::api::table::{Dirty, Doc, Op, Value, sample, sqlite, wire};
     let app = App::start("tables");
     let (a, since, _) = boot(&app);
     let (b, _, _) = boot(&app);
     let real = app.lib.join("书单.sqlite");
-    sqlite::create(&real, &sample::demo(fdl_core::table::field::now())).unwrap();
+    sqlite::create(&real, &sample::demo(fdl_core::api::table::field::now())).unwrap();
     let p = app.v("书单.sqlite");
     // read: the base as the file holds it, its stamp, its kind
     let r = post(&app, "/table/load", &[("c", &a), ("p", &p)], b"");
@@ -340,7 +340,7 @@ fn reads_and_writes_tables() {
     assert_eq!(sqlite::load(&real).unwrap().tables[0].record(rec).unwrap().get(f), &Value::Text("球状闪电".into()));
     // create: a new file (not over one), the text of all cells
     let p2 = app.v(".assets/新表.sqlite");
-    let blank = wire::encode(&fdl_core::table::sample::demo(0), &Dirty::default());
+    let blank = wire::encode(&fdl_core::api::table::sample::demo(0), &Dirty::default());
     let r = post(&app, "/table/create", &[("c", &a), ("p", &p2)], &blank);
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     assert!(sqlite::is_table_file(&app.lib.join(".assets/新表.sqlite")));

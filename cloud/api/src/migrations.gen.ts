@@ -27,5 +27,13 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   {
     "name": "0007_e2ee.sql",
     "sql": "-- End-to-end encrypted libraries (docs/design/cloud-e2ee.md §7). The service keeps these for the\n-- devices and reads none of them: records and boxes are signed or sealed by the devices.\n\n-- The account's device list: signed, hash-chained records (§5.3), appended at the end only.\nCREATE TABLE IF NOT EXISTS key_log (\n  user_id TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  body TEXT NOT NULL,              -- the record as the device wrote it (JSON, base64 inside)\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, seq)\n);\n\n-- The account root key, sealed to each recipient (a device, the recovery key, the password) per epoch.\nCREATE TABLE IF NOT EXISTS key_boxes (\n  user_id TEXT NOT NULL,\n  epoch INTEGER NOT NULL,\n  recipient TEXT NOT NULL,         -- the recipient's X-Wing key fingerprint\n  box TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, epoch, recipient)\n);\n\n-- Each encrypted library's key per epoch, wrapped under the account root key.\nCREATE TABLE IF NOT EXISTS library_keys (\n  library_id TEXT NOT NULL,\n  epoch INTEGER NOT NULL,\n  box TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (library_id, epoch)\n);\n\n-- An encrypted library's name and counts, sealed (its `name` is empty); when its plaintext was let go of.\nALTER TABLE libraries ADD COLUMN meta TEXT;\nALTER TABLE libraries ADD COLUMN plaintext_purged_at INTEGER;\n"
+  },
+  {
+    "name": "0008_decrypted.sql",
+    "sql": "-- End-to-end encryption removed (docs/design/cloud-e2ee-removal.md): when an encrypted library was made\n-- plaintext. Such a library is only for apps that know (protocol 4), and is never encrypted again.\nALTER TABLE libraries ADD COLUMN decrypted_at INTEGER;\n"
+  },
+  {
+    "name": "0009_session_protocol.sql",
+    "sql": "-- End-to-end encryption removed (docs/design/cloud-e2ee-removal.md): the protocol each session last spoke,\n-- so a library is made plaintext only once no app that encrypts (0.2.7–0.2.13, protocol 3 here) still syncs\n-- the account. 0: not seen since this column came; its app_version says.\nALTER TABLE sessions ADD COLUMN protocol INTEGER NOT NULL DEFAULT 0;\n"
   }
 ];

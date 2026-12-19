@@ -3,9 +3,10 @@
 //! edit a reply, solve, reopen, delete. Each goes through `editor::Core`, as
 //! the app's buttons do; a Markdown page's go to its sidecar at commit.
 
-use fdl_core::comments::{self, Thread};
-use fdl_core::editor::core::{Pos, Selection};
-use fdl_core::model::{Block, Document, RichText};
+use fdl_core::api::doc::model::Thread;
+use fdl_core::api::doc::comments;
+use fdl_core::api::session::editor::core::{Pos, Selection};
+use fdl_core::api::doc::model::{Block, Document, RichText};
 use serde_json::{Value, json};
 
 use crate::blocks;
@@ -20,8 +21,8 @@ pub(crate) fn author(a: &Value) -> String {
 }
 
 fn md(t: &RichText) -> String {
-    let b = Block::new(fdl_core::model::BlockKind::Text, t.clone());
-    fdl_core::markdown::clipboard(None, &[b], std::path::Path::new("")).trim_end().to_string()
+    let b = Block::new(fdl_core::api::doc::model::BlockKind::Text, t.clone());
+    fdl_core::api::convert::markdown::clipboard(None, &[b], std::path::Path::new(""), None).trim_end().to_string()
 }
 
 /// One thread as JSON: where it is, what it says, every reply.

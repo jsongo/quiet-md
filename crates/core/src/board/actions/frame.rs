@@ -11,7 +11,7 @@ use crate::board::frame::{add_elements_to_frame, get_frame_children, remove_all_
 use crate::board::history::CaptureUpdateAction;
 use crate::board::new_element::{ElementOpts, new_frame_element};
 use crate::board::selection::{SelectedOpts, get_selected_elements, get_selection_state_for_elements};
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 use crate::board::utils::{ElementsMap, array_to_map};
 use std::collections::BTreeSet;
 

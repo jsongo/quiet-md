@@ -44,7 +44,6 @@ pub struct Actor {
 
 impl Actor {
     pub fn new(kind: ActorKind, name: impl Into<String>) -> Actor { Actor { kind, name: name.into(), detail: None } }
-    pub fn app() -> Actor { Actor::new(ActorKind::App, crate::store::device().name) }
     pub fn external() -> Actor { Actor::new(ActorKind::External, "") }
 
     /// The `quiet` CLI, named after the agent it runs in (`QUIET_ACTOR` first: an

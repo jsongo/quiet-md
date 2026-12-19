@@ -35,7 +35,7 @@ use crate::board::hyperlink::{can_edit_link, get_context_menu_label};
 use crate::board::utils::{has_background, has_stroke_color};
 use crate::design::{Dialog, Field, KbdGroup, MenuItem, MenuLabel};
 use crate::input::{TextField, TextFieldEvent};
-use crate::settings::tr;
+use crate::l10n::tr;
 use fdl_core::board::fuzzy::{filter, haystack, palette_query};
 
 /// `DEFAULT_CATEGORIES` and `getCategoryOrder`.

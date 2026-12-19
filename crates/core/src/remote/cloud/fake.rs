@@ -34,6 +34,8 @@ pub struct FakeCloud {
 struct Inner {
     /// What `/v1/status` says of end-to-end encryption (None: an older service, says nothing).
     e2ee: Option<String>,
+    /// What `/v1/me/old-apps` says: apps that encrypt syncing every account (the tests set it).
+    old_apps: Vec<api::OldApp>,
     /// Session token → user id.
     sessions: HashMap<String, String>,
     users: BTreeMap<String, User>,
@@ -78,6 +80,8 @@ struct Lib {
     deleted: bool,
     enc: Option<String>,
     meta: Option<String>,
+    /// Made plaintext from encrypted (cloud-e2ee-removal.md): never encrypted again.
+    decrypted: bool,
 }
 
 impl FakeCloud {
@@ -87,6 +91,8 @@ impl FakeCloud {
     pub fn self_hosted(key: &str) -> Self { let f = FakeCloud::new(); f.inner.lock().unwrap().key = Some(key.into()); f }
     /// The service's end-to-end encryption mode (`opt-in`, `default`).
     pub fn set_e2ee(&self, mode: &str) { self.inner.lock().unwrap().e2ee = Some(mode.into()) }
+    /// An app that encrypts (0.2.7–0.2.13) syncs the accounts lately (`true`), or none does.
+    pub fn set_old_app(&self, on: bool) { self.inner.lock().unwrap().old_apps = if on { vec![api::OldApp { device_name: "MacBook".into(), platform: "macos".into(), app_version: "0.2.13".into(), last_seen: 1 }] } else { vec![] } }
 
     /// Every request fails as offline until set back.
     pub fn set_offline(&self, offline: bool) { self.inner.lock().unwrap().offline = offline }
@@ -239,7 +245,7 @@ impl Inner {
         self.next_id += 1;
         let id = format!("lib{}", self.next_id);
         let t = super::client::now();
-        self.libraries.insert(id.clone(), Lib { user: user.into(), name: name.into(), format, head: None, seq: 0, log: vec![], created: t, updated: t, deleted: false, enc: None, meta: None });
+        self.libraries.insert(id.clone(), Lib { user: user.into(), name: name.into(), format, head: None, seq: 0, log: vec![], created: t, updated: t, deleted: false, enc: None, meta: None, decrypted: false });
         self.library(&id)
     }
 
@@ -324,6 +330,7 @@ impl Inner {
                 self.key = Some(key.clone());
                 ok(&api::NewKey { link: format!("https://fake.test/pair#{key}"), key })
             }
+            ("GET", ["v1", "me", "old-apps"]) => ok(&api::OldApps { old: self.old_apps.clone() }),
             ("GET", ["v1", "me"]) => {
                 let used = self.used(&user);
                 ok(&Me {
@@ -501,7 +508,7 @@ impl Inner {
         if c.parent != expect { return Err((400, "bad_object", "the commit's parent isn't the expected head".into())) }
         if c.format > api::FORMAT { return Err((426, "upgrade_required", "folder format".into())) }
         let old_tree = c.parent.as_ref().and_then(|p| get(p, Kind::Commit)).and_then(|b| Commit::decode(&b).ok()).map(|p| p.tree);
-        let fetch = |s: &str| -> Result<Vec<Item>> { object::decode_tree(&get(s, Kind::Tree).ok_or_else(|| Error::NotFound(s.into()))?) };
+        let fetch = |s: &str| -> Result<Vec<Item>> { Ok(object::decode_tree(&get(s, Kind::Tree).ok_or_else(|| Error::NotFound(s.into()))?)?) };
         let mut need = vec![];
         if let Err(e) = object::introduced(&c.tree, old_tree.as_deref(), &fetch, &mut need) {
             return Err((409, "missing_objects", e.to_string()));
@@ -546,7 +553,7 @@ impl Inner {
         let tree_of = |c: &Option<Sha>| -> Option<Option<Sha>> {
             match c { None => Some(None), Some(c) => self.get(user, c, Kind::Commit).and_then(|b| Commit::decode(&b).ok()).map(|c| Some(c.tree)) }
         };
-        let fetch = |s: &str| -> Result<Vec<Item>> { object::decode_tree(&self.get(user, s, Kind::Tree).ok_or_else(|| Error::NotFound(s.into()))?) };
+        let fetch = |s: &str| -> Result<Vec<Item>> { Ok(object::decode_tree(&self.get(user, s, Kind::Tree).ok_or_else(|| Error::NotFound(s.into()))?)?) };
         let list = if q.from == to { Some(vec![]) } else {
             match (tree_of(&q.from), tree_of(&to)) {
                 (Some(a), Some(b)) => {
@@ -597,6 +604,7 @@ impl Inner {
                 let b: api::EncryptLibrary = body(req)?;
                 let l = &self.libraries[id];
                 if l.enc.is_some() { return Err((400, "bad_request", "encrypted already".into())) }
+                if l.decrypted { return Err((400, "bad_request", "this folder isn't end-to-end encrypted any more".into())) }
                 if l.head != b.expect { return Err((409, "head_moved", serde_json::to_string(&head(l)).unwrap())) }
                 for c in &b.commits {
                     if !self.get(user, c, Kind::Commit).is_some_and(|x| x.starts_with(e2ee::keys::MAGIC)) { return Err((400, "bad_object", "not an encrypted commit".into())) }
@@ -613,6 +621,31 @@ impl Inner {
                 l.enc = Some(api::ENC_E2EE.into());
                 l.meta = Some(b.meta);
                 l.name = String::new();
+                ok(&head(l))
+            }
+            ("POST", ["decrypt"]) => {
+                let b: api::DecryptLibrary = body(req)?;
+                let l = &self.libraries[id];
+                if l.enc.is_none() { return ok(&head(l)) }   // plaintext already: the same answer
+                if !b.force && !self.old_apps.is_empty() { return Err((409, "old_apps", api::OLD_APPS.into())) }
+                if l.head != b.expect { return Err((409, "head_moved", serde_json::to_string(&head(l)).unwrap())) }
+                let mut log = vec![];
+                for (i, c) in b.commits.iter().enumerate() {
+                    let Some(cb) = self.get(user, c, Kind::Commit).filter(|x| !x.starts_with(e2ee::keys::MAGIC)) else { return Err((400, "bad_object", "not a plaintext commit".into())) };
+                    let cm = super::object::Commit::decode(&cb).map_err(|e| (400, "bad_object", e.to_string()))?;
+                    if cm.parent.as_deref() != if i == 0 { None } else { Some(b.commits[i - 1].as_str()) } { return Err((400, "bad_object", "the copies aren't a chain".into())) }
+                    let (_, missing) = self.closure(user, c);
+                    if !missing.is_empty() { return Err((409, "missing_objects", missing.join(","))) }
+                    log.push((c.clone(), cm));
+                }
+                let l = self.libraries.get_mut(id).unwrap();
+                l.log = log.into_iter().enumerate().map(|(i, (c, cm))| LogEntry { seq: l.seq + 1 + i as u64, commit: c, parent: cm.parent, time: cm.time, device_name: cm.device_name, message: cm.message }).collect();
+                l.seq += b.commits.len() as u64;
+                l.head = b.commits.last().cloned();
+                l.enc = None;
+                l.meta = None;
+                l.name = b.name;
+                l.decrypted = true;
                 ok(&head(l))
             }
             ("GET", ["keys"]) => ok(&self.keys_of(id)),

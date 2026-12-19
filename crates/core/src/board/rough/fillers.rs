@@ -4,7 +4,7 @@
 
 use super::renderer::{double_line_fill_ops, ellipse};
 use super::{FillStyle, Op, OpSet, OpSetType, Options, Random};
-use crate::board::math::{Point, Segment, js_round};
+use crate::board_model::math::{Point, Segment, js_round};
 
 /// `getFiller(o).fillPolygons(polygonList, o)` (solid falls back to
 /// hachure, as there).

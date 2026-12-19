@@ -7,7 +7,7 @@ use super::path_data::{Seg, absolutize, normalize, parse_path, points_on_path};
 use super::renderer::{self as rd, arc as arc_ops, curve as curve_set, ellipse_with_params, generate_ellipse_params, linear_path as linear_set, pattern_fill_arc,
     pattern_fill_polygons, solid_fill_polygon, svg_path};
 use super::{Drawable, FillStyle, Op, OpSet, OpSetType, Options, Random, ShapeKind};
-use crate::board::math::Point;
+use crate::board_model::math::Point;
 
 fn d(shape: ShapeKind, sets: Vec<OpSet>, o: &Options) -> Drawable { Drawable { shape, sets, options: o.clone() } }
 

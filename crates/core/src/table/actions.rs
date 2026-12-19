@@ -2,9 +2,9 @@
 //! step: new records with their defaults, fields added / retyped / removed
 //! (with a 双向关联's mirror field kept in step), paste, fill, duplicate.
 
-use super::field;
+use crate::table_model::field;
 use super::formula;
-use super::model::*;
+use crate::table_model::*;
 use super::ops::{BaseOp, Doc, Op};
 use std::collections::{HashMap, HashSet};
 
@@ -90,7 +90,7 @@ impl Doc {
         let mut order: Vec<RecId> = t.records.iter().map(|r| r.id).filter(|id| !ids.contains(id)).collect();
         let at = before.and_then(|b| order.iter().position(|id| *id == b)).unwrap_or(order.len());
         let ord = |id: Option<&RecId>| id.and_then(|id| t.record(*id)).map(|r| r.ord.as_str());
-        let keys = super::order::keys_between(ord(at.checked_sub(1).and_then(|i| order.get(i))), ord(order.get(at)), moved.len());
+        let keys = crate::table_model::order::keys_between(ord(at.checked_sub(1).and_then(|i| order.get(i))), ord(order.get(at)), moved.len());
         let n = moved.len();
         order.splice(at..at, moved);
         if order.iter().copied().eq(t.records.iter().map(|r| r.id)) { return false }
@@ -325,7 +325,7 @@ impl Doc {
 
     pub fn rename_table(&mut self, tid: TableId, name: &str) -> bool {
         let name = name.trim();
-        if name.is_empty() || !super::sqlite_name_ok(name) || self.base.tables.iter().any(|t| t.id != tid && t.name.eq_ignore_ascii_case(name)) { return false; }
+        if name.is_empty() || !crate::table_model::sqlite_name_ok(name) || self.base.tables.iter().any(|t| t.id != tid && t.name.eq_ignore_ascii_case(name)) { return false; }
         self.run_in(tid, vec![Op::Rename(name.to_string())])
     }
 
@@ -363,13 +363,13 @@ impl Doc {
 
     /// 填充柄 (#599): the `src` rows' cells of `fields` carried on over `dst`, nearest first, below
     /// them (`up`: above, going back): each column's run by `fill::series`, or repeated (`Fill::Copy`).
-    pub fn fill_series(&mut self, tid: TableId, src: &[RecId], dst: &[RecId], fields: &[FieldId], up: bool, mode: super::fill::Fill) -> bool {
+    pub fn fill_series(&mut self, tid: TableId, src: &[RecId], dst: &[RecId], fields: &[FieldId], up: bool, mode: crate::table_model::fill::Fill) -> bool {
         let Some(t) = self.base.table(tid) else { return false };
         if src.is_empty() || dst.is_empty() { return false; }
         let mut cells = vec![];
         for f in fields.iter().filter_map(|f| t.field(*f)).filter(|f| f.ty.copies()) {
             let from: Vec<Value> = src.iter().filter_map(|r| t.record(*r)).map(|r| r.get(f.id).clone()).collect();
-            for (rid, v) in dst.iter().zip(super::fill::series(f, &from, dst.len(), up, mode)) { cells.push((*rid, f.id, v)); }
+            for (rid, v) in dst.iter().zip(crate::table_model::fill::series(f, &from, dst.len(), up, mode)) { cells.push((*rid, f.id, v)); }
         }
         self.set_cells(tid, cells)
     }

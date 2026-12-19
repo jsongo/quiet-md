@@ -8,7 +8,7 @@ use crate::ui::ui_text;
 
 /// One line of text that ends in an ellipsis (telling `cut` whether it cut it), or (in a tall row) wraps.
 fn text_line(s: String, color: Hsla, wrap: bool, cut: Option<Rc<std::cell::Cell<bool>>>) -> Div {
-    let rtl = crate::editor::bidi::rtl_line(s.split('\n').next().unwrap_or(""));
+    let rtl = crate::bidi::rtl_line(s.split('\n').next().unwrap_or(""));
     if wrap { div().w_full().text_color(color).line_height(px(20.)).overflow_hidden().when(rtl, |d| d.text_align(TextAlign::Right)).child(SharedString::from(s)) }
     // the in-place editor's line height (`TextField`: 20), so typing and the finished cell put the text at the same place
     else { div().w_full().when(rtl, |d| d.flex().justify_end()).text_color(color).line_height(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(s).strut().map(|t| if rtl { t.end() } else { t }).map(|t| match cut { Some(c) => t.cut(c), None => t })) }
@@ -29,7 +29,7 @@ fn value_view_cut(base: &Base, f: &Field, v: &Value, wrap: bool, cut: Option<Rc<
             let other = f.opts.link_table.and_then(|t| base.table(t));
             chips().children(ids.iter().map(|id| {
                 let title = other.and_then(|t| t.record(*id).map(|r| t.title(r))).unwrap_or_default();
-                link_chip(if title.is_empty() { crate::settings::text("未命名记录") } else { &title })
+                link_chip(if title.is_empty() { crate::l10n::text("未命名记录") } else { &title })
             })).into_any_element()
         }
         Value::Files(fs) => chips().children(fs.iter().map(|a| div().flex_none().h(px(22.)).max_w(px(160.)).px(px(6.)).rounded(px(4.)).border_1().border_color(line()).flex().items_center().gap(px(4.))

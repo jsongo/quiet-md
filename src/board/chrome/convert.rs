@@ -20,7 +20,7 @@ use super::tip::ExTip;
 use crate::board::action::{BoardAction, Tool};
 use crate::board::actions::{ConversionCache, ConversionType, ConvertibleType, conversion_panel, get_conversion_type_from_elements};
 use crate::design::{Toggle, ToggleGroup};
-use crate::settings::tr;
+use crate::l10n::tr;
 
 const GAP_HORIZONTAL: f32 = 8.;
 const GAP_VERTICAL: f32 = 10.;
@@ -80,7 +80,7 @@ fn label(t: ConvertibleType) -> &'static str {
 }
 
 fn button(t: ConvertibleType, on: bool, cx: &Context<BoardView>) -> Toggle {
-    let b = Toggle::new(SharedString::from(format!("board-convert-{}", t.as_str()))).pressed(on).ex_tip(label(t), None);
+    let b = Toggle::tool(SharedString::from(format!("board-convert-{}", t.as_str()))).pressed(on).ex_tip(label(t), None);
     let b = match t {
         ConvertibleType::Rectangle => b.icon(super::toolbar::tool_icon_name(Tool::Rectangle)),
         ConvertibleType::Diamond => b.icon(super::toolbar::tool_icon_name(Tool::Diamond)),
@@ -101,7 +101,7 @@ pub(crate) fn render(me: &mut BoardView, cx: &mut Context<BoardView>) -> Option<
     let (at, o, zoom) = (me.view().to_screen(p.anchor), me.bounds.get().origin, me.app.zoom as f32);
     let types = p.types.clone();
     let board = cx.entity().downgrade();
-    let group = ToggleGroup::new("board-convert-types").children(p.types.iter().map(|&t| button(t, p.current == Some(t), cx)))
+    let group = ToggleGroup::new("board-convert-types").spacing(crate::design::toolbar::TOOLBAR_GAP).children(p.types.iter().map(|&t| button(t, p.current == Some(t), cx)))
         .on_move(move |i, window, cx| {
             let t = types[i];
             let _ = board.update(cx, |me, cx| me.run(BoardAction::SwitchShape(Some(t), false), window, cx));

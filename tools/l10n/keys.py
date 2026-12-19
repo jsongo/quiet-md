@@ -6,7 +6,7 @@ per Chinese key with its English text and where it is used.
     python3 tools/l10n/keys.py --missing ko   # keys src/l10n/ko.rs lacks
 
 Sources: the zh -> en `localize` table and diagnostic templates in
-src/settings.rs, `tr("…", "…")`, `localized_format!("…", "…")`, and
+src/l10n/en.rs, `tr("…", "…")`, `localized_format!("…", "…")`, and
 ("…", "…") pair tables (shortcuts, changelog of the running version, menus).
 """
 import json, re, sys
@@ -81,9 +81,16 @@ def collect():
     return keys
 
 
+LANGS = ['zh_tw', 'ja', 'ko', 'fr', 'es', 'ar', 'tr', 'vi']
+
+
 def translated(lang):
-    text = (ROOT / 'src/l10n' / f'{lang}.rs').read_text(encoding='utf-8')
-    return {unescape(m[1]) for m in re.finditer(r'\(\s*' + LIT + r'\s*,\s*' + LIT + r'\s*\)', text)}
+    """The keys `lang` has a translation for, in the features' files (src/l10n/strings/)."""
+    col, out = LANGS.index(lang), set()
+    for path in sorted((ROOT / 'src/l10n/strings').glob('*.rs')):
+        for m in re.finditer(r'\(\s*' + LIT + r'\s*,\s*\[((?:\s*' + LIT + r'\s*,?)*)\]\s*\)', path.read_text(encoding='utf-8')):
+            if re.findall(LIT, m[2])[col]: out.add(unescape(m[1]))
+    return out
 
 
 if __name__ == '__main__':

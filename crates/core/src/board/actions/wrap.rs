@@ -21,7 +21,7 @@ use crate::board::selection::{SelectedOpts, get_selected_elements, get_selection
 use crate::board::sticky::normalize_sticky_note_font_size;
 use crate::board::text::{bind_text_to_container, get_bound_text_element, get_sticky_note_ink, mutate_in, push_container_below_text, redraw_text_bounding_box, unbind_text_from_container, wrap_texts_in_containers};
 use crate::board::text_measure::Measure;
-use crate::board::types::{BoundElement, BoundType, Element, FixedPointBinding};
+use crate::board_model::types::{BoundElement, BoundType, Element, FixedPointBinding};
 use std::collections::BTreeSet;
 
 /// `UnwrappedContainer`: a container unwrapping removed, and how its text sat

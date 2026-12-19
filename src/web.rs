@@ -4,12 +4,12 @@
 //! sets `QUIET_CLOUD`): the account's cloud libraries, synced by a worker and
 //! kept in the browser (`crate::cloud::web`). The browser has no system fonts:
 //! the UI font and the monospace font are fetched too, and CJK text falls
-//! back to the browser's canvas text (gpui_web).
+//! back to the browser's canvas text (gpui_platform_web).
 
 use crate::*;
 use std::borrow::Cow;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::JsFuture;
+use crate::platform::{asset_url, fetch};
 
 /// Fonts next to the page, in `fonts/`: what the first screen draws with
 /// (web/index.html and web/cloud.html preload these, alongside the wasm)…
@@ -18,23 +18,6 @@ const FONTS: &[&str] = &["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBol
 /// …and the rest, fetched once the window is up (text in them is laid out again as they arrive);
 /// Arabic too, which no other font here has (العربية in the language list).
 const LATER_FONTS: &[&str] = &["Inter-Italic.ttf", "Inter-MediumItalic.ttf", "Inter-SemiBoldItalic.ttf", "Inter-BoldItalic.ttf", "JetBrainsMono-Italic.ttf", "JetBrainsMono-Bold.ttf", "NotoSansArabic-Regular.ttf"];
-
-/// Where a file the build puts beside the page is: the web client's are renamed by content
-/// (web/build-cloud.sh lists them in `window.QUIET_ASSETS`, from its boot script), the
-/// demo's keep their names.
-pub(crate) fn asset_url(name: &str) -> String {
-    web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_ASSETS".into()).ok()).filter(|m| m.is_object())
-        .and_then(|m| js_sys::Reflect::get(&m, &name.into()).ok()).and_then(|v| v.as_string()).unwrap_or_else(|| name.to_string())
-}
-
-pub(crate) async fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let window = web_sys::window().ok_or("no window")?;
-    let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(url)).await
-        .map_err(|e| format!("{url}: {e:?}"))?.dyn_into().map_err(|_| format!("{url}: not a response"))?;
-    if !resp.ok() { return Err(format!("{url}: HTTP {}", resp.status())) }
-    let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{url}: {e:?}"))?;
-    Ok(js_sys::Uint8Array::new(&buf).to_vec())
-}
 
 /// `?lib=<name>` picks `libraries/<name>.qmdb`; the page can also set
 /// `window.QUIET_MD_LIBRARY`.
@@ -103,22 +86,7 @@ fn register_lazy(root: &std::path::Path, base: &str) {
     }));
 }
 
-type Late = futures::future::Shared<futures::future::LocalBoxFuture<'static, Result<(), String>>>;
-thread_local! { static LATE: std::cell::RefCell<Option<Late>> = const { std::cell::RefCell::new(None) }; }
-
-/// `assets-late.bin` (build.rs `LATE`: boards' and math's fonts, cover pictures, the guides' pictures),
-/// fetched once and taken in (`assets::set_late`), after the first frame.
-fn late_assets() -> Late {
-    use futures::FutureExt as _;
-    LATE.with(|l| l.borrow_mut().get_or_insert_with(|| async {
-        let url = asset_url("assets-late.bin");
-        if crate::assets::set_late(fetch(&url).await?) { Ok(()) } else { Err(format!("{url}: malformed")) }
-    }.boxed_local().shared()).clone())
-}
-
-/// Whether `assets-late.bin` came (fetched now if nothing asked for it yet).
-pub(crate) async fn late_ready() -> bool { late_assets().await.is_ok() }
-
+use crate::assets::Late;
 /// `guides.bin` (build.rs `guides_bundle`): the guides' words, all a first visit waits for before it
 /// opens on them; their pictures come in assets-late.bin after the first frame.
 /// Under way from the start: a returning visit has it from the service worker.
@@ -131,84 +99,23 @@ fn guides() -> Late {
     }.boxed_local().shared()).clone())
 }
 
-/// A window has drawn a frame (src/app.rs `render`): the skeleton can go without a blank between.
-pub static DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The first time: the skeleton goes right after this frame's task (by then the canvas holds the frame),
-/// not at the next tick.
-pub fn drawn() {
-    if DRAWN.swap(true, std::sync::atomic::Ordering::Relaxed) { return }
-    let Some(w) = web_sys::window() else { return };
-    let f = wasm_bindgen::closure::Closure::once_into_js(skeleton_off);
-    let _ = w.set_timeout_with_callback(f.unchecked_ref());
-}
-/// Pictures for the next visit (web/boot.js `picture`): the sidebar's, from what the sidebar showed at
-/// the last picture and what it shows now (`Workspace::note_snap`, every frame) with since when; and the
-/// whole window's, every few seconds at rest (boot.js skips one that looks as the last did).
-struct Snap { taken: u64, taken_at: f64, full_at: f64, sig: u64, since: f64, rest: bool, side: f32, foot: f32 }
-thread_local! { static SNAP: std::cell::RefCell<Snap> = const { std::cell::RefCell::new(Snap { taken: 0, taken_at: f64::MIN, full_at: f64::MIN, sig: 0, since: 0., rest: false, side: 0., foot: 0. }) }; }
-fn now_ms() -> f64 { web_sys::window().and_then(|w| w.performance()).map_or(0., |p| p.now()) }
-pub fn note_snap(sig: u64, rest: bool, side: f32, foot: f32) {
-    SNAP.with(|s| { let mut s = s.borrow_mut(); if s.sig != sig || !rest { s.since = now_ms() } s.sig = sig; s.rest = rest; s.side = side; s.foot = foot; });
-}
-/// The sidebar a second after it last changed and while it is at rest, or a minute after its last
-/// picture; the whole window every 3 s at rest: the next frame is taken (boot.js reads the canvas in
-/// the frame's own task, the only time it holds the picture).
-fn snap_tick(cx: &mut App) {
-    let t = now_ms();
-    let want = SNAP.with(|s| { let mut s = s.borrow_mut();
-        // not in the first seconds: the account's picture comes from Google after the first frames
-        let ok = t > 3000. && s.rest && t - s.since > 1000.;
-        let side = ok && (s.sig != s.taken || t - s.taken_at > 60_000.);
-        let full = ok && t - s.full_at > 3000.;
-        if side { s.taken = s.sig; s.taken_at = t; }
-        if full { s.full_at = t; }
-        (side || full).then(|| (s.side, s.foot, side, full)) });
-    let Some((side, foot, side_too, full)) = want else { return };
-    let Some(w) = web_sys::window() else { return };
-    let o = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(&o, &"side".into(), &side.into());
-    let _ = js_sys::Reflect::set(&o, &"foot".into(), &foot.into());
-    let _ = js_sys::Reflect::set(&o, &"dark".into(), &theme::dark().into());
-    let _ = js_sys::Reflect::set(&o, &"side_too".into(), &side_too.into());
-    let _ = js_sys::Reflect::set(&o, &"full".into(), &full.into());
-    let _ = js_sys::Reflect::set(&w, &"quietSnapWanted".into(), &o);
-    cx.refresh_windows();
-}
 /// Set when a lazy fetch settled: the windows redraw the picture, or its missing state.
 static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether the page embeds the app without a window frame (an agent's side panel sets
-/// `window.QUIET_MD_EMBED`): no traffic lights to leave room for.
-pub fn embedded() -> bool {
-    thread_local! { static EMBED: bool = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_MD_EMBED".into()).ok()).is_some_and(|v| v.is_truthy()); }
-    EMBED.with(|e| *e)
-}
 
 fn status(text: &str) {
     if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status")) { el.set_text_content(Some(text)); }
 }
 
-/// The page's own picture of the window (web/boot.js) gives way: to ours, or to a message.
-fn skeleton_off() {
-    let Some(w) = web_sys::window() else { return };
-    if let Some(el) = w.document().and_then(|d| d.get_element_by_id("skeleton")) {
-        // web/boot.js fades it out; without that, it just goes.
-        let fade = js_sys::Reflect::get(&w, &"quietDrawn".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok());
-        match fade { Some(f) => { let _ = f.call0(&w); } None => el.remove() }
-        // When the window took over, for measuring (`performance.getEntriesByName("quiet-drawn")`).
-        if let Some(p) = w.performance() { let _ = p.mark("quiet-drawn"); }
-    }
-}
-
 pub fn main() {
+    settings::install();
     gpui_platform::web_init();
     // The web client's page has its skeleton (web/boot.js) and says nothing over it.
-    if crate::cloud::web_client() { return cloud_main() }
+    if crate::platform::web_client() { return cloud_main() }
     status("Loading…");
     // In an agent's panel: the user's own library, from the local server (web_panel.rs).
     if let Some((origin, token)) = crate::web_panel::config() {
         wasm_bindgen_futures::spawn_local(async move {
-            let (library, fonts, _) = futures::join!(crate::web_panel::boot(origin, token), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
+            let (library, fonts, _) = futures::join!(crate::web_panel::boot(origin, token), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(crate::prefs::prefs().lang()));
             match library {
                 Ok(n) => log::info!("{n} files mirrored"),
                 Err(e) => { status(&e); log::error!("{e}"); return }
@@ -221,7 +128,7 @@ pub fn main() {
     wasm_bindgen_futures::spawn_local(async {
         let root = store::Store::active_dir();
         let url = library_url();
-        let (library, fonts, _) = futures::join!(fetch(&url), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
+        let (library, fonts, _) = futures::join!(fetch(&url), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(crate::prefs::prefs().lang()));
         match library.and_then(|b| unpack(&b, &root)) {
             Ok(n) => log::info!("{n} files from {url}"),
             Err(e) => { status(&e); log::error!("{e}"); return }
@@ -238,15 +145,16 @@ pub fn main() {
 fn cloud_main() {
     // 偏好设置 and the window as this browser last had them, before anything reads them.
     crate::web_state::restore();
+    crate::cloud::web::on_away(crate::app::web_state::save_now);
     wasm_bindgen_futures::spawn_local(async {
         // A first visit opens on the guides: their words are under way meanwhile.
         let guides = guides();
         wasm_bindgen_futures::spawn_local({ let guides = guides.clone(); async move { let _ = guides.await; } });
         // The language in use's strings (src/l10n.rs) too: the first frame is in it.
-        let (booted, fonts, _) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
+        let (booted, fonts, _) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(crate::prefs::prefs().lang()));
         let (empty, signed_in) = match booted {
             Ok(b) => (b.folders == 0, b.signed_in),
-            Err(e) => { skeleton_off(); status(&e); log::error!("{e}"); return }
+            Err(e) => { crate::web_boot::skeleton_off(); status(&e); log::error!("{e}"); return }
         };
         fdl_core::vfs::journal(true);
         crate::cloud::web::editing();
@@ -254,7 +162,7 @@ fn cloud_main() {
         // opens on something to read and try (signed in, the account's folders are the start).
         if !signed_in && (empty || crate::cloud::web::guides_partial()) {
             if let Err(e) = guides.await { log::warn!("{e}") }
-            if let Err(e) = crate::cloud::web::seed_guides(settings::prefs().lang() == settings::Lang::Zh) { log::warn!("guides: {e}") }
+            if let Err(e) = crate::cloud::web::seed_guides(crate::prefs::prefs().lang() == crate::l10n::Lang::Zh) { log::warn!("guides: {e}") }
         }
         let fonts: Vec<Cow<'static, [u8]>> = fonts.into_iter().flatten().map(Cow::Owned).collect();
         status("");
@@ -266,7 +174,7 @@ async fn fetch_font(name: &str) -> Option<Vec<u8>> {
     fetch(&asset_url(&format!("fonts/{name}"))).await.map_err(|e| log::warn!("{e}")).ok()
 }
 
-/// Files picked in the browser's picker or dropped on the window (gpui_web `set_file_sink`): put in
+/// Files picked in the browser's picker or dropped on the window (gpui_platform_web `set_file_sink`): put in
 /// memory under `/tmp`, a folder per batch, where what takes them (an insert, an import) copies them
 /// from as it would from the desktop's disk. Older batches go as a new one comes (the last two stay).
 fn take_files(files: Vec<(String, Vec<u8>)>) -> Vec<std::path::PathBuf> {
@@ -287,7 +195,7 @@ fn take_files(files: Vec<(String, Vec<u8>)>) -> Vec<std::path::PathBuf> {
     }).collect()
 }
 
-/// Where the app saves what it is asked to (gpui_web `set_save_sink`: 导出, a table's CSV, 下载为…):
+/// Where the app saves what it is asked to (gpui_platform_web `set_save_sink`: 导出, a table's CSV, 下载为…):
 /// a file of the page, handed to the browser as a download once written and left alone a moment.
 fn save_to(name: Option<&str>) -> Option<std::path::PathBuf> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -358,7 +266,7 @@ pub fn show_file(path: &std::path::Path, save: Option<&str>) {
         let bytes = match now {
             Some(b) => Ok(b),
             None => match fdl_core::vfs::lazy_url(&path) {
-                Some(url) if crate::cloud::web_client() => crate::cloud::web::read_kept(&url).await,
+                Some(url) if crate::platform::web_client() => crate::cloud::web::read_kept(&url).await,
                 Some(url) => fetch(&url).await,
                 None => Err(format!("{}: not here", path.display())),
             },
@@ -423,11 +331,12 @@ fn add_fonts(fonts: Vec<Cow<'static, [u8]>>, cx: &mut App) {
 fn run(fonts: Vec<Cow<'static, [u8]>>) {
     // Single-threaded: no cross-origin isolation needed on the site. CJK
     // text borrows the browser's fonts through canvas.
-    let platform = gpui_web::WebPlatform::new_with_system_font(false, gpui_web::WebBackendPreference::Auto, gpui_web::CanvasFontFallback::EmojiAndCjk, theme::SYSTEM_FONT);
+    let platform = gpui_platform_web::WebPlatform::new_with_system_font(false, gpui_platform_web::WebBackendPreference::Auto, gpui_platform_web::CanvasFontFallback::EmojiAndCjk, theme::SYSTEM_FONT);
     // pictures from elsewhere (the account's avatar) go through the browser's fetch
     let http = std::sync::Arc::new(platform.fetch_http_client());
-    gpui_web::set_file_sink(take_files);
-    gpui_web::set_save_sink(save_to);
+    gpui_platform_web::set_file_sink(take_files);
+    crate::platform::set_show_file(show_file);
+    gpui_platform_web::set_save_sink(save_to);
     let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         add_fonts(fonts, cx);
@@ -436,10 +345,10 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         start(true, false, false, || (fdl_core::top_folders::TopFolders::load(), None), local_files::Incoming::default(), cx);
         cx.spawn(async |cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-            if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }
+            if crate::web_boot::DRAWN.load(std::sync::atomic::Ordering::Relaxed) { crate::web_boot::skeleton_off() }
             if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) | crate::web_panel::CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
             save_tick();
-            if crate::cloud::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); cx.update(crate::web_state::tick); }
+            if crate::platform::web_client() { cx.update(crate::cloud::web::pump); cx.update(crate::web_boot::snap_tick); cx.update(crate::app::web_state::tick); }
         }).detach();
         // italics and the rest of the monospace family: after the first frame
         cx.spawn(async |cx| {
@@ -450,8 +359,8 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         // guides' words first (导入最新的开始指南 takes them), already here when a first visit opened on them.
         cx.spawn(async |cx| {
             let _ = guides().await;
-            match late_assets().await {
-                Ok(()) => cx.update(|cx| { editor::math::load_fonts(cx); board::fonts::load(cx); cx.refresh_windows(); }),
+            match crate::assets::late_assets().await {
+                Ok(()) => cx.update(|cx| { rich_text::math::load_fonts(cx); board::fonts::load(cx); cx.refresh_windows(); }),
                 Err(e) => log::warn!("{e}"),
             }
         }).detach();

@@ -3,7 +3,7 @@ shows no way in at all, 「…」› 全文评论 opens the box at the page's en
 (#668); a page with comments folded shows 展开评论's tab at the right edge, a margin mark near the top slipping
 below it (its corner showed blue past the tab's), and a page with resolved comments only shows none. With
 the pane folded (需要时打开) and the commented words far down the page, the tab picks the first comment and
-brings its words into view (#633). Your 👍 given, the button is lit and the picker rings it (#669, #670).
+brings its words into view (#633). A click on a card picks it and shows its reply box without the caret, a click in the box focuses it (飞书's). Your 👍 given, the button is lit and the picker rings it (#669, #670).
 Deleting the commented paragraph takes its card out of the pane, kept in 所有评论 as 原文已删除 (#633,
 飞书's), a toast saying so with 撤销. A phone-wide window shows the tab too. Build with --features devtools,
 then run this file. FDL_BIN selects another build. Only a scratch library is used; SHOTS_DIR keeps the
@@ -76,6 +76,10 @@ log, _ = run("locate", FAR, ["bounds words 协调法务", "bounds cm-active", "c
 w, a = bounds(log, "words 协调法务"), bounds(log, "cm-active")
 assert w[0] is None and a[0] is None, f"the words were in view or a card picked before: {w[0]} {a[0]}"
 assert w[1] and a[1], f"评论 didn't bring the comment's words into view and pick it: words {w[1]}, card {a[1]}"
+# a click on a card picks it and shows its reply box without the caret (飞书's, the user 12-16); a click in the box focuses it
+log, _ = run("pick", NEAR, ["clickat card 协调法务 0.5 0.15", "wait 600", "bounds cm-active", "bounds cm-reply-box", "shot picked",
+    "clickat cm-reply-box", "wait 600", "shot typing"])
+assert bounds(log, "cm-active")[0] and bounds(log, "cm-reply-box")[0], "a click on the card didn't pick it and show its reply box"
 # #669, #670: your 👍 lights the button and the picker rings it
 log, lib = run("react", NEAR, ["moveat card 协调法务", "wait 300", "clickat cm-react", "wait 500", "moveat card 协调法务 0.5 0.8", "wait 300", "shot liked",
     "moveat cm-react", "wait 500", "shot picker"])

@@ -1,8 +1,8 @@
 //! Single-line text field used for search, link URLs and the code language
 //! picker. Rendering reuses the editor's rich text element.
 
-use crate::editor::core::{next_word, prev_word};
-use crate::editor::text::{LayoutCache, RichTextElement, TextSpec};
+use fdl_core::editor::core::{next_word, prev_word};
+use crate::rich_text::text::{LayoutCache, RichTextElement, TextSpec};
 use crate::model::{Align, BlockId, RichText};
 use crate::theme::Theme;
 use gpui::prelude::FluentBuilder;
@@ -14,7 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
     field,
-    [Backspace, DeleteToHome, Delete, Left, Right, SelectLeft, SelectRight, WordLeft, WordRight, SelectWordLeft, SelectWordRight, Home, End, SelectAll, Copy, Cut, Paste, Submit, ShiftSubmit, Cancel, Up, Down, Undo, Redo, Tab, ShiftTab]
+    [Backspace, DeleteToHome, Delete, DeleteWordBack, DeleteWordForward, Left, Right, SelectLeft, SelectRight, WordLeft, WordRight, SelectWordLeft, SelectWordRight, Home, End, SelectAll, Copy, Cut, Paste, Submit, ShiftSubmit, SecondarySubmit, Cancel, Up, Down, Undo, Redo, Tab, ShiftTab]
 );
 
 /// `r` inside `s` on character boundaries: an input method's offsets can be stale (#505), and a
@@ -30,6 +30,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("cmd-backspace", DeleteToHome, c),
         KeyBinding::new("delete", Delete, c),
+        // ⌥⌫ / ⌥⌦ a word, as any macOS field (#802); Ctrl on Windows and Linux (`shortcuts::pc_binding`)
+        KeyBinding::new("alt-backspace", DeleteWordBack, c),
+        KeyBinding::new("alt-delete", DeleteWordForward, c),
         KeyBinding::new("left", Left, c),
         KeyBinding::new("right", Right, c),
         KeyBinding::new("shift-left", SelectLeft, c),
@@ -49,6 +52,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("enter", Submit, c),
         KeyBinding::new("shift-enter", ShiftSubmit, c),
+        KeyBinding::new("cmd-enter", SecondarySubmit, c),
         KeyBinding::new("escape", Cancel, c),
         KeyBinding::new("up", Up, c),
         KeyBinding::new("down", Down, c),
@@ -68,6 +72,8 @@ pub enum TextFieldEvent {
     Submit,
     /// Shift+Enter (查找: previous match).
     ShiftSubmit,
+    /// ⌘Enter (Ctrl+Enter): 搜索 opens the result in a new tab.
+    SecondarySubmit,
     Cancel,
     Up,
     Down,
@@ -103,13 +109,13 @@ pub struct TextField {
     pub multiline: bool,
     pub mono: bool,
     /// Fonts by run (`TextSpec::font_runs`).
-    pub font_runs: Option<crate::editor::text::FontRuns>,
+    pub font_runs: Option<crate::rich_text::text::FontRuns>,
     /// A family of its own instead of the UI's (a table's cell: the text where the cell draws it).
     pub font: Option<&'static str>,
     /// Lines' ascent and descent (`TextSpec::metrics`).
     pub metrics: Option<(f32, f32)>,
     /// Where rows break (`TextSpec::breaks`).
-    pub breaks: Option<crate::editor::text::Breaks>,
+    pub breaks: Option<crate::rich_text::text::Breaks>,
     /// `TextSpec::shift`.
     pub shift: Point<Pixels>,
     /// Longest text in chars (longer input is cut off).
@@ -411,6 +417,18 @@ impl TextField {
         self.replace(self.sel.clone(), "", cx);
     }
 
+    /// ⌥⌫ / ⌥⌦: the word before or after the caret (a selection, if any); a password field's
+    /// dots are one word, as macOS's secure fields.
+    fn delete_word(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.sel.is_empty() {
+            let to = word_end(&self.text, self.cursor(), forward, self.masked);
+            self.select_to(to, cx);
+        }
+        self.replace(self.sel.clone(), "", cx);
+    }
+    fn delete_word_back(&mut self, _: &DeleteWordBack, _: &mut Window, cx: &mut Context<Self>) { self.delete_word(false, cx) }
+    fn delete_word_forward(&mut self, _: &DeleteWordForward, _: &mut Window, cx: &mut Context<Self>) { self.delete_word(true, cx) }
+
     fn line_rtl(&self) -> bool {
         !self.masked && line_rtl_at(&self.text, self.cursor())
     }
@@ -476,6 +494,11 @@ impl TextField {
             return self.replace(self.sel.clone(), "\n", cx);
         }
         cx.emit(TextFieldEvent::Submit);
+    }
+
+    fn secondary_submit(&mut self, _: &SecondarySubmit, _: &mut Window, cx: &mut Context<Self>) {
+        if self.multiline { return cx.propagate() }
+        cx.emit(TextFieldEvent::SecondarySubmit);
     }
 
     fn shift_submit(&mut self, _: &ShiftSubmit, _: &mut Window, cx: &mut Context<Self>) {
@@ -601,8 +624,8 @@ impl TextField {
 
     /// What the touch menu offers: nothing to cut or copy at a caret or in a secret, nothing to pick
     /// out in an empty field.
-    fn menu_items(&self) -> &'static [crate::editor::touch::Item] {
-        use crate::editor::touch::Item::*;
+    fn menu_items(&self) -> &'static [crate::rich_text::edit_menu::Item] {
+        use crate::rich_text::edit_menu::Item::*;
         match (self.sel.is_empty(), self.text.is_empty(), self.masked) {
             (true, true, _) => &[Paste],
             (true, false, true) => &[Paste, SelectAll],
@@ -612,8 +635,8 @@ impl TextField {
         }
     }
 
-    fn menu_act(&mut self, it: crate::editor::touch::Item, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::editor::touch::Item;
+    fn menu_act(&mut self, it: crate::rich_text::edit_menu::Item, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::rich_text::edit_menu::Item;
         self.touch_menu = false;
         match it {
             Item::Cut => self.cut(&Cut, window, cx),
@@ -631,7 +654,7 @@ impl TextField {
     fn show_system_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(b) = self.bounds.get() else { return false };
         let items = self.menu_items();
-        let list = items.iter().map(|&it| EditMenuItem { label: it.label().into(), paste: it == crate::editor::touch::Item::Paste }).collect();
+        let list = items.iter().map(|&it| EditMenuItem { label: it.label().into(), paste: it == crate::rich_text::edit_menu::Item::Paste }).collect();
         let this = cx.entity().downgrade();
         self.system_menu = window.show_edit_menu(point(b.center().x, b.top()), list, move |i, window, cx| {
             this.update(cx, |f, cx| match i { Some(i) => f.menu_act(items[i], window, cx), None => { f.touch_menu = false; cx.notify() } }).ok();
@@ -651,7 +674,7 @@ impl TextField {
                 cx.listener(move |f: &mut TextField, _: &MouseDownEvent, window, cx| { cx.stop_propagation(); f.menu_act(it, window, cx) }),
             ));
         }
-        Some(deferred(anchored().position(point(b.left(), b.top() - px(14.))).anchor(Anchor::BottomLeft).snap_to_window_with_margin(crate::design::menu::margin()).child(tb)).with_priority(2).into_any_element())
+        Some(deferred(anchored().position(point(b.left(), b.top() - px(14.))).anchor(Anchor::BottomLeft).snap_to_window_with_margin(crate::design::menu::margin()).child(tb)).with_priority(crate::design::layer::MENU).into_any_element())
     }
 
     fn on_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -803,6 +826,8 @@ impl EntityInputHandler for TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
+        // the `design::Field` it sits in rings while it has the focus
+        crate::design::field::note_input(&self.focus);
         let mut spec = TextSpec::body();
         spec.doc_font = false;
         spec.size = self.size;
@@ -820,7 +845,7 @@ impl Render for TextField {
             text: RichText::plain(if self.masked { "•".repeat(self.text.len()) } else { self.text.clone() }),
             spec,
             align: self.align,
-            placeholder: Some(crate::settings::label(self.placeholder.clone()).into()),
+            placeholder: Some(crate::l10n::label(self.placeholder.clone()).into()),
             placeholder_color: Some(self.placeholder_color),
             placeholder_dx: 0.,
             selection: (focused && !self.sel.is_empty()).then(|| self.shown(self.sel.start)..self.shown(self.sel.end)),
@@ -836,6 +861,7 @@ impl Render for TextField {
             line_select: false,
             highlight: None,
             found: vec![],
+            kept: vec![],
             spelling: vec![],
             comments: vec![],
             eq_counter: 0,
@@ -864,6 +890,8 @@ impl Render for TextField {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete_to_home))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::delete_word_back))
+            .on_action(cx.listener(Self::delete_word_forward))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
@@ -880,6 +908,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::shift_submit))
+            .on_action(cx.listener(Self::secondary_submit))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
@@ -933,7 +962,13 @@ impl Render for TextField {
 fn line_rtl_at(text: &str, offset: usize) -> bool {
     let o = offset.min(text.len());
     let start = text[..o].rfind('\n').map_or(0, |i| i + 1);
-    crate::editor::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
+    crate::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
+}
+
+/// Where ⌥⌫ (back) or ⌥⌦ (forward) from `cursor` deletes to.
+fn word_end(text: &str, cursor: usize, forward: bool, masked: bool) -> usize {
+    if masked { return if forward { text.len() } else { 0 } }
+    move_h_offset(text, &(cursor..cursor), cursor, forward, true, true)
 }
 
 fn move_h_offset(text: &str, sel: &Range<usize>, cursor: usize, forward: bool, word: bool, extend: bool) -> usize {
@@ -948,10 +983,38 @@ fn move_h_offset(text: &str, sel: &Range<usize>, cursor: usize, forward: bool, w
     }
 }
 
+thread_local! {
+    /// The component gallery drawing 浅深对照's second copy (`gallery`): an input draws in one
+    /// place only, so there `text_in` shows its text, drawn as given.
+    pub(crate) static MIRROR: std::cell::Cell<Option<fn(&str) -> Div>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether `e` has the keyboard.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn typing(e: &Entity<TextField>, window: &Window, cx: &App) -> bool { MIRROR.with(|m| m.get()).is_none() && e.read(cx).is_focused(window) }
+/// The text input `e` in `base` (a `Field` or `Textarea`): clicking the box types in it.
+pub(crate) fn text_in<B: ParentElement + InteractiveElement + Styled>(e: &Entity<TextField>, base: B, cx: &App) -> B {
+    if let Some(t) = MIRROR.with(|m| m.get()) { return base.child(t(&e.read(cx).text)); }
+    let h = e.read(cx).focus_handle(cx);
+    base.cursor_text().on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&h, cx)).child(div().flex_1().min_w_0().overflow_hidden().child(e.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     // (`test` here is GPUI's, through the glob)
     use super::*;
+
+    /// ⌥⌫ in a rename field takes the word before the caret (#802), ⌥⌦ the one after; a password
+    /// field's dots go whole.
+    #[core::prelude::v1::test]
+    fn option_delete_takes_a_word() {
+        let t = "Weekly notes draft";
+        assert_eq!(&t[word_end(t, t.len(), false, false)..], "draft");
+        assert_eq!(&t[..word_end(t, 0, true, false)], "Weekly");
+        assert_eq!(word_end(t, 12, false, true), 0);
+        assert_eq!(word_end(t, 12, true, true), t.len());
+        assert_eq!(word_end("", 0, false, false), 0);
+    }
 
     fn at(text: &str) -> Snapshot { Snapshot { text: text.into(), sel: text.len()..text.len(), reversed: false } }
 

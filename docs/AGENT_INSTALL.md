@@ -5,7 +5,7 @@ that a user asked to "install the Quiet skill and CLI". Follow the steps in
 order and use the section for the agent you are. Ask the user before changing
 their shell profile.
 
-Quiet is a local-first notes app. Its documents are files on the user's
+Quiet is a beautiful, lightweight, high-performance local notes app built in Rust, made for people and agents to work together. Its documents are files on the user's
 computer, and the `quiet` command reads and writes them. The `quiet-md` skill
 teaches you to use that command. Install both: the skill does nothing without
 the command.
@@ -86,7 +86,8 @@ quiet --version
 quiet ls
 ```
 
-`quiet ls` lists the folders Quiet has open. If it says there are none,
+`quiet ls` lists the folders Quiet has open. `quiet skill` prints the full
+guide for the installed `quiet` (the skill's SKILL.md only points you to it). If it says there are none,
 the user can name the folder their notes are in and `quiet folders add PATH`
 puts it in Quiet's sidebar. Then tell the user it is installed, and that a
 new session picks up the skill.

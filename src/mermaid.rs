@@ -8,7 +8,7 @@
 //! of its own (crates/web-parts), fetched the first time a page has a diagram,
 //! not with the client; there the browser measures (canvas `measureText`) and
 //! draws it (the SVG as an `<img>`) in the system's own fonts, CJK included, as
-//! with the rest of the page's CJK text (gpui_web's canvas fallback). A diagram
+//! with the rest of the page's CJK text (gpui_platform_web's canvas fallback). A diagram
 //! that runs across turns to run down when the text column is too narrow for
 //! it. Nothing goes over the network but that module; every platform draws.
 //! Results are kept in memory by source, look and width.
@@ -287,7 +287,7 @@ fn drawn(d: fdl_core::diagram::Drawn) -> Diagram {
 }
 
 /// The browser's drawing of the SVG, in the system's fonts: the page's own text gets CJK
-/// the same way (gpui_web's canvas fallback). Its text is measured alike (crates/web-parts).
+/// the same way (gpui_platform_web's canvas fallback). Its text is measured alike (crates/web-parts).
 #[cfg(target_family = "wasm")]
 mod browser {
     use gpui::RenderImage;
@@ -326,7 +326,7 @@ mod browser {
 /// Why a source draws nothing, as the block shows it: where (line:column), what, and the
 /// line with a caret under the spot.
 fn message(f: Failure) -> String {
-    use crate::settings::tr;
+    use crate::l10n::tr;
     let (syntax, line, column, raw, snippet) = match f {
         Failure::Empty => return tr("图表还是空的", "The diagram is empty").into(),
         Failure::TooMuchText => return tr("图表文字太多", "The diagram has too much text").into(),
@@ -360,7 +360,7 @@ fn plain_syntax(m: &str, snippet: &str, column: u32) -> String {
     };
     let at: String = snippet.lines().next().unwrap_or("").chars().skip(column.saturating_sub(1) as usize).skip_while(|c| c.is_whitespace()).enumerate().take_while(|&(i, c)| !c.is_whitespace() && (i == 0 || !matches!(c, ',' | ';' | ':' | '[' | ']' | '(' | ')' | '{' | '}' | '"'))).map(|(_, c)| c).take(16).collect();
     let ended = matches!(got, "EOF" | "$end" | "EOF_IN_STRUCT" | "NEWLINE" | "NL" | "SPACELINE") || (got.is_empty() && !wanted.is_empty()) || at.is_empty();
-    use crate::settings::tr;
+    use crate::l10n::tr;
     if ended && wanted.contains("'STRUCT_STOP'") { tr("缺少 }", "Missing }").into() }
     else if ended && wanted.contains("'end'") { tr("缺少 end", "Missing end").into() }
     else if ended { tr("这一行没写完", "This line is unfinished").into() }

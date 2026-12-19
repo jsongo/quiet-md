@@ -4,7 +4,7 @@
 
 use super::path_data::Seg;
 use super::{fillers, Op, OpSet, OpSetType, Options, Random};
-use crate::board::math::Point;
+use crate::board_model::math::Point;
 use std::f64::consts::PI;
 
 pub fn line(x1: f64, y1: f64, x2: f64, y2: f64, o: &Options, r: &mut Random) -> OpSet { OpSet::path(double_line(x1, y1, x2, y2, o, r, false)) }

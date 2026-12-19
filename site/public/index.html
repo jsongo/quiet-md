@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>quiet.md — 又快又安静的本地笔记</title>
-<meta name="description" content="Rust + GPUI 原生绘制的本地笔记应用。百万字文档依然流畅，笔记全部存在你的电脑上，兼容飞书文档格式。支持 macOS、Windows 和 Linux（实验性）。">
+<title>Quiet，轻量、美观、高性能的本地笔记</title>
+<meta name="description" content="Quiet，轻量、美观、高性能的本地笔记，为人与 Agent 协作而生。笔记全部是你电脑上的普通文件；原生绘制，百万字文档也流畅；AI Agent 用 quiet 命令就能读写，兼容飞书文档格式。支持 macOS、Windows 和 Linux（实验性）。">
 <meta name="theme-color" content="#eef0ee">
-<meta property="og:title" content="quiet.md — 又快又安静的本地笔记">
-<meta property="og:description" content="原生绘制，本地优先，兼容飞书文档格式。macOS、Windows 与 Linux 免费下载。">
+<meta property="og:title" content="Quiet，轻量、美观、高性能的本地笔记">
+<meta property="og:description" content="轻量、美观、高性能的本地笔记，为人与 Agent 协作而生。macOS、Windows 与 Linux 免费下载。">
 <meta property="og:image" content="https://quiet.md/home.jpg">
 <meta property="og:url" content="https://quiet.md/">
 <meta name="twitter:card" content="summary_large_image">
@@ -68,6 +68,7 @@
     font-weight: 650; letter-spacing: -.03em;
   }
   h1 span { color: #23663d; }
+  .tagline { margin: clamp(10px, 1.6vh, 16px) auto 0; font-size: clamp(18px, 1.9vw, 24px); line-height: 1.4; font-weight: 600; text-wrap: balance; }
   .lede { max-width: 560px; margin: clamp(12px, 2vh, 20px) auto 0; font-size: clamp(15px, 1.25vw, 17px); line-height: 1.6; color: #2f3633; font-weight: 500; text-wrap: balance; }
 
   .actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: clamp(18px, 3vh, 30px); }
@@ -167,11 +168,14 @@
   :lang(zh-Hant) { --font: -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei", "Segoe UI", Helvetica, Arial, sans-serif; }
   :lang(ja) { --font: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Segoe UI", Helvetica, Arial, sans-serif; }
   :lang(en) h1 { letter-spacing: -.035em; }
+  /* Chinese and Japanese break the hero only at punctuation: words like 百万 or 流畅 were split. */
+  :lang(zh) h1, :lang(zh) .tagline, :lang(zh) .lede, :lang(ja) h1, :lang(ja) .tagline, :lang(ja) .lede { word-break: keep-all; overflow-wrap: anywhere; }
 
   /* White type over the dithered sky. */
   .brand, h1 { color: #fff; }
   h1 { text-shadow: 0 2px 18px rgba(10, 40, 90, .35); }
   h1 span { color: #e4f7c6; }
+  .tagline { color: #fff; text-shadow: 0 1px 10px rgba(10, 40, 90, .45); }
   .lede { color: rgba(255, 255, 255, .95); text-shadow: 0 1px 8px rgba(10, 40, 90, .45); }
   .brand { text-shadow: 0 1px 6px rgba(10, 40, 90, .35); }
   /* The live notebooks' headings sit on the photo the same way, with no panel behind. */
@@ -201,8 +205,9 @@
 
   <header>
     <div class="badge"><b>Beta</b><span data-i18n="badge">开源免费 · macOS · Windows · Linux</span></div>
-    <h1 data-i18n-html="title">又快又安静的<br><span>本地笔记</span></h1>
-    <p class="lede" data-i18n="lede">Rust + GPUI 原生绘制，百万字文档依然流畅。笔记全部存在你的电脑上，兼容飞书文档格式。</p>
+    <h1 data-i18n-html="title">轻量、美观、高性能的<br><span>本地笔记</span></h1>
+    <p class="tagline" data-i18n="tagline">为人与 Agent 协作而生</p>
+    <p class="lede" data-i18n="lede">笔记全部存在你的电脑上。原生绘制，百万字也流畅。</p>
     <div class="actions">
       <a class="dl mac" href="https://download.quiet.md/latest/quiet-md-macos-arm64.dmg">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>
@@ -285,20 +290,20 @@
 <script>
 // Static i18n: ?lang= wins, then the saved choice, then the browser language; Simplified Chinese is the markup default.
 const T = {
-  "zh-Hans": { doc: "quiet.md — 又快又安静的本地笔记", desc: "Rust + GPUI 原生绘制的本地笔记应用。百万字文档依然流畅，笔记全部存在你的电脑上，兼容飞书文档格式。支持 macOS、Windows 和 Linux（实验性）。",
-    badge: "开源免费 · macOS · Windows · Linux", title: "又快又安静的<br><span>本地笔记</span>", lede: "Rust + GPUI 原生绘制，百万字文档依然流畅。笔记全部存在你的电脑上，兼容飞书文档格式。",
+  "zh-Hans": { doc: "Quiet，轻量、美观、高性能的本地笔记", desc: "Quiet，轻量、美观、高性能的本地笔记，为人与 Agent 协作而生。笔记全部是你电脑上的普通文件；原生绘制，百万字文档也流畅；AI Agent 用 quiet 命令就能读写，兼容飞书文档格式。支持 macOS、Windows 和 Linux（实验性）。",
+    badge: "开源免费 · macOS · Windows · Linux", title: "轻量、美观、高性能的<br><span>本地笔记</span>", tagline: "为人与 Agent 协作而生", lede: "笔记全部存在你的电脑上。原生绘制，百万字也流畅。",
     dlMac: "下载 · Apple Silicon", dlWin: "下载 · x64", dlIntel: "Intel Mac 版", dlLinux: "下载 · AppImage", dlAll: "所有版本与校验值", alt: "Quiet 的主页：左侧是文档树，右侧按网格排列所有笔记。" },
-  "zh-Hant": { doc: "quiet.md — 又快又安靜的本地筆記", desc: "以 Rust + GPUI 原生繪製的本地筆記應用。百萬字文件依然流暢，筆記全部存在你的電腦上，相容飛書文件格式。支援 macOS、Windows 與 Linux（實驗性）。",
-    badge: "開源免費 · macOS · Windows · Linux", title: "又快又安靜的<br><span>本地筆記</span>", lede: "Rust + GPUI 原生繪製，百萬字文件依然流暢。筆記全部存在你的電腦上，相容飛書文件格式。",
+  "zh-Hant": { doc: "Quiet，輕量、美觀、高效能的本地筆記", desc: "Quiet，輕量、美觀、高效能的本地筆記，為人與 Agent 協作而生。筆記全部是你電腦上的一般檔案；原生繪製，百萬字文件也流暢；AI Agent 用 quiet 指令就能讀寫，相容飛書文件格式。支援 macOS、Windows 與 Linux（實驗性）。",
+    badge: "開源免費 · macOS · Windows · Linux", title: "輕量、美觀、高效能的<br><span>本地筆記</span>", tagline: "為人與 Agent 協作而生", lede: "筆記全部存在你的電腦上。原生繪製，百萬字也流暢。",
     dlMac: "下載 · Apple Silicon", dlWin: "下載 · x64", dlIntel: "Intel Mac 版", dlLinux: "下載 · AppImage", dlAll: "所有版本與校驗值", alt: "Quiet 的首頁：左側是文件樹，右側以網格排列所有筆記。" },
-  en: { doc: "quiet.md — Fast, quiet, local notes", desc: "A native notes app drawn with Rust + GPUI. Smooth even with million-character documents, your notes stay on your computer, and it reads and writes Feishu (Lark) docs. For macOS, Windows and Linux (experimental).",
-    badge: "Open source · macOS · Windows · Linux", title: "Fast, quiet<br><span>local notes</span>", lede: "Drawn natively with Rust + GPUI, smooth even with million-character documents. Your notes stay on your computer, compatible with Feishu (Lark) docs.",
+  en: { doc: "Quiet — beautiful, lightweight, high-performance local notes", desc: "Quiet — beautiful, lightweight, high-performance local notes, made for people and agents to work together. Your notes are plain files on your computer; drawn natively, smooth even with million-character documents; AI agents read and write them with the quiet command, and it reads and writes Feishu (Lark) docs. For macOS, Windows and Linux (experimental).",
+    badge: "Open source · macOS · Windows · Linux", title: "Beautiful, lightweight,<br><span>high-performance local notes</span>", tagline: "Made for people and agents to work together.", lede: "Your notes stay on your computer. Drawn natively, smooth even with a million characters.",
     dlMac: "Download · Apple Silicon", dlWin: "Download · x64", dlIntel: "Intel Mac", dlLinux: "Download · AppImage", dlAll: "All releases & checksums", alt: "The Quiet home screen: a document tree on the left and all notes in a grid on the right." },
-  fr: { doc: "quiet.md — Des notes locales, rapides et discrètes", desc: "Une application de notes native dessinée avec Rust + GPUI. Fluide même avec des documents d’un million de caractères, vos notes restent sur votre ordinateur, et elle lit et écrit les documents Feishu (Lark). Pour macOS, Windows et Linux (expérimental).",
-    badge: "Open source · macOS · Windows · Linux", title: "Des notes locales<br><span>rapides et discrètes</span>", lede: "Conçue nativement en Rust + GPUI, fluide même avec des documents d'un million de caractères. Vos notes restent sur votre ordinateur, compatibles avec les documents Feishu (Lark).",
+  fr: { doc: "Quiet — des notes locales belles, légères et performantes", desc: "Quiet — des notes locales belles, légères et performantes, pensées pour que personnes et agents travaillent ensemble. Vos notes sont de simples fichiers sur votre ordinateur ; dessinée nativement, fluide même avec des documents d’un million de caractères ; les agents IA les lisent et les écrivent avec la commande quiet, et elle lit et écrit les documents Feishu (Lark). Pour macOS, Windows et Linux (expérimental).",
+    badge: "Open source · macOS · Windows · Linux", title: "Des notes locales<br><span>belles, légères et performantes</span>", tagline: "Pensée pour que personnes et agents travaillent ensemble.", lede: "Vos notes restent sur votre ordinateur. Dessinée nativement, fluide même avec un million de caractères.",
     dlMac: "Télécharger · Apple Silicon", dlWin: "Télécharger · x64", dlIntel: "Mac Intel", dlLinux: "Télécharger · AppImage", dlAll: "Toutes les versions et sommes de contrôle", alt: "L’accueil de Quiet : l’arborescence des documents à gauche, toutes les notes en grille à droite." },
-  ja: { doc: "quiet.md — 速くて静かなローカルノート", desc: "Rust + GPUI でネイティブ描画するノートアプリ。100万字の文書でもなめらかで、ノートはすべてあなたのPCに保存。Feishu（Lark）ドキュメント形式に対応。macOS、Windows、Linux（試験的）に対応。",
-    badge: "オープンソース · macOS · Windows · Linux", title: "速くて静かな<br><span>ローカルノート</span>", lede: "Rust + GPUI によるネイティブ描画で、100万字の文書もなめらか。ノートはすべてあなたのPCに保存され、Feishu（Lark）ドキュメント形式に対応します。",
+  ja: { doc: "Quiet — 軽量で美しく、高性能なローカルノート", desc: "Quiet — 軽量で美しく、高性能なローカルノート。人とエージェントが一緒に働くために。ノートはすべてあなたの PC 上のただのファイル。ネイティブ描画で 100万字の文書もなめらか。AI エージェントは quiet コマンドで読み書きでき、Feishu（Lark）ドキュメント形式にも対応。macOS、Windows、Linux（試験的）に対応。",
+    badge: "オープンソース · macOS · Windows · Linux", title: "軽量で美しく、高性能な<br><span>ローカルノート</span>", tagline: "人とエージェントが一緒に働くために。", lede: "ノートはすべてあなたの PC に保存。ネイティブ描画で、100万字でもなめらか。",
     dlMac: "ダウンロード · Apple Silicon", dlWin: "ダウンロード · x64", dlIntel: "Intel Mac 版", dlLinux: "ダウンロード · AppImage", dlAll: "すべてのリリースとチェックサム", alt: "Quiet のホーム画面：左にドキュメントツリー、右にすべてのノートをグリッド表示。" },
 };
 Object.assign(T["zh-Hans"], {"liveT": "翻翻别人的笔记本", "liveP": "一位科学史博士生的笔记本：五万字、一百多张图。它就在你的浏览器里运行，点进去随便翻、随便改。"});

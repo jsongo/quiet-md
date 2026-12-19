@@ -1,10 +1,10 @@
-//! Snapshot Zed's GPUI crates into `vendor/zed` and apply the local patch
-//! series in `vendor/zed/patches`. Usage and workflow: vendor/PATCHES.md.
+//! Snapshot the GPUI crates (zed-industries/gpui) into `vendor/gpui` and apply
+//! the local patch series in `vendor/gpui/patches`. Usage and workflow: vendor/PATCHES.md.
 //!
-//!   sync [--rev <sha>] [--keep-going]   rebuild vendor/zed/crates from upstream + patches
-//!   check                               vendor/zed/crates matches upstream + patches
+//!   sync [--rev <sha>] [--keep-going]   rebuild vendor/gpui/crates from upstream + patches
+//!   check                               vendor/gpui/crates matches upstream + patches
 //!   save <slug> [--number <n>] [-m <text>]
-//!                                       turn edits in vendor/zed/crates into a patch
+//!                                       turn edits in vendor/gpui/crates into a patch
 //!                                       (an existing slug is regenerated in place; a
 //!                                       new one takes <n>, or the highest number + 1)
 //!   refresh                             rewrite every patch against the current snapshot
@@ -12,10 +12,10 @@
 //! Patches apply in number order. Numbers are never reassigned: ranges are handed
 //! out to lines of work (vendor/PATCHES.md), so gaps are normal.
 //!
-//! The upstream crates inherit fields and dependencies from Zed's workspace. A
+//! The upstream crates inherit fields and dependencies from GPUI's workspace. A
 //! copied crate is not a member of ours, so each `Cargo.toml` is rewritten to a
 //! self-contained manifest (the upstream form, patched, is kept beside it as
-//! `Cargo.toml.orig`; patches always edit that form). Dependencies on Zed crates
+//! `Cargo.toml.orig`; patches always edit that form). Dependencies on GPUI crates
 //! that are not vendored are dropped together with the features naming them,
 //! dev-dependencies are dropped, and git dependencies become crates.io ones.
 
@@ -37,9 +37,9 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = repo_root()?;
-    let vendor = root.join("vendor/zed");
-    let cache = std::env::var_os("QUIET_MD_ZED_DIR").map(PathBuf::from)
-        .unwrap_or_else(|| dirs_home().join(".cache/quiet-md/zed"));
+    let vendor = root.join("vendor/gpui");
+    let cache = std::env::var_os("QUIET_MD_GPUI_DIR").map(PathBuf::from)
+        .unwrap_or_else(|| dirs_home().join(".cache/quiet-md/gpui"));
     let p = Paths { patches: vendor.join("patches"), scratch: root.join("target/vendor-sync"), vendor, cache, root };
     let mut cfg = read_config(&p.vendor.join("upstream.toml"))?;
     let flag = |name: &str| args.iter().any(|a| a == name);
@@ -49,10 +49,10 @@ fn run() -> Result<()> {
             if let Some(rev) = opt("--rev") { cfg.rev = resolve_rev(&p, &cfg, &rev)?; set_rev(&p, &cfg.rev)? }
             let failed = build(&p, &cfg, None)?;
             if !failed.is_empty() && !flag("--keep-going") {
-                bail!("{} patch(es) did not apply: {}\nvendor/zed/crates was left unchanged; rerun with --keep-going to write the rest, fix each failed patch by hand in vendor/zed/crates and `save` it", failed.len(), failed.join(", "))
+                bail!("{} patch(es) did not apply: {}\nvendor/gpui/crates was left unchanged; rerun with --keep-going to write the rest, fix each failed patch by hand in vendor/gpui/crates and `save` it", failed.len(), failed.join(", "))
             }
             install(&p, &cfg)?;
-            println!("vendor/zed/crates = zed {} + {} patch(es)", &cfg.rev[..12], patch_files(&p)?.len() - failed.len());
+            println!("vendor/gpui/crates = gpui {} + {} patch(es)", &cfg.rev[..12], patch_files(&p)?.len() - failed.len());
             if !failed.is_empty() { println!("not applied: {}", failed.join(", ")) }
         }
         Some("check") => {
@@ -64,9 +64,9 @@ fn run() -> Result<()> {
             let diff = compare_dirs(&out.join("crates"), &p.vendor.join("crates"))?;
             if !diff.is_empty() {
                 for f in &diff { eprintln!("  differs: {f}") }
-                bail!("vendor/zed/crates does not match upstream + patches ({} file(s)); `save` your edits as a patch", diff.len())
+                bail!("vendor/gpui/crates does not match upstream + patches ({} file(s)); `save` your edits as a patch", diff.len())
             }
-            println!("vendor/zed/crates matches zed {} + {} patch(es)", &cfg.rev[..12], patch_files(&p)?.len());
+            println!("vendor/gpui/crates matches gpui {} + {} patch(es)", &cfg.rev[..12], patch_files(&p)?.len());
         }
         Some("save") => {
             let slug = args.get(1).filter(|s| !s.starts_with('-')).context("usage: save <slug> [--number <n>] [-m <description>]")?.clone();
@@ -139,7 +139,7 @@ fn git_try(dir: &Path, args: &[&str]) -> Result<(bool, String)> {
 
 const GIT_ID: &[&str] = &["-c", "user.name=vendor-sync", "-c", "user.email=vendor-sync@localhost", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
 
-/// A blobless clone of the Zed repository, checked out sparsely at `rev`
+/// A blobless clone of the GPUI repository, checked out sparsely at `rev`
 /// (the sparse checkout downloads the needed blobs in one batch).
 fn ensure_cache(p: &Paths, cfg: &Config, rev: &str) -> Result<()> {
     if !p.cache.join(".git").exists() {
@@ -151,7 +151,7 @@ fn ensure_cache(p: &Paths, cfg: &Config, rev: &str) -> Result<()> {
     if !git_try(&p.cache, &["cat-file", "-e", &format!("{rev}^{{commit}}")])?.0 {
         git(&p.cache, &["fetch", "--quiet", "--filter=blob:none", "origin", rev])?;
     }
-    let mut sparse = vec!["sparse-checkout", "set", "--no-cone", "/Cargo.toml", "/LICENSE-APACHE"];
+    let mut sparse = vec!["sparse-checkout", "set", "--no-cone", "/Cargo.toml", "/LICENSE-APACHE", "/README.md"];
     let pats: Vec<String> = cfg.crates.iter().map(|c| format!("/{c}/")).collect();
     sparse.extend(pats.iter().map(String::as_str));
     git(&p.cache, &sparse)?;
@@ -223,15 +223,16 @@ fn build(p: &Paths, cfg: &Config, skip: Option<&Path>) -> Result<Vec<String>> {
 fn indent(s: &str) -> String { s.lines().map(|l| format!("    {l}\n")).collect() }
 
 /// Copies a directory, skipping `.git`, dropped subdirectories (only at the top
-/// of a crate) and symlinks (the per-crate LICENSE-APACHE links; one copy of the
-/// license lives in vendor/zed).
+/// of a crate) and the per-crate LICENSE-APACHE links (one copy of the license
+/// lives in vendor/gpui). Other links are copied as the file they point to
+/// (gpui's README.md, the repository's, is its crate documentation).
 fn copy_dir(from: &Path, to: &Path, drop: &[String], crate_root: bool) -> Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
         let e = e?;
         let name = e.file_name();
         let ft = e.file_type()?;
-        if name == ".git" || ft.is_symlink() { continue }
+        if name == ".git" || ft.is_symlink() && name.to_string_lossy().starts_with("LICENSE") { continue }
         if ft.is_dir() {
             if crate_root && drop.iter().any(|d| name == d.as_str()) { continue }
             // A nested crate directory is a crate root of its own.
@@ -258,7 +259,7 @@ fn write_crates(p: &Paths, cfg: &Config, out: &Path) -> Result<()> {
         fs::write(dst.join("Cargo.toml.orig"), &orig)?;
         fs::write(dst.join("Cargo.toml"), norm)?;
     }
-    // vendor/zed/crates holds crates only; the license sits one level up.
+    // vendor/gpui/crates holds crates only; the license sits one level up.
     Ok(())
 }
 
@@ -314,7 +315,7 @@ fn save(p: &Paths, cfg: &Config, slug: &str, number: Option<String>, msg: Option
     let failed = build(p, cfg, existing.as_deref())?;
     if !failed.is_empty() { eprintln!("note: left out of the base because they do not apply: {}", failed.join(", ")) }
     let tree = p.scratch.join("tree");
-    // Overlay vendor/zed/crates (upstream manifest form) onto the patched tree.
+    // Overlay vendor/gpui/crates (upstream manifest form) onto the patched tree.
     let _ = fs::remove_dir_all(tree.join("crates"));
     copy_dir(&p.vendor.join("crates"), &tree.join("crates"), &[], false)?;
     for c in &cfg.crates {
@@ -324,7 +325,7 @@ fn save(p: &Paths, cfg: &Config, slug: &str, number: Option<String>, msg: Option
     git(&tree, &["add", "-A"])?;
     git(&tree, &["commit", "--quiet", "--allow-empty", "-m", "edits"])?;
     let diff = diff_at(&tree, n)?;
-    if diff.trim().is_empty() { bail!("no changes in vendor/zed/crates relative to upstream + the other patches") }
+    if diff.trim().is_empty() { bail!("no changes in vendor/gpui/crates relative to upstream + the other patches") }
     let header = match &existing {
         Some(f) => msg.map(|m| header_text(&m)).unwrap_or_else(|| read_header(f)),
         None => header_text(&msg.unwrap_or_else(|| format!("{slug}\n\nTODO: describe what this changes and why."))),
@@ -343,9 +344,9 @@ fn save(p: &Paths, cfg: &Config, slug: &str, number: Option<String>, msg: Option
     };
     if !differs.is_empty() && failed.is_empty() {
         match old { Some(old) => fs::write(&path, old)?, None => fs::remove_file(&path)? }
-        bail!("{name} in its place does not reproduce vendor/zed/crates ({}); nothing was written", differs.join(", "))
+        bail!("{name} in its place does not reproduce vendor/gpui/crates ({}); nothing was written", differs.join(", "))
     }
-    if !differs.is_empty() { eprintln!("note: with patches left out, could not confirm {name} reproduces vendor/zed/crates") }
+    if !differs.is_empty() { eprintln!("note: with patches left out, could not confirm {name} reproduces vendor/gpui/crates") }
     println!("wrote {}", path.strip_prefix(&p.root).unwrap_or(&path).display());
     Ok(())
 }
@@ -461,8 +462,8 @@ fn normalize(orig: &str, ws: &DocumentMut, crate_dir: &str, vendored: &BTreeMap<
             });
         }
     }
-    // [lints] workspace = true → Zed's workspace lints.
-    // Appended as text: the tables keep their positions from Zed's manifest,
+    // [lints] workspace = true → GPUI's workspace lints.
+    // Appended as text: the tables keep their positions from GPUI's manifest,
     // which would interleave them with ours.
     let mut lints_text = String::new();
     if doc.get("lints").is_some_and(is_workspace) {
@@ -473,7 +474,7 @@ fn normalize(orig: &str, ws: &DocumentMut, crate_dir: &str, vendored: &BTreeMap<
         d.insert("lints", Item::Table(lints));
         lints_text = format!("\n{}", d.to_string().trim_start());
     }
-    let header = format!("# Generated by tools/vendor-sync from Cargo.toml.orig (zed {}). Do not edit;\n# edit Cargo.toml.orig and save a patch (vendor/PATCHES.md).\n\n", &cfg.rev[..12]);
+    let header = format!("# Generated by tools/vendor-sync from Cargo.toml.orig (gpui {}). Do not edit;\n# edit Cargo.toml.orig and save a patch (vendor/PATCHES.md).\n\n", &cfg.rev[..12]);
     Ok(header + doc.to_string().trim_end() + "\n" + &lints_text)
 }
 
@@ -504,7 +505,7 @@ fn fix_deps(tbl: &mut Table, wdeps: &dyn toml_edit::TableLike, crate_dir: &str, 
             dep = merged;
         }
         if let Some(path) = dep.get("path").and_then(|v| v.as_str()).map(String::from) {
-            // A Zed crate: workspace paths are relative to the Zed root.
+            // A GPUI crate: workspace paths are relative to the GPUI root.
             let pkg = dep.get("package").and_then(|v| v.as_str()).unwrap_or(&name).to_string();
             let Some(target) = vendored.get(&pkg) else { dropped.insert(name.clone()); tbl.remove(&name); continue };
             let _ = path;
@@ -536,7 +537,7 @@ fn to_inline(item: &Item) -> InlineTable {
     }
 }
 
-/// `to` relative to `from`, both relative to the Zed root ("crates/x").
+/// `to` relative to `from`, both relative to the GPUI root ("crates/x").
 fn relative(from: &str, to: &str) -> String {
     let f: Vec<&str> = from.split('/').collect();
     let t: Vec<&str> = to.split('/').collect();

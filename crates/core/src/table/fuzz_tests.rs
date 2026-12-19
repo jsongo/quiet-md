@@ -95,7 +95,7 @@ fn step(d: &mut Doc, r: &mut Rng) -> bool {
         22 => {
             // 填充柄: a run of rows carried on over others, down or up, as a series or copied
             let (src, dst) = (some_recs(r), some_recs(r));
-            let mode = if r.below(2) == 0 { crate::table::fill::Fill::Series } else { crate::table::fill::Fill::Copy };
+            let mode = if r.below(2) == 0 { crate::table_model::fill::Fill::Series } else { crate::table_model::fill::Fill::Copy };
             d.fill_series(tid, &src, &dst, &fids[r.below(fids.len())..], r.below(2) == 0, mode);
         }
         _ => { if r.below(2) == 0 { d.undo(); } else { d.redo(); } return true; }

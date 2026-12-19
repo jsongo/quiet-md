@@ -5,7 +5,7 @@
 
 use crate::file_diff::{FileDiff, file_diff};
 use crate::git_export::{Commit, Source};
-use crate::remote::cloud::api::FileVersion;
+use crate::object_model::FileVersion;
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -187,7 +187,7 @@ impl Hist {
             docs.push(d);
             labels.push((Some(v.commit.clone()), v.time, by_id.get(v.commit.as_str()).map(|c| who_of(c, rel)).unwrap_or_else(|| v.device_name.clone())));
         }
-        if let Ok(now) = crate::vfs::read(self.root.join(rel)) && vs.last().and_then(|v| v.sha.as_deref()) != Some(crate::sync_base::blob_sha(&now).as_str()) && let Some(d) = crate::file_diff::page(rel, &now) {
+        if let Ok(now) = crate::vfs::read(self.root.join(rel)) && vs.last().and_then(|v| v.sha.as_deref()) != Some(crate::hash::blob_sha(&now).as_str()) && let Some(d) = crate::file_diff::page(rel, &now) {
             docs.push(d);
             labels.push((None, crate::time::now_ms(), String::new()));
         }
@@ -245,22 +245,71 @@ pub struct Revert { pub first: usize, pub last: usize, pub put: Vec<String>, pub
 
 /// The folder's files now (path → blob id), as a history names them.
 pub fn on_disk(root: &Path, keep: &dyn Fn(&str) -> bool) -> BTreeMap<String, String> {
-    let dir = crate::remote::engine::Dir(root.to_path_buf());
-    let list = crate::remote::engine::Folder::list(&dir).unwrap_or_default();
-    list.into_iter().filter(|l| crate::remote::engine::synced(&l.path) && keep(&l.path))
-        .filter_map(|l| crate::vfs::read(root.join(&l.path)).ok().map(|b| (l.path, crate::sync_base::blob_sha(&b)))).collect()
+    let list = crate::library_files::list(root).unwrap_or_default();
+    list.into_iter().filter(|l| crate::library_files::synced(&l.path) && keep(&l.path))
+        .filter_map(|l| crate::vfs::read(root.join(&l.path)).ok().map(|b| (l.path, crate::hash::blob_sha(&b)))).collect()
 }
 
 /// Write `writes` into the folder at `root` (None: remove), noted as the current actor's (`writers`).
 pub fn write(root: &Path, writes: &[(String, Option<Vec<u8>>)]) -> Result<()> {
     if writes.is_empty() { return Ok(()) }
-    if let Some(l) = crate::writers::library_of(root) { crate::writers::watch(root, &l) }
-    let dir = crate::remote::engine::Dir(root.to_path_buf());
+    if let Some(l) = crate::writers::library_of(root) { crate::journal::watch(root, &l) }
     for (p, b) in writes {
-        match b { Some(b) => crate::remote::engine::Folder::write(&dir, p, b), None => crate::remote::engine::Folder::remove(&dir, p) }.map_err(|e| anyhow::anyhow!("{p}: {e}"))?;
+        match b { Some(b) => crate::library_files::write(root, p, b, false), None => crate::library_files::remove(root, p) }.map_err(|e| anyhow::anyhow!("{p}: {e}"))?;
     }
     crate::writers::flush(root);
     Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod objects_past {
+    //! The local object store (`objects`) read as history and as a source for git export.
+    use crate::objects::Objects;
+    use anyhow::{Context, Result};
+    use std::collections::BTreeMap;
+    use crate::git_export::{Commit as Point, Source};
+    use crate::history_ops::Past;
+    use crate::object_model::FileVersion;
+    use std::collections::HashMap;
+
+    impl Source for Objects {
+        fn commits(&self) -> Result<Vec<Point>> {
+            Ok(self.log().into_iter().map(|(id, c)| Point {
+                author: crate::writers::parse(&c.message).first().map(|l| l.0.clone()).unwrap_or_default(),
+                id, time_ms: c.time, device: c.device, device_name: c.device_name, message: c.message,
+            }).collect())
+        }
+        fn files(&self, commit: &str) -> Result<BTreeMap<String, String>> {
+            let c = self.commit(commit).with_context(|| format!("历史里缺少提交 {}", &commit[..commit.len().min(12)]))?;
+            let mut items = vec![];
+            crate::object_model::walk(&c.tree, "", &self.fetch(), &mut items).map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok(items.into_iter().map(|(p, it)| (p, it.sha)).collect())
+        }
+        fn blobs(&self, shas: &[String]) -> Result<HashMap<String, Vec<u8>>> {
+            Ok(shas.iter().filter_map(|s| Some((s.clone(), self.blob(s, None)?))).collect())
+        }
+    }
+
+    impl Past for Objects {
+        fn changed(&self, a: Option<&str>, b: &str) -> Result<Vec<String>> {
+            let tree = |s: &str| self.commit(s).map(|c| c.tree).with_context(|| format!("历史里缺少提交 {}", &s[..s.len().min(12)]));
+            let (ta, tb) = (a.map(tree).transpose()?, tree(b)?);
+            let mut out = vec![];
+            crate::object_model::diff(ta.as_deref(), Some(&tb), "", &self.fetch(), &mut out).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let mut paths: Vec<String> = out.into_iter().map(|(p, _, _)| p).collect();
+            paths.sort();
+            paths.dedup();
+            Ok(paths)
+        }
+        fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> {
+            let c = self.commit(commit).with_context(|| format!("历史里缺少提交 {}", &commit[..commit.len().min(12)]))?;
+            Ok(self.item_at(&c.tree, path).map(|it| it.sha))
+        }
+        fn versions(&self, path: &str) -> Result<Vec<FileVersion>> {
+            Ok(self.versions_of(path).into_iter().map(|v| FileVersion { commit: v.commit, sha: v.sha, size: v.size, time: v.time, device_name: v.device_name }).collect())
+        }
+        fn blob(&self, sha: &str) -> Result<Option<Vec<u8>>> { Ok(Objects::blob(self, sha, None)) }
+    }
 }
 
 #[cfg(test)]
@@ -270,7 +319,7 @@ mod tests {
     /// A history in memory: each commit the whole folder (path → contents).
     #[derive(Default)]
     struct Mem(Vec<(Commit, BTreeMap<String, Vec<u8>>)>);
-    fn sha(b: &[u8]) -> String { crate::sync_base::blob_sha(b) }
+    fn sha(b: &[u8]) -> String { crate::hash::blob_sha(b) }
     impl Mem {
         fn add(&mut self, id: &str, by: &str, files: &[(&str, &str)]) {
             let message = if by.is_empty() { "m".to_string() } else { format!("m\n\n{}{by}\tround1\t{}\n", crate::writers::TRAILER, files.iter().map(|f| f.0).collect::<Vec<_>>().join("\t")) };

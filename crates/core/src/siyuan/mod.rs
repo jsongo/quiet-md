@@ -9,7 +9,7 @@
 
 mod av;
 mod markdown;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 mod table;
 pub mod zip;
 #[cfg(test)]
@@ -161,7 +161,7 @@ pub fn count_docs(path: &Path, limit: usize) -> usize {
 pub fn open(path: &Path) -> anyhow::Result<Source> {
     let mut src = Source { notebooks: vec![], assets: vec![], avs: vec![], unpacked: None };
     if path.fs_is_file() {
-        let bytes = crate::store::read_bounded(path, ZIP_LIMIT)?;
+        let bytes = crate::vfs::read_bounded(path, ZIP_LIMIT)?;
         let dir = crate::vfs::temp_dir().join(format!("quiet-md-siyuan-{}", uuid::Uuid::new_v4()));
         src.unpacked = Some(dir.clone());
         zip::unpack(&bytes, &dir)?;
@@ -296,11 +296,11 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
         }
     }
     let files: Vec<Option<PathBuf>> = lib.iter().map(|id| store.file_path(id)).collect();
-    let mut assets = Assets::new(Store::assets_in(store.top_dir()));
+    let mut assets = Assets::new(crate::library_paths::assets_in(store.top_dir()));
     // The databases as 数据表, before the pages that show them.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
     let tables = if dbs.data_tables() { data_tables(store, src, &docs, &index, &lib, &files, &report.folders.clone(), labels, &mut assets, &mut report) } else { HashMap::new() };
-    #[cfg(target_family = "wasm")]
+    #[cfg(all(target_family = "wasm", not(feature = "web-sqlite")))]
     let tables = HashMap::new();
     for i in 0..docs.len() {
         if lib[i].is_empty() { continue }
@@ -315,17 +315,17 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
     Ok(report)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 use table::Placed;
 /// Where a database went (none without 数据表).
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", not(feature = "web-sqlite")))]
 #[derive(Clone, Debug, Default)]
 struct Placed { table: String, views: HashMap<String, String>, current: String }
 
 /// The databases the pages show (and those they relate to) as 数据表 files: a
 /// file per group of related databases, in the notebook folder of the first
 /// page showing one. A file that cannot be made leaves its databases to `dbs`.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 #[allow(clippy::too_many_arguments)]
 fn data_tables(store: &mut Store, src: &Source, docs: &[Doc], index: &HashMap<String, (usize, Target)>, lib: &[String], files: &[Option<PathBuf>],
     folders: &[String], labels: &Labels, assets: &mut Assets, report: &mut Report) -> HashMap<String, (String, Placed)> {
@@ -350,7 +350,7 @@ fn data_tables(store: &mut Store, src: &Source, docs: &[Doc], index: &HashMap<St
         let Some(folder) = folders.get(nb) else { continue };
         let dir = store.folder_dir(Some(folder)).map(|d| table::rel_of(&top, &d)).unwrap_or_default();
         let mut asset = |href: &str| -> Option<String> {
-            let rest = crate::markdown::percent_decode(href.trim()).trim_start_matches("./").strip_prefix("assets/").map(str::to_string)?;
+            let rest = crate::paths::percent_decode(href.trim()).trim_start_matches("./").strip_prefix("assets/").map(str::to_string)?;
             let from = src.assets.iter().map(|d| d.join(&rest)).find(|p| p.fs_is_file())?;
             assets.copy(&from).map(|to| table::rel_of(&top, &to))
         };
@@ -921,7 +921,7 @@ impl Conv<'_> {
         let id = st(n, "AttributeViewID");
         if let Some((rel, p)) = self.tables.get(id) {
             let view = p.views.get(prop(n, "custom-sy-av-view")).cloned().unwrap_or_else(|| p.current.clone());
-            let r = crate::table::TableRef { table: Some(p.table.clone()), view: Some(view), ..crate::table::TableRef::new(rel.clone()) };
+            let r = crate::table_model::TableRef { table: Some(p.table.clone()), view: Some(view), ..crate::table_model::TableRef::new(rel.clone()) };
             return out.push(Block::new(BlockKind::DataTable(r), RichText::default()));
         }
         let json = self.src.avs.iter().map(|d| d.join(format!("{id}.json"))).find(|p| p.fs_is_file()).and_then(|p| crate::vfs::read_to_string(p).ok());
@@ -944,7 +944,7 @@ impl Conv<'_> {
     /// Where a 思源 asset path (`assets/…`, beside the document or in the
     /// workspace) is on disk.
     fn asset(&self, href: &str) -> Option<PathBuf> {
-        let href = crate::markdown::percent_decode(href.trim());
+        let href = crate::paths::percent_decode(href.trim());
         let href = href.trim_start_matches("./");
         if let Some(p) = href.strip_prefix("file://").map(PathBuf::from) { return p.fs_is_file().then_some(p) }
         let rest = href.strip_prefix("assets/")?;
@@ -994,7 +994,7 @@ impl Conv<'_> {
                 "NodeCodeSpan" => push(out, child(n, "NodeCodeSpanContent").map(|c| st(c, "Data")).unwrap_or_default(), &with(&|m| m.code = true)),
                 "NodeInlineMath" => {
                     let src = child(n, "NodeInlineMathContent").map(|c| st(c, "Data")).unwrap_or_default();
-                    push(out, crate::editor::core::EQUATION, &with(&|m| m.inline = Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string())))));
+                    push(out, crate::model::EQUATION, &with(&|m| m.inline = Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string())))));
                 }
                 "NodeTag" => push(out, &format!("#{}", plain(n)), m),
                 "NodeLink" => {
@@ -1040,7 +1040,7 @@ impl Conv<'_> {
         let text = st(n, "TextMarkTextContent").replace('\u{200b}', "");
         if has("inline-math") {
             m.inline = Some(crate::docxml::to_inline(InlineKind::Equation(st(n, "TextMarkInlineMathContent").trim().to_string())));
-            return push(out, crate::editor::core::EQUATION, &m);
+            return push(out, crate::model::EQUATION, &m);
         }
         if has("block-ref") { return self.reference(st(n, "TextMarkBlockRefID"), &text, st(n, "TextMarkBlockRefSubtype"), &m, out) }
         if has("a") { return self.link(st(n, "TextMarkAHref"), &text, &m, out) }
@@ -1057,7 +1057,7 @@ impl Conv<'_> {
         if !href.contains("://") && let Some(from) = self.asset(href) && let Some(to) = self.assets.copy(&from) {
             let name = if text.trim().is_empty() { asset_name(&from) } else { text.trim().to_string() };
             let f = FileBlock { src_kind: "path".into(), src: to.to_string_lossy().to_string(), name, view: FileView::Card };
-            return push(out, crate::editor::core::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::File(f))), ..m.clone() });
+            return push(out, crate::model::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::File(f))), ..m.clone() });
         }
         if href.starts_with("assets/") { self.report.missing_assets.push(href.to_string()); }
         let text = if text.is_empty() { href } else { text };
@@ -1082,7 +1082,7 @@ impl Conv<'_> {
         match t {
             Target::Doc if subtype != "s" || text == title => {
                 let link = InlineDocLink { id: self.lib[d].clone(), title };
-                push(out, crate::editor::core::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(link))), ..m.clone() })
+                push(out, crate::model::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(link))), ..m.clone() })
             }
             Target::Doc => { let h = href(None); push(out, &text, &Marks { link: Some(h).filter(|h| !h.is_empty()), ..m.clone() }) }
             Target::Heading(h) => push(out, &text, &Marks { link: Some(href(Some(&h))), ..m.clone() }),
@@ -1111,7 +1111,7 @@ fn html_src(html: &str) -> Option<String> {
 
 fn equation(src: &str) -> Block {
     let mut text = RichText::default();
-    if !src.is_empty() { text.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string()))), ..Default::default() }); }
+    if !src.is_empty() { text.push(crate::model::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string()))), ..Default::default() }); }
     let mut b = Block::new(BlockKind::Text, text);
     b.align = Align::Center;
     b
@@ -1131,7 +1131,7 @@ fn trim_breaks(t: RichText) -> RichText {
 
 /// A block's text, shortened, to name it in the attribute table.
 fn excerpt(b: &Block) -> String {
-    let s: String = b.text.text.replace(crate::editor::core::EQUATION, "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let s: String = b.text.text.replace(crate::model::EQUATION, "").split_whitespace().collect::<Vec<_>>().join(" ");
     let mut short: String = s.chars().take(24).collect();
     if short.len() < s.len() { short.push('…'); }
     short

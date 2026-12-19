@@ -14,7 +14,8 @@
 //! Paths are NFC, and compare case-insensitively (sync.md 1.7) while the entry
 //! keeps the case it was last recorded with.
 
-use crate::store::write_atomic;
+use crate::hash::blob_sha;
+use crate::disk::write_atomic;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,13 +35,6 @@ pub struct Bases {
     warnings: Vec<String>,
 }
 
-/// The git blob SHA-1 of `bytes`, lowercase hex (what `git hash-object` prints).
-pub fn blob_sha(bytes: &[u8]) -> String {
-    let mut h = sha1_smol::Sha1::new();
-    h.update(format!("blob {}\0", bytes.len()).as_bytes());
-    h.update(bytes);
-    h.digest().to_string()
-}
 
 fn norm(rel: &str) -> (String, String) {
     use unicode_normalization::UnicodeNormalization;

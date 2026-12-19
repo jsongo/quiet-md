@@ -1,10 +1,10 @@
 //! Sample bases: a small project tracker with every kind of field and view
 //! (devtools, screenshots, tests), and one big flat table for timing.
 
-use super::field;
-use super::model::*;
+use crate::table_model::field;
+use crate::table_model::*;
 use super::ops::Doc;
-use super::order;
+use crate::table_model::order;
 
 const DAY: i64 = 86_400_000;
 
@@ -229,7 +229,7 @@ mod tests {
             assert!(t.fields.iter().chain(&p.fields).any(|f| f.ty == *ty), "{ty:?}");
         }
         // names the file can carry, ids all different
-        assert!(b.tables.iter().all(|t| crate::table::sqlite_name_ok(&t.name) && t.fields.iter().all(|f| crate::table::sqlite_name_ok(&f.name))));
+        assert!(b.tables.iter().all(|t| crate::table_model::sqlite_name_ok(&t.name) && t.fields.iter().all(|f| crate::table_model::sqlite_name_ok(&f.name))));
         let mut ids: Vec<u64> = b.tables.iter().flat_map(|t| t.fields.iter().flat_map(|f| f.opts.options.iter().map(|o| o.id).chain([f.id])).chain(t.views.iter().map(|v| v.id)).chain([t.id])).collect();
         let n = ids.len();
         ids.sort();

@@ -141,6 +141,13 @@ export interface PairMessages { messages: PairMessage[] }
 /** `POST /v1/libraries/:id/encrypt`: a plaintext library's head swapped for its encrypted copy (§8). */
 /** `POST /v1/libraries/:id/encrypt`: the history copied encrypted (`commits`, oldest first, each with its original's `times`), the head swapped in one step. */
 export interface EncryptLibrary { expect: string | null; commits?: string[]; commit?: string; times?: number[]; meta: string; keys: LibraryKey[] }
+/** `POST /v1/libraries/:id/decrypt` (cloud-e2ee-removal.md): the encrypted library swapped for its plaintext copy. */
+export interface DecryptLibrary { expect: string | null; commits: string[]; times?: number[]; name: string; force?: boolean }
+/** `GET /v1/me/old-apps`: the sessions of apps that encrypt (0.2.7–0.2.13) that synced the account lately; none, and its libraries are made plaintext. */
+export interface OldApp { device_name: string; platform: string; app_version: string; last_seen: number }
+export interface OldApps { old: OldApp[] }
+/** `old_apps`' message: the client knows the refusal by it. */
+export const OLD_APPS = "an older Quiet that encrypts still syncs this account";
 export interface RenameLibrary { name?: string; meta?: string }
 export interface Libraries { libraries: Library[] }
 export interface Head { commit: string | null; seq: number }

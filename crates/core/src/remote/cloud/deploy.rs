@@ -12,7 +12,7 @@
 //! finished by deploying again.
 
 use super::api;
-use super::local::{Connection, query};
+use crate::app_url::{Connection, query};
 use super::super::{Error, Http, Request, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -379,7 +379,7 @@ pub fn upgrade(http: &dyn Http, token: &str, account: Option<&str>, name: &str, 
 /// the link to connect with comes back. The old key and links stop working; connected devices stay so.
 pub fn recover(http: &dyn Http, token: &str, base: &str) -> Result<Connection> {
     let cf = Cloudflare::new(http, token);
-    let host = super::local::host(base).replace('_', ":");
+    let host = crate::app_url::host(base).replace('_', ":");
     let accounts = cf.accounts()?;
     let mut found = None;
     for a in &accounts {
@@ -411,7 +411,7 @@ pub fn recover(http: &dyn Http, token: &str, base: &str) -> Result<Connection> {
 
 /// The Worker name and account of a server at `base` on workers.dev (`<name>.<sub>.workers.dev`), for upgrading it.
 pub fn worker_name(base: &str) -> Option<String> {
-    let host = super::local::host(base);
+    let host = crate::app_url::host(base);
     host.strip_suffix(".workers.dev").and_then(|h| h.split('.').next()).map(String::from)
 }
 

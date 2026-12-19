@@ -236,3 +236,15 @@ POST https://telemetry.quiet.md/v2/report
 **符号化**：发版时把调试符号（macOS dSYM、Windows PDB、Linux `.dwp`）用 `scripts/upload-symbols.sh` 传到私有 R2 桶 `quiet-md-symbols/<版本>/<系统>-<架构>/`（绝不进公开下载）。`node services/stats/symbolicate.mjs` 把还没符号化的签名解成函数名和行号，写回 `crash_symbols`，看板就显示可读的栈。
 
 > **批注**：崩溃报告比使用统计多带了一段文字（panic 消息）。所以要过滤：消息只留 Rust 标准库和我们自己写的固定文字，用户的内容在源头就去掉了；服务端还会再校验一遍长度和字符。设置页的说明写的是「只包含出错位置和版本，不含文档内容」，新加字段如果超出这句话，就要退回重做。
+
+---
+
+## 11. 日活、周活、月活（照 Brave 的 usage ping）
+
+不靠 ID，也不受「匿名使用统计」开关影响：0.2.13 起，每份 Quiet 每个 UTC 日第一次读更新策略（`latest/policy.json`，启动时读一次，之后每小时一次；关掉「自动检查更新」就不读，日活请求也一起停，#771，用户 2026-12-16 定）时，先多请求一次 `latest/a/<平台>/<标记>/policy.json`。标记由 `d`（今天第一次）、`w`（本 ISO 周第一次）、`m`（本月第一次）组成。下载站有一条 URL 改写规则，把这个路径换成 `latest/policy.json`，返回的内容和原文件一样；Cloudflare 的分析数据里保留的是原始路径，所以能按标记计数。
+
+- 本地只记一个数：上次请求送达是哪一天（`active-day`，放在更新缓存旁边）。服务器有回应（404 也算）才记，没送达的下个小时重发，同一天不会发第二次。
+- 服务端（`services/stats`）按原始请求次数（不按独立 IP）计入 `active.daily`、`active.weekly`、`active.monthly`，按平台分。日活就是当天的 `active.daily`；周活是一周内 `active.weekly` 的和；月活是一个月内 `active.monthly` 的和。
+- 不加设置说明：请求里只有平台和这三个标记，和检查更新本身带的信息一样多（用户 2026-12-16 定）。
+
+> **批注**：一个 IP 后面可能有很多台设备，所以按请求数计，不按 IP 去重。周活和月活要等大部分用户升级到 0.2.13，再过完一个整周、一个整月，数字才稳定。

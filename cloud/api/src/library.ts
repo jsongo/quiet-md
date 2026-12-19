@@ -188,6 +188,48 @@ export class Library extends DurableObject<Env> {
     return { ok: true, head: moved, dropped: old.length };
   }
 
+  /**
+   * An encrypted library swapped for its plaintext copy (cloud-e2ee-removal.md): `commits` (oldest
+   * first, the new head last) each complete over the one before, the head still `expect`. The copies
+   * take the log's place with their times, devices and messages, and the index of versions is made
+   * from them, so the history reads as it did. Plaintext already: the same answer, nothing changed.
+   */
+  async decrypt(lib: string, user: string, expect: string | null, commits: string[], device: string, times: number[] = []): Promise<Moved | { ok: true; head: Head; dropped: number; bytes: number; files: number }> {
+    if (this.gone) return { ok: false, code: "not_found", message: "no such library" };
+    await this.ready(lib);
+    if (!this.owns(user)) return { ok: false, code: "bad_object", message: "not this account's library" };
+    // Swapped already (a call cut short before D1 was written): the same answer, so the caller finishes.
+    if (this.get("decrypted") === 1) {
+      const last = this.sql.exec("SELECT bytes, files FROM log ORDER BY seq DESC LIMIT 1").toArray()[0];
+      return { ok: true, head: this.head(), dropped: 0, bytes: (last?.bytes as number) ?? 0, files: (last?.files as number) ?? 0 };
+    }
+    const head = this.head();
+    if (head.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head };
+    const account = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
+    const v = await account.verifyChain(commits, null, user);
+    if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+    const now = this.head();
+    if (now.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now };
+    const old = this.sql.exec("SELECT seq FROM log").toArray().map((r) => r.seq as number);
+    const t = Date.now();
+    const at = (i: number) => { const x = times[i]; return Number.isFinite(x) && x > 0 && x <= t ? x : t; };
+    this.sql.exec("DELETE FROM file_versions");
+    let seq = now.seq, bytes = 0, files = 0;
+    v.checked.forEach((c, i) => {
+      bytes = Math.max(0, bytes + c.bytes); files = Math.max(0, files + c.files); seq++;
+      this.sql.exec("INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        seq, commits[i], c.parent, c.time, c.device_name, c.message, device, at(i), bytes, files);
+      versions.record(this.sql, seq, commits[i], c.time, c.device_name, c.changes);
+    });
+    for (let i = 0; i < old.length; i += 90) { const part = old.slice(i, i + 90); this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part); }
+    this.set("enc", "none");
+    this.set("decrypted", 1);
+    const moved: Head = { commit: commits.length ? commits[commits.length - 1] : null, seq };
+    const msg = JSON.stringify({ type: "head", ...moved } satisfies Live);
+    for (const ws of this.ctx.getWebSockets()) try { ws.send(msg); } catch { /* closing */ }
+    return { ok: true, head: moved, dropped: old.length, bytes, files };
+  }
+
   /** Sends `moved` to devices that take it with its changes ([`Fed`]); the plain head when that can't be. */
   private async feed(to: WebSocket[], account: DurableObjectStub<import("./account").Account>, user: string, moved: Head, from: string | null, plain: string) {
     let out: Uint8Array | string = plain;

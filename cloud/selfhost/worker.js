@@ -8,7 +8,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 
 // ../shared/protocol.json
 var protocol_default = {
-  protocol: 3,
+  protocol: 4,
   object_version: 1,
   format: 6,
   chunk_threshold: 33554432,
@@ -36,6 +36,7 @@ var protocol_default = {
     not_found: 404,
     head_moved: 409,
     missing_objects: 409,
+    old_apps: 409,
     gone: 410,
     too_large: 413,
     quota_exceeded: 413,
@@ -53,6 +54,7 @@ var EMAIL_CODE_WRONG = "that code isn't right";
 var EMAIL_CODE_EXPIRED = "that code has expired or was used; ask for a new one";
 var LINK_IN_USE = "it signs in to another Quiet account that has folders";
 var LINK_HAS_ONE = "this account already signs in with another account of that kind";
+var OLD_APPS = "an older Quiet that encrypts still syncs this account";
 var CAPS_CHANGES = "changes";
 var CAPS_PEERS = "peers";
 function encodeFramed(head, objects) {
@@ -2756,17 +2758,18 @@ function webDevice(req) {
 }
 __name(webDevice, "webDevice");
 var SEEN_EVERY = 6e4;
-async function authenticate(env, req, ctx) {
+async function authenticate(env, req, ctx, protocol = 0) {
   const bearer = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1] ?? (env.MODE === "selfhost" ? socketBearer(req) : void 0);
   const web = bearer ? null : webToken(env, req);
   const token = bearer ?? web;
   if (!token) return fail("unauthorized", "sign in");
   const hash = await sha256hex(token);
-  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.last_seen, s.expires_at, s.revoked_at, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first();
+  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.last_seen, s.expires_at, s.revoked_at, s.protocol, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first();
   const t = now();
   if (!s || s.revoked_at || s.deleted_at || s.expires_at < t || web && s.kind !== "web") return fail("unauthorized", "the sign-in ran out; sign in again");
-  if (t - s.last_seen > SEEN_EVERY) {
-    ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind], hash).run());
+  const proto = protocol || s.protocol || 0;
+  if (t - s.last_seen > SEEN_EVERY || proto !== (s.protocol ?? 0)) {
+    ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ?, protocol = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind], proto, hash).run());
   }
   const device = web ? webDevice(req) : s.device_id;
   if (web && !s.device_id && device !== "web") ctx.waitUntil(env.DB.prepare("UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id = ''").bind(device, hash).run());
@@ -3209,6 +3212,14 @@ CREATE TABLE allowlist (
   {
     "name": "0007_e2ee.sql",
     "sql": "-- End-to-end encrypted libraries (docs/design/cloud-e2ee.md \xA77). The service keeps these for the\n-- devices and reads none of them: records and boxes are signed or sealed by the devices.\n\n-- The account's device list: signed, hash-chained records (\xA75.3), appended at the end only.\nCREATE TABLE IF NOT EXISTS key_log (\n  user_id TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  body TEXT NOT NULL,              -- the record as the device wrote it (JSON, base64 inside)\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, seq)\n);\n\n-- The account root key, sealed to each recipient (a device, the recovery key, the password) per epoch.\nCREATE TABLE IF NOT EXISTS key_boxes (\n  user_id TEXT NOT NULL,\n  epoch INTEGER NOT NULL,\n  recipient TEXT NOT NULL,         -- the recipient's X-Wing key fingerprint\n  box TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, epoch, recipient)\n);\n\n-- Each encrypted library's key per epoch, wrapped under the account root key.\nCREATE TABLE IF NOT EXISTS library_keys (\n  library_id TEXT NOT NULL,\n  epoch INTEGER NOT NULL,\n  box TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (library_id, epoch)\n);\n\n-- An encrypted library's name and counts, sealed (its `name` is empty); when its plaintext was let go of.\nALTER TABLE libraries ADD COLUMN meta TEXT;\nALTER TABLE libraries ADD COLUMN plaintext_purged_at INTEGER;\n"
+  },
+  {
+    "name": "0008_decrypted.sql",
+    "sql": "-- End-to-end encryption removed (docs/design/cloud-e2ee-removal.md): when an encrypted library was made\n-- plaintext. Such a library is only for apps that know (protocol 4), and is never encrypted again.\nALTER TABLE libraries ADD COLUMN decrypted_at INTEGER;\n"
+  },
+  {
+    "name": "0009_session_protocol.sql",
+    "sql": "-- End-to-end encryption removed (docs/design/cloud-e2ee-removal.md): the protocol each session last spoke,\n-- so a library is made plaintext only once no app that encrypts (0.2.7\u20130.2.13, protocol 3 here) still syncs\n-- the account. 0: not seen since this column came; its app_version says.\nALTER TABLE sessions ADD COLUMN protocol INTEGER NOT NULL DEFAULT 0;\n"
   }
 ];
 
@@ -3594,7 +3605,7 @@ function jobTables(sql) {
 __name(jobTables, "jobTables");
 var inList = /* @__PURE__ */ __name((n) => Array(n).fill("?").join(","), "inList");
 async function migrating(env, user) {
-  return !!await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+  return !!await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none' AND l.decrypted_at IS NULL
       AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, Date.now() - 7 * DAY2).first();
 }
 __name(migrating, "migrating");
@@ -4409,6 +4420,24 @@ var Account = class extends DurableObject3 {
     }
   }
   /**
+   * `verify` of each of `commits` in turn, each the next's parent, the first `expect`, in one call: an
+   * encrypted library's history copied in the clear (cloud-e2ee-removal.md). Each commit's changes,
+   * size and files come back for the log and the index of versions.
+   */
+  async verifyChain(commits, expect, user) {
+    if (user) this.remember(user);
+    const checked = [];
+    let prev = expect;
+    for (const c of commits) {
+      const v = await this.verify(c, prev, user);
+      if (!v.ok) return v;
+      if (v.sealed) return { ok: false, code: "bad_object", message: "a plaintext library's commits are plaintext" };
+      checked.push(v);
+      prev = c;
+    }
+    return { ok: true, checked };
+  }
+  /**
    * `verify` of each of `commits` in turn, each the next's parent, the first's `expect` (an encrypted
    * library's copied history, cloud-e2ee.md §8), in one call: one call a commit took about 90 ms
    * between the two Durable Objects, so a library of 700 commits went past the app's 60 s.
@@ -4908,6 +4937,21 @@ async function deleteAccount(env, user, confirm) {
   await account(env, user).startPurge(user);
 }
 __name(deleteAccount, "deleteAccount");
+var OLD_APPS_FOR = 30 * 24 * 36e5;
+async function oldApps(env, user) {
+  const t = now();
+  const rows = await env.DB.prepare("SELECT device_name, platform, app_version, last_seen, protocol FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND kind != 'web' AND last_seen > ? AND protocol IN (0, 3) ORDER BY last_seen DESC LIMIT 50").bind(user, t, t - OLD_APPS_FOR).all();
+  const encrypts = /* @__PURE__ */ __name((v) => {
+    const n = (v ?? "").split(/[.+-]/).slice(0, 3).map(Number);
+    return n.length === 3 && n.every(Number.isInteger) && n[0] === 0 && n[1] === 2 && n[2] >= 7 && n[2] <= 13;
+  }, "encrypts");
+  return rows.results.filter((r) => r.protocol === 3 || encrypts(r.app_version)).map((r) => ({ device_name: r.device_name, platform: r.platform, app_version: r.app_version, last_seen: r.last_seen }));
+}
+__name(oldApps, "oldApps");
+async function retired(env, user) {
+  return !!await env.DB.prepare("SELECT 1 FROM libraries WHERE user_id = ? AND decrypted_at IS NOT NULL LIMIT 1").bind(user).first();
+}
+__name(retired, "retired");
 var sessionId = /* @__PURE__ */ __name((hash) => hash.slice(0, 16), "sessionId");
 async function sessionsOf(env, user, current) {
   const rows = await env.DB.prepare("SELECT token_hash, kind, device_name, platform, app_version, created_at, last_seen FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen DESC LIMIT 200").bind(user, now()).all();
@@ -5041,6 +5085,7 @@ async function due(env) {
   stmts.push(env.DB.prepare("UPDATE exports SET status = 'failed' WHERE status = 'running' AND created_at < ?").bind(t - 2 * DAY4));
   stmts.push(env.DB.prepare("DELETE FROM exports WHERE status != 'running' AND created_at < ? AND expires_at IS NULL").bind(t - 30 * DAY4));
   await env.DB.batch(stmts);
+  await env.DB.prepare("DELETE FROM library_keys WHERE library_id IN (SELECT id FROM libraries WHERE decrypted_at IS NOT NULL AND decrypted_at < ?)").bind(t - 35 * DAY4).run();
   const late = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NULL AND created_at < ? AND (gc_at IS NULL OR gc_at < ?) ORDER BY gc_at LIMIT 15").bind(t - 2 * DAY4, t - 2 * DAY4).all()).results;
   for (const u of late) await account(env, u.id).scheduleGc(u.id);
 }
@@ -5428,6 +5473,68 @@ var Library = class extends DurableObject4 {
     }
     return { ok: true, head: moved2, dropped: old.length };
   }
+  /**
+   * An encrypted library swapped for its plaintext copy (cloud-e2ee-removal.md): `commits` (oldest
+   * first, the new head last) each complete over the one before, the head still `expect`. The copies
+   * take the log's place with their times, devices and messages, and the index of versions is made
+   * from them, so the history reads as it did. Plaintext already: the same answer, nothing changed.
+   */
+  async decrypt(lib, user, expect, commits, device, times = []) {
+    if (this.gone) return { ok: false, code: "not_found", message: "no such library" };
+    await this.ready(lib);
+    if (!this.owns(user)) return { ok: false, code: "bad_object", message: "not this account's library" };
+    if (this.get("decrypted") === 1) {
+      const last = this.sql.exec("SELECT bytes, files FROM log ORDER BY seq DESC LIMIT 1").toArray()[0];
+      return { ok: true, head: this.head(), dropped: 0, bytes: last?.bytes ?? 0, files: last?.files ?? 0 };
+    }
+    const head = this.head();
+    if (head.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head };
+    const account2 = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
+    const v = await account2.verifyChain(commits, null, user);
+    if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+    const now2 = this.head();
+    if (now2.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now2 };
+    const old = this.sql.exec("SELECT seq FROM log").toArray().map((r) => r.seq);
+    const t = Date.now();
+    const at = /* @__PURE__ */ __name((i) => {
+      const x = times[i];
+      return Number.isFinite(x) && x > 0 && x <= t ? x : t;
+    }, "at");
+    this.sql.exec("DELETE FROM file_versions");
+    let seq = now2.seq, bytes = 0, files2 = 0;
+    v.checked.forEach((c, i) => {
+      bytes = Math.max(0, bytes + c.bytes);
+      files2 = Math.max(0, files2 + c.files);
+      seq++;
+      this.sql.exec(
+        "INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        seq,
+        commits[i],
+        c.parent,
+        c.time,
+        c.device_name,
+        c.message,
+        device,
+        at(i),
+        bytes,
+        files2
+      );
+      record(this.sql, seq, commits[i], c.time, c.device_name, c.changes);
+    });
+    for (let i = 0; i < old.length; i += 90) {
+      const part = old.slice(i, i + 90);
+      this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part);
+    }
+    this.set("enc", "none");
+    this.set("decrypted", 1);
+    const moved2 = { commit: commits.length ? commits[commits.length - 1] : null, seq };
+    const msg = JSON.stringify({ type: "head", ...moved2 });
+    for (const ws of this.ctx.getWebSockets()) try {
+      ws.send(msg);
+    } catch {
+    }
+    return { ok: true, head: moved2, dropped: old.length, bytes, files: files2 };
+  }
   /** Sends `moved` to devices that take it with its changes ([`Fed`]); the plain head when that can't be. */
   async feed(to, account2, user, moved2, from, plain) {
     let out = plain;
@@ -5742,7 +5849,7 @@ async function route(req, env, ctx) {
   if (is("POST", "v1", "auth", "apple")) return json(await signInApple(env, req));
   if (is("POST", "v1", "auth", "email", "start")) return json(await emailStart(env, req));
   if (is("POST", "v1", "auth", "email", "verify")) return json(await signInEmail(env, req));
-  const who = await authenticate(env, req, ctx);
+  const who = await authenticate(env, req, ctx, protocol >= 4 ? protocol : seals ? 3 : protocol);
   const account2 = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   if (!await account2.take("requests", 1, P.requests_per_minute, 6e4)) fail("rate_limited", "too many requests", { retry_after: 10 });
   if (is("POST", "v1", "auth", "logout")) {
@@ -5754,6 +5861,7 @@ async function route(req, env, ctx) {
   if (is("DELETE", "v1", "sessions")) return json(await revokeSessions(env, who.user, null, who.session));
   if (is("DELETE", "v1", "sessions", "*")) return json(await revokeSessions(env, who.user, parts[2], who.session));
   if (is("GET", "v1", "me")) return json(await me(env, who.user));
+  if (is("GET", "v1", "me", "old-apps")) return json({ old: await oldApps(env, who.user) });
   if (is("POST", "v1", "me", "sign-ins")) return json({ sign_ins: await link(env, who.user, await body(req)) });
   if (is("DELETE", "v1", "me", "sign-ins", "*")) return json({ sign_ins: await unlink(env, who.user, parts[3]) });
   if (is("DELETE", "v1", "me") && who.web) fail("forbidden", "delete the account on the account page");
@@ -5776,6 +5884,7 @@ async function route(req, env, ctx) {
     const sealed = b.enc === "x1";
     if (b.enc !== void 0 && b.enc !== "none" && !sealed) fail("bad_request", "enc");
     if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (sealed && await retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing");
     const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
     if (!name && !sealed || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
     if (sealed && b.meta !== void 0 && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
@@ -5840,6 +5949,7 @@ async function inLibrary(req, env, ctx, who, id, rest, url, protocol, seals) {
   if (!row) fail("not_found", "no such library");
   const sealed = row.enc === "x1";
   if (sealed && !seals && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
+  if (row.decrypted_at && protocol < 4 && !(req.method === "GET" && (rest.length === 0 || rest.join("/") === "keys"))) fail("upgrade_required", "update Quiet to keep syncing this folder");
   const lib = env.LIBRARY.get(env.LIBRARY.idFromName(id));
   const m = req.method, r = rest.join("/");
   if (m === "GET" && r === "") return json(library(row));
@@ -5850,10 +5960,33 @@ async function inLibrary(req, env, ctx, who, id, rest, url, protocol, seals) {
     return json(library({ ...row, meta: b.meta }));
   }
   if (m === "GET" && r === "keys") return json(await libraryKeys(env, id));
+  if (m === "PUT" && r === "keys" && !sealed && await retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing this folder");
   if (m === "PUT" && r === "keys") return json(await putLibraryKeys(env, id, checkLibraryKeys((await body(req))?.keys)));
+  if (m === "POST" && r === "decrypt") {
+    if (!sealed) {
+      if (row.decrypted_at) return json(await lib.head());
+      fail("bad_request", "this library isn't end-to-end encrypted");
+    }
+    if (protocol < 4) fail("upgrade_required", "update Quiet to keep syncing this folder");
+    const b = await body(req);
+    const commits = Array.isArray(b.commits) ? b.commits : [];
+    if (!(b.expect === null || isSha(b.expect)) || !commits.length && b.expect !== null || commits.length > 5e3 || !commits.every(isSha)) fail("bad_request", "expect and commits");
+    const times = Array.isArray(b.times) && b.times.length === commits.length && b.times.every((x) => Number.isSafeInteger(x)) ? b.times : [];
+    const name = typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
+    if (!name) fail("bad_request", "name");
+    if (b.force !== true && (await oldApps(env, who.user)).length) fail("old_apps", OLD_APPS);
+    const res = await lib.decrypt(id, who.user, b.expect, commits, who.device, times);
+    if (!res.ok) fail(res.code, res.message, { ...res.missing ? { missing: res.missing } : {}, ...res.code === "head_moved" && res.head ? { head: res.head } : {} });
+    const ok = res;
+    await env.DB.prepare("UPDATE libraries SET enc = 'none', meta = NULL, name = ?, head = ?, seq = ?, bytes = ?, files = ?, decrypted_at = ?, updated_at = ? WHERE id = ?").bind(name, ok.head.commit, ok.head.seq, ok.bytes, ok.files, now(), now(), id).run();
+    await account2.scheduleGc(who.user, 0, true, true);
+    return json(ok.head);
+  }
   if (m === "POST" && r === "encrypt") {
+    if (row.decrypted_at) fail("bad_request", "this folder isn't end-to-end encrypted any more");
     if (!e2ee(env) || !seals) fail("upgrade_required", "end-to-end encryption isn't available here");
     if (sealed) fail("bad_request", "this library is encrypted already");
+    if (await retired(env, who.user)) fail("upgrade_required", "update Quiet to keep syncing this folder");
     const b = await body(req);
     const commits = Array.isArray(b.commits) ? b.commits : b.commit ? [b.commit] : [];
     if (!(b.expect === null || isSha(b.expect)) || !commits.length && b.expect !== null || commits.length > 5e3 || !commits.every(isSha)) fail("bad_request", "expect and commits");
@@ -5949,8 +6082,8 @@ async function index(env, lib, m) {
 __name(index, "index");
 var e2ee = /* @__PURE__ */ __name((env) => e2eeMode(env) !== "off", "e2ee");
 async function migratingRoom(env, user) {
-  const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.bytes), 0) AS bytes, COALESCE(SUM(l.files), 0) AS files FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
-      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, now() - 7 * DAY_MS).first();
+  const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.bytes), 0) AS bytes, COALESCE(SUM(l.files), 0) AS files FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND (l.enc = 'x1' OR (l.enc = 'none' AND l.decrypted_at IS NULL
+      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)))`).bind(user, now() - 7 * DAY_MS).first();
   return r ? Math.ceil(r.bytes * 1.1) + r.files * 32 * 1024 : 0;
 }
 __name(migratingRoom, "migratingRoom");

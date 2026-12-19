@@ -100,7 +100,7 @@ pub fn katex(expr: &str, display: bool, mathml: bool) -> Option<Option<String>> 
 pub async fn mermaid(source: &str, style: &fdl_core::diagram::Style, frame: fdl_core::diagram::Frame) -> Result<fdl_core::diagram::Drawn, fdl_core::diagram::Failure> {
     use fdl_core::diagram::Failure;
     let fail = |m: String| Failure::Error { syntax: false, line: 0, column: 0, message: m, snippet: String::new() };
-    let m = ready("mermaid").await.ok_or_else(|| fail(crate::settings::tr("没能载入 Mermaid", "Couldn't load Mermaid").into()))?;
+    let m = ready("mermaid").await.ok_or_else(|| fail(crate::l10n::tr("没能载入 Mermaid", "Couldn't load Mermaid").into()))?;
     let (style, frame) = (serde_json::to_string(style).unwrap_or_default(), serde_json::to_string(&frame).unwrap_or_default());
     let out = call(&m, "diagram", &[source.into(), style.into(), frame.into()]).map_err(|e| fail(format!("{e:?}")))?;
     serde_json::from_str::<Result<_, Failure>>(&out.as_string().unwrap_or_default()).map_err(|e| fail(e.to_string()))?

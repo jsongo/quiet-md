@@ -49,7 +49,7 @@ impl Session {
 
     pub(crate) fn item(&mut self, a: &Value) -> R<Item> { let spec = need(a, "doc")?.to_string(); self.item_at(&spec, arg(a, "rev")) }
 
-    pub(crate) fn item_of(&self, e: &fdl_core::store::Entry) -> Item {
+    pub(crate) fn item_of(&self, e: &fdl_core::api::library::store::Entry) -> Item {
         Item { id: e.id.clone(), top: e.top.clone(), path: self.label(e), kind: kind_of(e), title: e.title.clone() }
     }
 
@@ -75,6 +75,22 @@ impl Session {
             _ => return self.mv(it, a),
         }
         Ok(v)
+    }
+
+    /// `lock`/`unlock`: 锁定 / 解锁 a document or a folder, a top-level folder as a whole too
+    /// (`Work/`). Locked, it is refused every change (`locked`) until unlocked.
+    pub(crate) fn lock_op(&mut self, on: bool, a: &Value) -> R<Value> {
+        let spec = need(a, "doc")?.to_string();
+        let (id, top, path, kind) = match self.item_at(&spec, arg(a, "rev")) {
+            Ok(it) => (it.id, false, it.path, it.kind),
+            Err(e) if e.code == "top_folder" => match self.locate(Some(spec.trim_end_matches('/')))? {
+                Some((k, None)) => { let path = self.full_path(&k, ""); (k, true, path, "folder") }
+                _ => return Err(e),
+            },
+            Err(e) => return Err(e),
+        };
+        self.pending.push(Pending::Lock { id: id.clone(), top, on });
+        Ok(json!({ "path": path, "id": id, "kind": kind, "locked": on }))
     }
 
     /// `quiet templates [--in FOLDER]`: the templates of a top-level folder (the one FOLDER is in,
@@ -146,7 +162,7 @@ impl Session {
         };
         if folder.as_deref() == Some(it.id.as_str()) { return Err(fail("bad_place", "a folder cannot go into itself")); }
         // The siblings there in the sidebar's order (`Meta::place`), less what moves.
-        let mut kids: Vec<&fdl_core::store::Entry> = self.entries.iter().filter(|e| e.top == top && e.meta.parent == folder && e.id != it.id && !e.meta.local()).collect();
+        let mut kids: Vec<&fdl_core::api::library::store::Entry> = self.entries.iter().filter(|e| e.top == top && e.meta.parent == folder && e.id != it.id && !e.meta.local()).collect();
         kids.sort_by(|x, y| (x.meta.place(), &x.id).cmp(&(y.meta.place(), &y.id)));
         let before = match (&anchor, &sib) {
             (Some((k, _)), Some(s)) => {
@@ -192,11 +208,11 @@ impl Session {
         let it = self.item(a)?;
         let e = self.entry_by_id(&it.id).cloned().ok_or_else(|| fail("not_found", it.path.clone()))?;
         let mut v = json!({ "path": it.path, "id": it.id, "kind": it.kind, "title": it.title, "folder": self.top_name(&it.top),
-            "created": crate::session::date_ms(e.meta.created * 1000), "modified": crate::session::date_ms(e.meta.modified * 1000), "pinned": e.meta.pinned });
+            "created": crate::session::date_ms(e.meta.created * 1000), "modified": crate::session::date_ms(e.meta.modified * 1000), "pinned": e.meta.pinned, "locked": e.meta.locked });
         if let Some(i) = &e.icon { v["icon"] = json!(i); }
         if e.meta.folder.is_some() {
             let base = format!("{}/", e.meta.rel.trim_end_matches('/'));
-            let inside: Vec<&fdl_core::store::Entry> = self.entries.iter().filter(|x| x.top == it.top && x.meta.rel.starts_with(&base)).collect();
+            let inside: Vec<&fdl_core::api::library::store::Entry> = self.entries.iter().filter(|x| x.top == it.top && x.meta.rel.starts_with(&base)).collect();
             v["documents"] = json!(inside.iter().filter(|x| x.meta.folder.is_none()).count());
             v["folders"] = json!(inside.iter().filter(|x| x.meta.folder.is_some()).count());
             v["disk"] = json!(self.lib(&it.top)?.folder_dir(Some(&it.id)).map(|p| p.display().to_string()));
@@ -204,12 +220,12 @@ impl Session {
             return Ok(v);
         }
         let i = self.doc_arg(&json!({ "doc": it.id }))?;
-        let text = fdl_core::doc_stats::doc_text(&self.docs[i].doc);
-        let (words, chars, rev) = (fdl_core::doc_stats::word_count(&text), fdl_core::doc_stats::char_count(&text), self.docs[i].rev.clone());
+        let text = fdl_core::api::library::doc_stats::doc_text(&self.docs[i].doc);
+        let (words, chars, rev) = (fdl_core::api::library::doc_stats::word_count(&text), fdl_core::api::library::doc_stats::char_count(&text), self.docs[i].rev.clone());
         let doc = self.docs[i].doc.clone();
         let store = self.lib(&it.top)?;
         // When it was made as the app's 文档信息 row says it: the front matter's date first (`doc_stats::created`).
-        v["created"] = json!(crate::session::date_ms(fdl_core::doc_stats::created(e.meta.created, doc.props.as_deref()) * 1000));
+        v["created"] = json!(crate::session::date_ms(fdl_core::api::library::doc_stats::created(e.meta.created, doc.props.as_deref()) * 1000));
         v["words"] = json!(words);
         v["chars"] = json!(chars);
         v["size"] = json!(store.size_of(&it.id, &doc));
@@ -227,18 +243,18 @@ impl Session {
         let i = self.doc_arg(&json!({ "doc": it.id }))?;
         let width = match arg(a, "width") {
             None => None,
-            Some("standard" | "default" | "默认") => Some(fdl_core::store::PageWidth::Standard),
-            Some("wide" | "较宽") => Some(fdl_core::store::PageWidth::Wide),
-            Some("full" | "全宽") => Some(fdl_core::store::PageWidth::Full),
+            Some("standard" | "default" | "默认") => Some(fdl_core::api::library::store::PageWidth::Standard),
+            Some("wide" | "较宽") => Some(fdl_core::api::library::store::PageWidth::Wide),
+            Some("full" | "全宽") => Some(fdl_core::api::library::store::PageWidth::Full),
             Some(w) => return Err(fail("bad_args", format!("width {w:?}: use standard, wide or full"))),
         };
         let (reading, refs, outline) = (switch(a, "reading")?, switch(a, "refs")?, switch(a, "outline")?);
         let info = match arg(a, "info_row") {
             None => None,
-            Some("off" | "hidden" | "hide") => Some(fdl_core::store::InfoRow { hidden: true, created: false, modified: false }),
+            Some("off" | "hidden" | "hide") => Some(fdl_core::api::library::store::InfoRow { hidden: true, created: false, modified: false }),
             Some(list) => {
-                let mut r = fdl_core::store::InfoRow { hidden: false, created: false, modified: false };
-                for w in list.split(',').map(str::trim).filter(|w| !w.is_empty()) { match w { "created" => r.created = true, "modified" => r.modified = true, "on" | "default" => r = fdl_core::store::InfoRow::default(), x => return Err(fail("bad_args", format!("info row {x:?}: off, or created,modified"))) } }
+                let mut r = fdl_core::api::library::store::InfoRow { hidden: false, created: false, modified: false };
+                for w in list.split(',').map(str::trim).filter(|w| !w.is_empty()) { match w { "created" => r.created = true, "modified" => r.modified = true, "on" | "default" => r = fdl_core::api::library::store::InfoRow::default(), x => return Err(fail("bad_args", format!("info row {x:?}: off, or created,modified"))) } }
                 Some(r)
             }
         };
@@ -246,7 +262,7 @@ impl Session {
         let icon = match arg(a, "icon") {
             None => None,
             Some("none" | "") => Some(None),
-            Some(e) if fdl_core::emoji::is_emoji(e.trim()) => Some(Some(e.trim().to_string())),
+            Some(e) if fdl_core::api::doc::emoji::is_emoji(e.trim()) => Some(Some(e.trim().to_string())),
             Some(e) => return Err(fail("bad_args", format!("icon {e:?} is not one emoji")).hint("pass one emoji, e.g. --icon 📝, or none")),
         };
         let cover = match arg(a, "cover") {
@@ -255,11 +271,11 @@ impl Session {
             Some(p) => {
                 if self.sandbox { return Err(fail("sandbox", "a script cannot bring in a picture").hint("set the cover with `quiet props DOC --cover FILE` from the shell")); }
                 let dir = self.top_dir(&it.top);
-                let assets = fdl_core::store::Store::assets_in(&dir);
+                let assets = fdl_core::api::library::library_paths::assets_in(&dir);
                 let path = std::path::absolute(p).map_err(|e| fail("bad_args", format!("{p}: {e}")))?;
                 let (from, to) = crate::library::picture_copy(&dir, &assets, &path.to_string_lossy(), self.assets.len()).ok_or_else(|| fail("bad_args", format!("{p} is no picture (jpeg, png, gif, webp or bmp) outside the library")))?;
                 self.assets.push((from, to.clone()));
-                Some(Some(fdl_core::model::Cover { src: to.to_string_lossy().into_owned(), x: 0., y: 0. }))
+                Some(Some(fdl_core::api::doc::model::Cover { src: to.to_string_lossy().into_owned(), x: 0., y: 0. }))
             }
         };
         // 属性 (front matter): what the panel under the title does, one change after another
@@ -294,7 +310,7 @@ impl Session {
         let w = width.or(m.width).unwrap_or_default();
         let row = info.unwrap_or(m.info);
         Ok(json!({ "path": it.path, "icon": d.doc.icon, "cover": d.doc.cover.as_ref().map(|c| json!({ "src": c.src, "x": c.x, "y": c.y })),
-            "width": match w { fdl_core::store::PageWidth::Standard => "standard", fdl_core::store::PageWidth::Wide => "wide", fdl_core::store::PageWidth::Full => "full" },
+            "width": match w { fdl_core::api::library::store::PageWidth::Standard => "standard", fdl_core::api::library::store::PageWidth::Wide => "wide", fdl_core::api::library::store::PageWidth::Full => "full" },
             "reading": reading.unwrap_or(m.reading), "refs": refs.unwrap_or(!m.refs_hidden), "outline": outline.unwrap_or(!m.catalogue_closed),
             "info_row": if row.hidden { json!("off") } else { json!([row.created.then_some("created"), row.modified.then_some("modified")].into_iter().flatten().collect::<Vec<_>>()) },
             "properties": properties_json(d.doc.props.as_deref().unwrap_or_default()) }))
@@ -307,7 +323,7 @@ impl Session {
         if !matches!(it.kind, "doc" | "md") { return Err(fail("bad_args", format!("{} is a {}: only documents convert", it.path, it.kind))); }
         if (it.kind == "md") == markdown { return Ok(json!({ "path": it.path, "to": if markdown { "md" } else { "doc" }, "unchanged": true })); }
         let i = self.doc_arg(&json!({ "doc": it.id }))?;
-        let lost: Vec<fdl_core::markdown::Loss> = if markdown { fdl_core::markdown::losses(&self.docs[i].doc) } else { vec![] };
+        let lost: Vec<fdl_core::api::convert::markdown::Loss> = if markdown { fdl_core::api::convert::markdown::losses(&self.docs[i].doc) } else { vec![] };
         let names: Vec<String> = lost.iter().map(|l| snake(&format!("{l:?}"))).collect();
         if !names.is_empty() && !flag_of(a, "force") && !flag_of(a, "dry_run") {
             return Err(fail("confirm", format!("{} would lose: {}", it.path, names.join(", "))).hint("add --force to convert anyway (its text before is kept as a version)"));
@@ -320,7 +336,7 @@ impl Session {
 /// One change to a page's 属性, as `quiet props` takes them.
 enum PropEdit { Yaml(String), Rename(String, String), Unset(String), Type(String, Kind), Set(String, String), Add(String, String), Remove(String, String) }
 
-use fdl_core::props::{self, Kind, Value as PV};
+use fdl_core::api::doc::props::{self, Kind, Value as PV};
 
 /// The 属性 changes `a` asks for, in the order they apply: the YAML whole, renames, removals,
 /// types, values, list items added, list items removed.
@@ -409,7 +425,7 @@ fn snake(s: &str) -> String { let mut o = String::new(); for (i, c) in s.chars()
 
 impl Session {
     /// 下载为 → Markdown (仅文本, or 所有内容 with `all`: pictures, files and 画板 beside it in
-    /// `<name>.assets/`); a 画板 as SVG or `.excalidraw`. Writes outside the library at once.
+    /// `assets/`); a 画板 as SVG or `.excalidraw`. Writes outside the library at once.
     pub(crate) fn export(&mut self, a: &Value) -> R<Value> {
         if self.sandbox { return Err(fail("sandbox", "a script cannot write files outside the library").hint("export from the shell: quiet export DOC --to FILE")); }
         let it = self.item(a)?;
@@ -426,26 +442,26 @@ impl Session {
         let root = self.top_dir(&it.top);
         let doc = self.docs[i].doc.clone();
         let mut v = json!({ "path": it.path, "file": to.display().to_string() });
-        let io = |e: anyhow::Error| fail("io", format!("{}: {e:#}", to.display()));
+        let io = |e: anyhow::Error| crate::fail::Fail::at(e, &to.display().to_string());
         match (it.kind, ext.as_str()) {
             ("board", "svg" | "excalidraw") => {
-                let bd = fdl_core::whiteboard::board_of(&doc).cloned().unwrap_or_default();
+                let bd = fdl_core::api::board::whiteboard::board_of(&doc).cloned().unwrap_or_default();
                 let text = if ext == "svg" { bd.svg_in(&root) } else { bd.file_json() };
-                fdl_core::vfs::write(&to, text).map_err(|e| io(e.into()))?;
+                fdl_core::api::util::vfs::write(&to, text).map_err(|e| io(e.into()))?;
                 v["format"] = json!(ext);
             }
             ("board", _) => return Err(fail("bad_args", "a 画板 exports to FILE.svg or FILE.excalidraw")),
             (_, "md" | "markdown") => {
                 // 子页面列表 shows the pages under it: a folder's 正文 lists the folder's.
                 let folder = self.entries.iter().find(|e| e.note.as_deref() == Some(it.id.as_str())).map(|e| e.id.clone());
-                let mut subs: Vec<&fdl_core::store::Entry> = folder.as_deref().map(|f| self.entries.iter().filter(|e| e.top == it.top && e.meta.parent.as_deref() == Some(f) && e.id != it.id).collect()).unwrap_or_default();
+                let mut subs: Vec<&fdl_core::api::library::store::Entry> = folder.as_deref().map(|f| self.entries.iter().filter(|e| e.top == it.top && e.meta.parent.as_deref() == Some(f) && e.id != it.id).collect()).unwrap_or_default();
                 subs.sort_by(|a, b| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)));
                 let subs: Vec<String> = subs.iter().map(|e| e.title.clone()).collect();
-                let missing = fdl_core::markdown::export_to(&doc, &to, &subs, all, &root).map_err(io)?;
+                let missing = fdl_core::api::convert::markdown::export_to(&doc, &to, &subs, all, &root, Some(fdl_core::api::table::block_markdown)).map_err(io)?;
                 v["format"] = json!("md");
                 v["all"] = json!(all);
                 v["missing"] = json!(missing);
-                if all { v["assets"] = json!(to.with_file_name(format!("{}.assets", to.file_stem().and_then(|s| s.to_str()).unwrap_or("doc"))).display().to_string()); }
+                if all { v["assets"] = json!(to.with_file_name(fdl_core::api::convert::markdown::EXPORT_ASSETS).display().to_string()); }
             }
             _ => return Err(fail("bad_args", format!("export to FILE.md: {ext:?} is not one Quiet writes")).hint("PDF and printing need the app (下载为 → PDF)")),
         }

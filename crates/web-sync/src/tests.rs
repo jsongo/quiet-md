@@ -2,9 +2,9 @@
 //! library the desktop's way (`local::sync_folder`).
 
 use super::*;
-use fdl_core::remote::cloud::FakeCloud;
-use fdl_core::remote::cloud::local::{sign_in, sync_folder, turn_on};
-use fdl_core::remote::{Request, Response};
+use fdl_core::api::sync::cloud::FakeCloud;
+use fdl_core::api::sync::cloud::local::{sign_in, sync_folder, turn_on};
+use fdl_core::api::sync::remote::{Request, Response};
 
 const BASE: &str = "https://app.fake.test";
 
@@ -195,7 +195,7 @@ fn what_would_be_lost_is_known_offline_and_zipped() {
     s.web.apply(vec![Edit { path: new.clone(), ver: 0, bytes: Some(b"# new".to_vec()), dir: false }]).unwrap();
     // The browser's own folders count, the guides don't.
     Dir(local.join("Drafts")).write("a.md", b"draft").unwrap();
-    Dir(local.join(fdl_core::guides::folder_name(false))).write("Welcome.xml", b"guide").unwrap();
+    Dir(local.join(fdl_core::api::library::guides::folder_name(false))).write("Welcome.xml", b"guide").unwrap();
     // A library's own records aren't the person's files: neither listed nor zipped.
     Dir(local.join("Drafts")).write(".quiet/meta/abc/device.json", b"{}").unwrap();
     s.web.apply(vec![Edit { path: s.web.opened[0].path.join(".quiet/meta/abc/device.json"), ver: 0, bytes: Some(b"{}".to_vec()), dir: false }]).unwrap();
@@ -226,7 +226,7 @@ fn what_would_be_lost_is_known_offline_and_zipped() {
 #[test]
 fn a_stored_zip_has_the_names_and_checksums() {
     // 2026-12-05 07:46:30 here.
-    let t = fdl_core::time::local_to_unix(2026, 12, 5, 7, 46) as u64 + 30;
+    let t = fdl_core::api::util::time::local_to_unix(2026, 12, 5, 7, 46) as u64 + 30;
     let z = zip_stored(&[ZipFile { name: "笔记/a.md".into(), bytes: b"123456789".to_vec(), time: t }, ZipFile { name: "b.md".into(), bytes: vec![], time: 0 }]);
     // The first entry's CRC-32 of "123456789" is the standard check value.
     assert_eq!(u32::from_le_bytes(z[14..18].try_into().unwrap()), 0xCBF4_3926);
@@ -394,7 +394,7 @@ fn a_server_of_ones_own_pairs_and_syncs_with_a_token() {
     // A computer connected with the same key sees it.
     let desk_dir = temp("own-desk");
     let desk = Home::at(&desk_dir, OWN);
-    local::connect_in(&desk, cloud.clone(), &local::Connection::parse(&format!("{OWN}/pair#{KEY}")).unwrap(), "macos").unwrap();
+    local::connect_in(&desk, cloud.clone(), &fdl_core::api::util::app_url::Connection::parse(&format!("{OWN}/pair#{KEY}")).unwrap(), "macos").unwrap();
     let run = Run { home: &desk, http: cloud.clone(), token: desk.token().unwrap(), user: desk.load().user.unwrap().id, device: Device { id: "mac".into(), name: "Mac".into() }, stop: None, app: local::app_header("test") };
     let dest = temp("own-desk-files");
     local::download_to(&run, &lib.id, None, &dest).unwrap();
@@ -437,7 +437,7 @@ fn a_first_download_fetched_ahead_takes_it_and_asks_for_none_itself() {
             let body = serde_json::to_vec(&serde_json::json!({ "shas": g })).unwrap();
             let r = browser.send(Request { method: "POST".into(), url: a.url.clone(), headers: a.headers.clone(), body: Some(body) }).unwrap();
             assert_eq!(r.status, 200);
-            let got = fdl_core::remote::cloud::api::decode_batch(&r.body).unwrap();
+            let got = fdl_core::api::sync::cloud::api::decode_batch(&r.body).unwrap();
             let bytes: usize = got.iter().map(|(_, _, b)| b.len()).sum();
             assert!(bytes <= (4 << 20) + (64 << 10), "{bytes} bytes in a request");
             size += bytes;
@@ -509,130 +509,111 @@ fn a_folder_renamed_here_or_elsewhere_syncs_on_under_its_new_name() {
     assert_eq!(api.libraries().unwrap().iter().find(|l| l.id == id).unwrap().name, "Later");
 }
 
-/// Under `opt-in`, an account with no device on its list has nothing encrypted: the browser says nothing.
+/// A folder a 0.2.8–0.2.13 app encrypted end to end, in a browser that has no keys (cloud-e2ee-removal.md):
+/// not opened, its name unknown; another account's code opens nothing; the account's recovery code opens
+/// the keys for this run (nothing kept here), the folder opens under its name and its first sync makes it
+/// plaintext, the note in it as it was.
 #[test]
-fn opt_in_with_no_keys_anywhere_says_nothing() {
+fn a_folder_still_encrypted_opens_in_a_browser_with_the_recovery_code() {
+    use fdl_core::api::sync::cloud::e2ee::account::{DeviceKeys, setup};
     let cloud = Arc::new(FakeCloud::new());
-    cloud.set_e2ee("opt-in");
-    let token = cloud.sign_in("o@example.com");
-    let (optin_data, optin_root) = (temp("optin-data"), temp("optin-root"));
-
-    let mut web = Worker::new(&optin_data, &optin_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
-    web.boot().unwrap();
-    assert_eq!(web.keys().unwrap(), Unlock::Off);
-}
-
-/// End-to-end encrypted libraries in a browser (cloud-e2ee.md §6.3): not opened, their names
-/// unknown, until a device with the keys lets the browser in (允许, the four digits compared
-/// there); then named and synced like any other. Signing out takes the browser's keys too.
-#[test]
-fn a_browser_lets_itself_in_with_the_recovery_code() {
-    let cloud = Arc::new(FakeCloud::new());
-    cloud.set_e2ee("default");
-    let desk_dir = temp("rk-desk-home");
-    let desk = Home::at(&desk_dir, BASE);
-    sign_in(&desk, cloud.clone(), "fake:r@example.com", "macos").unwrap();
-    let dapi = desk.api(cloud.clone(), "macos");
-    assert_eq!(desk.ensure_keys(&dapi, &Device { id: "mac".into(), name: "Mac".into() }).unwrap(), Keys::Ready);
-    let words = desk.new_recovery_code(&dapi).unwrap();
-    let token = cloud.sign_in("r@example.com");
-    let (rk_data, rk_root) = (temp("rk-web-data"), temp("rk-web-root"));
-    let mut web = Worker::new(&rk_data, &rk_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
-    web.boot().unwrap();
-    assert!(matches!(web.keys().unwrap(), Unlock::Asking { .. }));
-    // Words of another key: said as the apps say it, still asking.
-    let other = fdl_core::remote::cloud::e2ee::recovery::RecoveryKey::from_bytes([9; 32]).words(false).join(" ");
-    let Err(Error::Locked(m)) = web.recover(&other, false) else { panic!("refused") };
-    assert!(m.starts_with("recovery: "), "{m}");
-    assert!(web.home.device_keys().is_none());
-    assert_eq!(web.recover(&words, false).unwrap(), Unlock::Ready);
-    assert!(web.home.device_keys().is_some());
-    assert_eq!(web.keys().unwrap(), Unlock::Ready, "kept, and the request it had open went");
-}
-
-#[test]
-fn a_browser_let_in_opens_the_encrypted_folders() {
-    use fdl_core::remote::cloud::e2ee::account::{self as acc, PairUi};
-    let cloud = Arc::new(FakeCloud::new());
-    cloud.set_e2ee("default");
-    let desk_home = temp("desk-home");
+    let desk_home = temp("enc-desk-home");
     let desk = Home::at(&desk_home, BASE);
     sign_in(&desk, cloud.clone(), "fake:e@example.com", "macos").unwrap();
     let dapi = desk.api(cloud.clone(), "macos");
-    let token = cloud.sign_in("e@example.com");
-    let (web_data, web_root) = (temp("web-data"), temp("web-root"));
-
-    let mut web = Worker::new(&web_data, &web_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
-    web.boot().unwrap();
-    assert_eq!(web.keys().unwrap(), Unlock::NeedsApp, "a browser is never the account's first device with keys");
-    assert!(web.home.device_keys().is_none());
-    assert_eq!(desk.ensure_keys(&dapi, &Device { id: "mac".into(), name: "Mac".into() }).unwrap(), Keys::Ready);
-    let desk_root = temp("desk");
+    let desk_root = temp("enc-desk");
     Dir(desk_root.to_path_buf()).write("note.xml", doc(&["只在这里-77d1"]).as_bytes()).unwrap();
     let link = turn_on(&desk, &dapi, "k", &desk_root, "机密", None).unwrap();
     desk_sync(&cloud, &desk, &link);
-    assert!(desk.is_encrypted(&link.library));
+    let (u, rk) = setup(&dapi, DeviceKeys::generate("mac"), "Mac").unwrap();
+    desk.keep_unlocked(u);
+    let c = desk.load();
+    let run = Run { home: &desk, http: cloud.clone(), token: desk.token().unwrap(), user: c.user.unwrap().id, device: Device { id: "mac".into(), name: "Mac".into() }, stop: None, app: local::app_header("test") };
+    local::encrypt_folder(&run, &link, "机密", &|_, _| {}).unwrap();
 
+    let token = cloud.sign_in("e@example.com");
+    let (web_data, web_root) = (temp("enc-web-data"), temp("enc-web-root"));
+    let mut web = Worker::new(&web_data, &web_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
     let (_, _, libs) = web.boot().unwrap();
     let lib = libs.into_iter().find(|l| l.id == link.library).unwrap();
     assert_eq!(lib.name, "", "no keys here: the name stays sealed");
-    assert!(matches!(web.open(&lib), Err(Error::Locked(_))), "not opened before the browser is let in");
-    let Unlock::Asking { pairing, digits: None } = web.keys().unwrap() else { panic!("asks") };
-
-    struct Yes(std::sync::Mutex<Option<String>>);
-    impl PairUi for Yes { fn show(&self, _: &str) {} fn confirm(&self, d: &str) -> bool { *self.0.lock().unwrap() = Some(d.into()); true } }
-    let (dh, dapi2, p2) = (Home::at(&desk.data, BASE), desk.api(cloud.clone(), "macos"), pairing.clone());
-    let holder = std::thread::spawn(move || {
-        while !dh.join_requests(&dapi2).contains(&p2) { std::thread::sleep(std::time::Duration::from_millis(20)) }
-        let ui = Yes(Default::default());
-        let u = dh.unlocked(&dapi2).unwrap().unwrap();
-        acc::allow(&dapi2, &mut u.lock().unwrap(), &p2, &ui).unwrap();
-        ui.0.into_inner().unwrap()
-    });
-    let mut shown = None;
-    loop {
-        match web.ask_step().unwrap() {
-            Unlock::Ready => break,
-            Unlock::Asking { digits, .. } => { if digits.is_some() { shown = digits } std::thread::sleep(std::time::Duration::from_millis(20)) }
-            Unlock::Off | Unlock::NeedsApp => panic!("{:?}", "not asking"),
-        }
-    }
-    assert_eq!(shown, holder.join().unwrap(), "the page showed the digits the Mac asked about");
-    assert_eq!(web.keys().unwrap(), Unlock::Ready, "kept");
+    assert!(matches!(web.open(&lib), Err(Error::Locked(_))), "not opened without the keys");
+    let other = fdl_core::api::sync::cloud::e2ee::recovery::RecoveryKey::from_bytes([9; 32]).words(false).join(" ");
+    let Err(Error::Locked(m)) = web.recover(&other) else { panic!("refused") };
+    assert!(m.starts_with("recovery: "), "{m}");
+    web.recover(&rk.code().unwrap()).unwrap();
+    assert!(web.home.device_keys().is_none(), "nothing kept in the browser");
     let (_, libs) = web.account().unwrap();
     assert_eq!(libs.iter().find(|l| l.id == link.library).unwrap().name, "机密");
     let o = web.open_waiting(&libs).pop().expect("the one asked for before opens now");
-    let lib = libs.into_iter().find(|l| l.id == link.library).unwrap();
-    assert!(web.waiting().is_empty());
-    assert!(o.path.ends_with("机密"));
+    assert!(web.waiting().is_empty() && o.path.ends_with("机密"));
     let s = web.sync(&lib.id, false, None, &|_| {});
     assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
     assert!(vfs::read_to_string(o.path.join("note.xml")).unwrap().contains("只在这里-77d1"));
+    assert!(!web.account().unwrap().1.iter().any(|l| l.id == link.library && l.encrypted()), "plaintext now");
+}
 
-    // Removed on the Mac: what is written after can't be read here, the keys go, and it asks again.
-    desk.refresh_keys(&dapi).unwrap();
-    { let u = desk.unlocked(&dapi).unwrap().unwrap(); let mut u = u.lock().unwrap(); let id = u.members.devices.keys().find(|d| *d != "mac").unwrap().clone(); u.revoke(&dapi, &id).unwrap(); desk.note_trusted(&u); }
-    Dir(desk_root.to_path_buf()).write("after.xml", doc(&["移除之后-5c2e"]).as_bytes()).unwrap();
-    desk_sync(&cloud, &desk, &link);
-    let s = web.sync(&lib.id, false, None, &|_| {});
-    assert!(!matches!(s.state, SyncState::Synced { .. }), "{s:?}");
-    assert!(!o.path.join("after.xml").exists(), "nothing written after the removal opens here");
-    assert!(cloud.requests().iter().any(|(m, p)| m == "DELETE" && p.starts_with("/v1/sessions?device=")), "removing it signs it out too (§6.6 step 1)");
-    assert!(web.home.device_keys().is_none(), "a removed browser lets its keys go: {s:?}");
-    let Unlock::Asking { pairing, .. } = web.keys().unwrap() else { panic!("and asks to be let in again") };
-    // Let in again: under a new id (the old one stays on the log, revoked), and what was written meanwhile opens.
-    let (dh, dapi2) = (Home::at(&desk.data, BASE), desk.api(cloud.clone(), "macos"));
-    let holder = std::thread::spawn(move || {
-        while !dh.join_requests(&dapi2).contains(&pairing) { std::thread::sleep(std::time::Duration::from_millis(20)) }
-        let u = dh.unlocked(&dapi2).unwrap().unwrap();
-        acc::allow(&dapi2, &mut u.lock().unwrap(), &pairing, &Yes(Default::default())).unwrap();
-    });
-    while web.ask_step().unwrap() != Unlock::Ready { std::thread::sleep(std::time::Duration::from_millis(20)) }
-    holder.join().unwrap();
-    let s = web.sync(&lib.id, false, None, &|_| {});
-    assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
-    assert!(vfs::read_to_string(o.path.join("after.xml")).unwrap().contains("移除之后-5c2e"));
+/// SY-006 (12-17): a browser offline edits a paragraph, another device changes the same one meanwhile;
+/// back online the browser's edit must not be lost: a merge here and a record of the other's.
+#[test]
+fn an_offline_edit_of_a_paragraph_changed_elsewhere_keeps_a_record() {
+    let mut s = setup();
+    s.cloud.set_offline(true);
+    s.edit(1, Some(&doc(&["one", "two offline in the browser", "three"])));
+    let r = s.web.sync(&s.lib.id, true, None, &|_| {});
+    assert!(r.retry_in.is_some(), "offline: tried again later, {r:?}");
+    s.cloud.set_offline(false);
+    s.desk_write(&doc(&["one", "two from the Mac", "three"]));
+    s.web.sync(&s.lib.id, false, None, &|_| {});
+    let web = s.web_note();
+    let records = conflict::load(&s.web.home.data, &s.lib.id, "note.xml");
+    assert!(web.contains("two offline in the browser") || records.iter().any(|r| String::from_utf8_lossy(&r.1.theirs).contains("two offline in the browser")), "the browser's edit is lost: {web}");
+    assert_eq!(records.len(), 1, "a record of the other's: {web}");
+}
 
-    web.forget_all().unwrap();
-    assert!(web.home.device_keys().is_none(), "signing out takes this browser's keys");
+/// The same between two browsers of one account (SY-006 ran two browser contexts).
+#[test]
+fn an_offline_edit_between_two_browsers_keeps_a_record() {
+    let mut s = setup();
+    let token = s.cloud.sign_in("a@example.com");
+    let (d2, r2) = (temp("web2-data"), temp("web2-root"));
+    let mut b = Worker::new(&d2, &r2, BASE, Arc::new(Cookie { cloud: s.cloud.clone(), token }), "Safari on macOS").unwrap();
+    b.boot().unwrap();
+    b.open(&s.lib).unwrap();
+    assert!(matches!(b.sync(&s.lib.id, false, None, &|_| {}).state, SyncState::Synced { .. }));
+    let bp = b.opened[0].path.join("note.xml");
+    let g = b.ver(&bp);
+    // B offline edits; A edits the same paragraph online and it goes up.
+    s.cloud.set_offline(true);
+    b.apply(vec![Edit { path: bp.clone(), ver: g, bytes: Some(doc(&["one", "two from B offline", "three"]).into_bytes()), dir: false }]).unwrap();
+    b.sync(&s.lib.id, true, None, &|_| {});
+    s.cloud.set_offline(false);
+    s.edit(1, Some(&doc(&["one", "two from A", "three"])));
+    assert!(matches!(s.web.sync(&s.lib.id, true, None, &|_| {}).state, SyncState::Synced { .. }));
+    // B back online.
+    b.sync(&s.lib.id, false, None, &|_| {});
+    let bn = vfs::read_to_string(&bp).unwrap();
+    let rb = conflict::load(&b.home.data, &s.lib.id, "note.xml");
+    s.web.sync(&s.lib.id, false, None, &|_| {});
+    let an = s.web_note();
+    let ra = conflict::load(&s.web.home.data, &s.lib.id, "note.xml");
+    let kept = |n: &str, rs: &[(PathBuf, conflict::Conflict)]| n.contains("two from B offline") || rs.iter().any(|r| String::from_utf8_lossy(&r.1.theirs).contains("two from B offline"));
+    assert!(kept(&bn, &rb) || kept(&an, &ra), "B's offline edit is lost everywhere");
+    // B kept its own and has A's in a record; A is told its change was overwritten (`reverse`).
+    assert!(bn.contains("two from B offline") && an.contains("two from B offline"));
+    assert_eq!((ra.len(), rb.len()), (1, 1));
+}
+
+/// After the browser's edit went up, the next change from elsewhere to that paragraph is simply taken.
+#[test]
+fn after_an_edit_went_up_a_change_to_it_elsewhere_is_taken() {
+    let mut s = setup();
+    s.edit(1, Some(&doc(&["one", "two from A", "three"])));
+    assert!(matches!(s.web.sync(&s.lib.id, true, None, &|_| {}).state, SyncState::Synced { .. }));
+    s.desk_sync();
+    assert!(s.desk_note().contains("two from A"));
+    s.desk_write(&doc(&["one", "two from the Mac", "three"]));
+    s.web.sync(&s.lib.id, false, None, &|_| {});
+    let records = conflict::load(&s.web.home.data, &s.lib.id, "note.xml");
+    assert_eq!((s.web_note(), records.len()), (doc(&["one", "two from the Mac", "three"]), 0));
 }

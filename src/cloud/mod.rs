@@ -12,7 +12,7 @@
 //! `QUIET_CLOUD_FAKE=<state>` fills the status with a made-up one and makes
 //! the actions play along without a network, for building and checking the
 //! interface: `signed-out`, `signing-in`, `synced`, `syncing`, `attention`,
-//! `offline`, `full`. `QUIET_CLOUD_API` points the runtime at another
+//! `offline`, `expired`, `full`. `QUIET_CLOUD_API` points the runtime at another
 //! service (staging: `https://staging.api.quiet.md`).
 
 
@@ -45,56 +45,26 @@ impl Provider {
     pub fn id(self) -> &'static str { match self { Provider::Google => "google", Provider::Apple => "apple", Provider::Email => "email" } }
 }
 
-use fdl_core::remote::cloud::api::{FileVersion, Library, Usage};
+use fdl_core::object_model::FileVersion;
+use fdl_core::remote::cloud::api::{Library, Usage};
 use fdl_core::remote::cloud::conflict::Conflict;
 use fdl_core::remote::cloud::status::*;
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// What the person does about end-to-end encryption (设置 › 同步 › 端到端加密, and the home's notices).
+/// What is left of end-to-end encryption to do (cloud-e2ee-removal.md): 输入恢复码 for a folder still encrypted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum E2eeAct {
-    /// 允许 a new device that asked (pairing id): the digits come next.
-    Allow(String),
-    /// The digits match (允许) or not.
-    Answer(bool),
-    /// Stop the pairing under way, or put away how the last one ended.
-    Cancel,
-    /// This device asks to be let in again.
-    Retry,
-    /// A QR code for a phone to scan.
-    ShowQr,
-    /// Take a device off the ones that can open the files.
-    Remove(String),
-    /// 导出恢复码's reminder waved away.
-    Dismiss,
-    /// 用恢复码找回: this device gets the keys with the account's recovery code.
+    /// The account's recovery code, typed: the keys open for this run, and the folders are made plaintext.
     Recover(String),
-    /// 忽略 a request to join that isn't the person's.
-    Ignore(String),
-    /// 用恢复密码找回 (§6.4, when it was turned on).
-    RecoverPassword(String),
-    /// Join through another device's QR code (`quietmd://pair?…`): a phone's scan or the link opened.
-    #[cfg_attr(not(mobile), allow(dead_code))] // open_link sends it, a scanned code's or the system camera's (领域 12)
-    JoinQr(String),
 }
 
-/// 扫码加入: the phone's own scanner (VisionKit on iOS, Google Code Scanner on Android), its code handed to
-/// `Cloud::e2ee(E2eeAct::JoinQr(code))`. 领域 12 (mobile) fills this in; nothing on a computer.
-pub fn scan_pair(_cx: &mut App) {
-    #[cfg(mobile)]
-    if let Err(m) = ui::mobile::scan_pair() { desktop::toast(_cx, crate::design::ToastTone::Error, m.into()) }
-}
-
-/// Which side a conflict bar's button keeps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum Keep { Mine, Theirs, Both }
+pub use crate::editor::conflict_bar::Keep;
 
 pub struct Cloud {
     status: CloudStatus,
-    fake: bool,
+    pub(crate) fake: bool,
     /// Conflict records per folder, read when a sync settles or a pick is made (reading them each time
     /// would be slow), and the files they are on, for the sidebar's dot.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -108,15 +78,100 @@ pub struct Cloud {
     /// were found from (asked again only when that changes).
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pairs: (String, std::collections::BTreeMap<String, String>),
+    /// The sidebar's explanation open: in which window, for which top-level folder, hung where.
+    pop: Option<(gpui::AnyWindowHandle, String, gpui::Point<gpui::Pixels>)>,
 }
 
 impl Global for Cloud {}
 
+/// What sync asks of the windows, which it doesn't hold: the window's side does it
+/// (`app::cloud::answer`, given at the start). Each answers whether a window took it.
+// some from the desktop's sync alone, some from the web client's
+#[allow(dead_code)]
+pub enum Ask {
+    /// Whether a window is open to show things in.
+    Open,
+    /// Said in the front window.
+    Toast(crate::design::Toast),
+    /// Every window saves what it holds; `in_use`: sync is about to look at the files, and a
+    /// 数据库 cell being typed in stays open.
+    Flush { in_use: bool },
+    /// A phone's folder that left the cloud leaves the sidebar.
+    DropRemoved(String),
+    /// A library downloaded into this folder goes in the sidebar, as one picked in 添加文件夹.
+    AddDownload(PathBuf),
+    /// Folder `key` took the name `name` (a twin put away for it).
+    RenameTop { key: String, name: String },
+    /// Every window lists folder `key` again where it now is.
+    TopRenamed(String),
+    /// 设置 › 同步 in front.
+    OpenSync,
+    /// The web client's session ended with these files not synced: clear them, or not.
+    ClearBrowser(Vec<String>),
+    /// The first download is listed: every window takes it.
+    Loaded(crate::shared_store::Rows),
+    /// The folder made opens.
+    OpenFolder(String),
+    /// Asked of this window rather than the one in front (`ui::act`), once what is under way there is done.
+    In(gpui::AnyWindowHandle, Box<Ask>),
+    /// Something was picked in sync's interface: the row's menu it came from goes, and the window is drawn again.
+    Acted,
+    /// 用邮箱登录 (`link`: 添加邮箱), its dialog.
+    SignInEmail { link: bool },
+    /// 输入恢复码, its dialog.
+    RecoverWords,
+    /// A confirm over the window.
+    Confirm(Confirm),
+    /// 设置 › 同步 (`open`: brought in front, else as it is) on page `sub`, at its top; 云端空间 counts its
+    /// space as it opens, and what this device has unused.
+    ShowSync { open: bool, sub: Option<ui::page::Sub> },
+    /// 设置 › 关于, after an update was asked for.
+    Update,
+    /// A ⋯ menu of 设置 › 同步 hung at `at` (toggled by `id`): its rows' acts, the last red when `danger`.
+    Menu { id: gpui::SharedString, at: gpui::Bounds<gpui::Pixels>, items: Vec<(String, ui::Act)>, danger: bool },
+    /// The file at `path` in top-level folder `key` opens (its row of that folder's).
+    OpenFile { key: String, path: String },
+    /// That file opens with its conflict bars up, the first in view.
+    OpenConflict { key: String, path: String },
+    /// A conflict was settled: the open page's bars are read again.
+    Settled,
+    /// 镜像 of folder `key`, its form.
+    Mirror(String),
+    /// 检查未使用资源 of the folder at this path.
+    CheckUnused(PathBuf),
+}
+
+/// What sync's interface asks the person to confirm (`Ask::Confirm`).
+#[derive(Clone, Debug)]
+pub enum Confirm {
+    /// A 云端空间 confirm.
+    Space(ui::space::Ask),
+    /// 删除账号 of this address.
+    DeleteAccount(String),
+    /// 从云端删除 folder `key` named `name`.
+    RemoveFromCloud(String, String),
+    /// 从这台电脑移除 folder `key` named `name`.
+    RemoveHere(String, String),
+    /// 更换密钥 of one's own server.
+    RotateKey,
+    /// 清空回收站 of folder `key` named `name`.
+    EmptyTrashOf(String, String),
+}
+static ANSWER: std::sync::OnceLock<fn(Ask, &mut App) -> bool> = std::sync::OnceLock::new();
+/// What follows a folder's finished sync (`mirror_settings::synced`: its mirror pushed), given at
+/// the start.
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub static SYNCED: std::sync::OnceLock<fn(&str, &mut App)> = std::sync::OnceLock::new();
+/// The window's side, given once at the start.
+pub fn on_ask(answer: fn(Ask, &mut App) -> bool) { let _ = ANSWER.set(answer); }
+/// `a` done by the windows: false with none open (or nobody answering, as in a test).
+pub fn ask(a: Ask, cx: &mut App) -> bool { ANSWER.get().is_some_and(|f| f(a, cx)) }
+
 pub fn init(cx: &mut App) {
     let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
-    let off = cfg!(target_family = "wasm") && !web_client();
-    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), conflicted: Default::default(), off, view: Default::default(), pairs: Default::default() });
+    let off = cfg!(target_family = "wasm") && !crate::platform::web_client();
+    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), conflicted: Default::default(), off, view: Default::default(), pairs: Default::default(), pop: None });
     if fake.is_none() && !off { backend::init(cx) }
 }
 
@@ -149,14 +204,6 @@ pub fn selfhost_entries() -> bool {
     }
 }
 
-/// The page is app.quiet.md's web client (always false on the desktop).
-pub fn web_client() -> bool {
-    #[cfg(target_family = "wasm")]
-    return web::active();
-    #[cfg(not(target_family = "wasm"))]
-    false
-}
-
 /// Runs the backend's action (the desktop's runtime, or the web client's worker) unless the
 /// status is made up or nothing is behind it (the site's demo).
 macro_rules! real {
@@ -173,6 +220,9 @@ impl Cloud {
     /// 设置 › 同步's page and folds (`ui::page::View`).
     pub fn view(cx: &App) -> ui::page::View { cx.global::<Cloud>().view }
     pub fn set_view(cx: &mut App, f: impl FnOnce(&mut ui::page::View)) { cx.update_global::<Cloud, _>(|c, _| f(&mut c.view)) }
+    /// The sidebar's explanation open (`ui::sidebar`): its window, folder and place.
+    pub fn pop(cx: &App) -> Option<&(gpui::AnyWindowHandle, String, gpui::Point<gpui::Pixels>)> { cx.try_global::<Cloud>()?.pop.as_ref() }
+    pub fn set_pop(pop: Option<(gpui::AnyWindowHandle, String, gpui::Point<gpui::Pixels>)>, cx: &mut App) { if cx.has_global::<Cloud>() { cx.update_global::<Cloud, _>(|c, _| c.pop = pop) } }
 
     /// The folder's sync, if sync is on for it.
     pub fn folder<'a>(key: &str, cx: &'a App) -> Option<&'a FolderSync> { Self::status(cx).folders.iter().find(|f| f.key == key && f.library.is_some()) }
@@ -187,10 +237,7 @@ impl Cloud {
         Self::set(cx, |s| for (f, t) in s.folders.iter_mut().zip(&tops) {
             let old = f.library.take();
             (f.key, f.name) = t.clone();
-            // keep encryption on the folder that had it: its library id follows the key
-            let enc = old.as_ref().is_some_and(|l| s.e2ee.encrypted.contains(l));
             f.library = old.map(|_| format!("lib-{}", f.key));
-            if enc { s.e2ee.encrypted.push(format!("lib-{}", f.key)) }
         });
     }
 
@@ -281,45 +328,13 @@ impl Cloud {
     pub fn forget_browser(_cx: &mut App) {
         #[cfg(target_family = "wasm")] web::sign_out(false, _cx);
     }
-    /// End-to-end encryption's pairings, devices and reminder.
+    /// 输入恢复码 for a folder still end-to-end encrypted.
     pub fn e2ee(act: E2eeAct, cx: &mut App) {
         if cx.global::<Cloud>().fake {
-            Self::set(cx, |s| match act {
-                E2eeAct::Allow(_) => s.e2ee.pairing = Some(Pairing::Allowing { digits: Some("4729".into()) }),
-                E2eeAct::ShowQr => s.e2ee.pairing = Some(Pairing::Showing { code: "quietmd://pair?p=demo&k=0123456789abcdef".into(), digits: None }),
-                E2eeAct::Answer(_) | E2eeAct::Cancel | E2eeAct::Retry => { s.e2ee.pairing = None; s.e2ee.joins.clear() }
-                E2eeAct::Remove(id) => s.e2ee.devices.retain(|d| d.id != id),
-                E2eeAct::Dismiss => s.e2ee.remind = false,
-                E2eeAct::Ignore(id) => s.e2ee.joins.retain(|j| j.id != id),
-                E2eeAct::Recover(_) | E2eeAct::RecoverPassword(_) => { s.e2ee.waiting = false; s.e2ee.pairing = None }
-                E2eeAct::JoinQr(_) => s.e2ee.pairing = Some(Pairing::Asking { digits: Some("4729".into()) }),
-            });
+            Self::set(cx, |s| match act { E2eeAct::Recover(_) => for f in &mut s.folders { if f.state == SyncState::Attention(Reason::Locked) { f.state = SyncState::Synced { at: 0 } } } });
             return
         }
         real!(cx, backend::e2ee(act, cx));
-    }
-    /// 恢复密码 on (or changed) or off (§6.4): Argon2id off the main thread (about a second); done when the task is.
-    pub fn set_recovery_password(password: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
-        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.e2ee.password = password.is_some()); return Task::ready(Ok(())) }
-        if cx.global::<Cloud>().off { return Task::ready(Err(String::new())) }
-        backend::set_recovery_password(password, cx)
-    }
-    /// 导出恢复码, once asked (each export makes a new code; the one before stops working): the code in a dialog to
-    /// copy, in the first window, when the service has made it.
-    pub fn export_recovery(cx: &mut App) {
-        let show = |code: String, cx: &mut App| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-            let _ = h.update(cx, |w, _, cx| { w.confirm = Some(crate::app::Confirm::Space(ui::space::Ask::Recovery { code })); cx.notify() });
-        };
-        if cx.global::<Cloud>().fake { return show("Q7T2-9KXM-4HDR-PZ8C-W3NB-6FJV-E5AG".into(), cx) }
-        if cx.global::<Cloud>().off { return }
-        let task = backend::new_recovery_code(cx);
-        cx.spawn(async move |cx| {
-            let r = task.await;
-            cx.update(|cx| match r {
-                Ok(code) => show(code, cx),
-                Err(e) => backend::failed(crate::localized_format!("没能导出恢复码：{}", "Couldn’t export a recovery code: {}", e), cx),
-            })
-        }).detach();
     }
 
     /// Signs another device out (Settings › Sync's list of where the account is signed in).
@@ -412,8 +427,6 @@ impl Cloud {
     pub fn moved(key: &str, path: &std::path::Path, cx: &mut App) { real!(cx, backend::moved(key, path, cx)); }
     /// A window came forward: every synced library checks its head.
     pub fn focused(cx: &mut App) { real!(cx, backend::focused(cx)); }
-    /// Checks for new devices asking to join (when opening Settings › Sync).
-    pub fn check_joins(cx: &mut App) { real!(cx, backend::check_joins(cx)); }
     /// Quiet saved `file`: a synced folder holding it pushes it at once (not after the watcher's quiet spell).
     pub fn saved(file: &Path, cx: &mut App) { if cx.has_global::<Cloud>() { real!(cx, backend::saved(file, cx)); } }
     /// `file` is synced and another device has its library open: the editor saves sooner (0.3 s, not 0.5).
@@ -580,33 +593,14 @@ fn fake_status(state: &str) -> CloudStatus {
             folder("k1", "Quiet.md", SyncState::Attention(Reason::Missing { files: vec![("pictures/IMG_0745.heic".into(), fdl_core::remote::engine::Why::Failed("timed out".into()))] }), true),
             folder("k2", "Notes", SyncState::Synced { at: now - 120_000 }, true),
         ], elsewhere, ..Default::default() },
-        "e2ee-several" => {
-            let mut s = fake_status("synced");
-            s.e2ee.joins = vec![fake_join("p1", 2), fake_join("p2", 1)];
-            s
-        }
-        "e2ee" | "e2ee-allowing" | "e2ee-qr" => {
-            let mut s = fake_status("synced");
-            s.e2ee.joins = vec![fake_join("p1", 2)];
-            s.e2ee.pairing = match state { "e2ee-allowing" => Some(Pairing::Allowing { digits: Some("4729".into()) }), "e2ee-qr" => Some(Pairing::Showing { code: "quietmd://pair?p=demo&k=0123456789abcdef".into(), digits: None }), _ => None };
-            if state == "e2ee" { s.e2ee.devices.truncate(1); s.e2ee.remind = true }
-            s
-        }
-        // the web client: waiting with its own request (a code for a phone), or for the account's first device
-        "e2ee-browser" | "e2ee-first" => {
-            let mut s = fake_status("synced");
-            s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], needs_app: state == "e2ee-first",
-                request: (state == "e2ee-browser").then(|| "p_3k9x2m7q".into()), pairing: (state == "e2ee-browser").then_some(Pairing::Asking { digits: None }), ..Default::default() };
-            s
-        }
-        "e2ee-waiting" | "e2ee-asking" => {
-            let mut s = fake_status("synced");
-            s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], pairing: Some(Pairing::Asking { digits: (state == "e2ee-asking").then(|| "4729".into()) }), ..Default::default() };
-            // two encrypted folders this device can't name yet: locked, not downloaded
-            s.elsewhere = ["lib-x1", "lib-x2"].map(|id| fdl_core::remote::cloud::api::Library { id: id.into(), enc: Some(fdl_core::remote::cloud::api::ENC_E2EE.into()), meta: Some("sealed".into()), files: 12, bytes: 3 << 20, ..Default::default() }).to_vec();
-            s
-        }
+        // a folder still end-to-end encrypted that no device here can open: 输入恢复码… in its row
+        "locked" => CloudStatus { account, usage, folders: vec![
+            folder("k1", "Quiet.md", SyncState::Attention(Reason::Locked), true),
+            folder("k2", "Notes", SyncState::Synced { at: now - 120_000 }, true),
+        ], elsewhere, ..Default::default() },
         "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![], ..Default::default() },
+        // the sign-in ran out: the folders keep working, a phone's drawer says 登录 where the account was
+        "expired" => CloudStatus { account: AccountState::Expired { email: "han.meimei@example.com".into() }, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Attention(Reason::SignIn), true)], elsewhere: vec![], ..Default::default() },
         "full" => {
             // 管理空间 open: a folder whose deleted pages left their pictures behind, and one removed from the cloud
             use fdl_core::remote::cloud::api::{Ages, Amount, Duplicates, Kept, Kinds, LibrarySpace, Sized, Space, SpaceFile, Types};
@@ -643,9 +637,6 @@ fn fake_status(state: &str) -> CloudStatus {
                 deleted: now - 2 * 86_400_000, purge_at: now + 28 * 86_400_000 }],
             export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }),
             sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }],
-            e2ee: fdl_core::remote::cloud::status::E2ee { on: true, encrypted: vec!["lib-k1".into()], recovery: true,
-                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true, since: 1_765_000_000_000, ..Default::default() }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), via: "recovery".into(), since: 1_765_100_000_000, ..Default::default() },
-                    E2eeDevice { id: "e3".into(), name: "Han’s MacBook Pro".into(), since: 1_765_200_000_000, ..Default::default() }], ..Default::default() },
             ..Default::default() },
     }
 }
@@ -679,11 +670,4 @@ pub(crate) fn default_place(name: &str, cx: &App) -> PathBuf {
         .find(|p| !p.exists() || std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none())).unwrap()
 }
 
-/// A toast saying what didn't work (an error the page can't show itself).
-pub fn failed(m: String, cx: &mut App) { backend::failed(m, cx) }
 
-/// A fake request to join, opened `minutes` ago.
-fn fake_join(id: &str, minutes: u64) -> fdl_core::remote::cloud::status::E2eeJoin {
-    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    fdl_core::remote::cloud::status::E2eeJoin { id: id.into(), since: now.saturating_sub(minutes * 60_000) }
-}

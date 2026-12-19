@@ -8,58 +8,35 @@
 pub mod actions;
 pub mod calc;
 pub mod csv;
-pub mod field;
-pub mod fill;
 pub mod folder;
 pub mod formula;
+pub mod merge;
 #[cfg(test)]
 mod fuzz_tests;
-pub mod model;
 pub mod obsidian_base;
 pub mod ops;
-pub mod order;
 pub mod query;
 pub mod sample;
+/// Where SQLite runs: a 数据表 file's calls from the panel or the web client's page (`serve.rs`).
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
+pub mod serve;
 #[cfg(not(target_family = "wasm"))]
 pub mod sqlite;
-/// The web build's: the agent panel's server does the SQLite work (`sqlite_remote.rs`).
+/// The web build's: the agent panel's server does the SQLite work (`sqlite_remote.rs`), or with
+/// `web-sqlite` SQLite in wasm itself (`sqlite.rs` as `sqlite_local`, over `sqlite_vfs`).
 #[cfg(target_family = "wasm")]
 #[path = "sqlite_remote.rs"]
 pub mod sqlite;
+#[cfg(all(target_family = "wasm", feature = "web-sqlite"))]
+#[path = "sqlite.rs"]
+pub mod sqlite_local;
+#[cfg(all(target_family = "wasm", feature = "web-sqlite"))]
+pub mod sqlite_vfs;
 pub mod wire;
 
-pub use model::*;
+pub use crate::table_model::*;
+pub use crate::table_model::{field, fill, order};
 pub use ops::{BaseOp, Dirty, Doc, Op};
-
-/// The block's default height in a page.
-pub const DEFAULT_HEIGHT: f32 = 420.;
-
-/// A table or column name the file can carry as it is: not empty, not one of
-/// our bookkeeping names (`_fields`, `id`), nothing SQLite reserves.
-pub fn sqlite_name_ok(n: &str) -> bool {
-    let l = n.to_ascii_lowercase();
-    !n.trim().is_empty() && n.trim() == n && !n.starts_with('_') && !l.starts_with("sqlite_") && l != "id" && !n.contains('\0')
-}
-
-/// A 数据表 block: which file, and which of its tables and views shows.
-/// The data itself lives in the file (`.sqlite`), not in the page.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TableRef {
-    /// A standalone table's document id in the library. Page assets have no id.
-    pub doc_id: Option<String>,
-    /// Relative to the library (`.assets/<uuid>.sqlite`, or a standalone table's fallback path).
-    pub src: String,
-    /// The table and view shown, by name (None: the first).
-    pub table: Option<String>,
-    pub view: Option<String>,
-    pub height: f32,
-    /// Dragged wider or narrower than the text column, centred on it (None: the column's width).
-    pub width: Option<f32>,
-}
-
-impl TableRef {
-    pub fn new(src: impl Into<String>) -> Self { TableRef { doc_id: None, src: src.into(), table: None, view: None, height: DEFAULT_HEIGHT, width: None } }
-}
 
 /// A table file as the page the store hands out: its title and one 数据表 block showing it.
 pub fn file_doc(title: &str, rel: &str) -> crate::model::Document {

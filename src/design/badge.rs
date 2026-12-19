@@ -5,20 +5,21 @@ use super::{chip, color, geo};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-/// A badge (h-5, a pill, px-2, gap-1, text-xs): an option's colour (`chip::colors`, ours), or one
-/// of shadcn's variants: `secondary` (`Badge::new`), `primary`, `outline` (a `border` edge),
-/// `destructive` (`destructive/10`, `/20` in the dark).
+/// A badge (h-5, a pill, px-2, gap-1, text-xs, `w-fit`: as wide as its text; a caller that must keep
+/// it short sets `max_w`, and the text ends in an ellipsis): an option's colour (`chip::colors`,
+/// ours), or one of shadcn's variants: `primary` (its `default`), `secondary`, `outline` (a `border`
+/// edge), `destructive` (`destructive/10`, `/20` in the dark).
 #[derive(IntoElement)]
 pub struct Badge { base: Div, text: SharedString, colors: (Hsla, Hsla), outline: bool, close: bool }
 impl Styled for Badge { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Badge {
-    /// A grey badge.
-    pub fn new(text: impl Into<SharedString>) -> Self { Badge { base: div(), text: text.into(), colors: (color::secondary(), color::secondary_foreground()), outline: false, close: false } }
+    /// A grey badge (`variant="secondary"`).
+    pub fn secondary(text: impl Into<SharedString>) -> Self { Badge { base: div(), text: text.into(), colors: (color::secondary(), color::secondary_foreground()), outline: false, close: false } }
     pub fn primary(text: impl Into<SharedString>) -> Self { Self::colored(text, (color::primary(), color::primary_foreground())) }
     pub fn outline(text: impl Into<SharedString>) -> Self { Badge { outline: true, ..Self::colored(text, (gpui::transparent_black(), color::foreground())) } }
     pub fn destructive(text: impl Into<SharedString>) -> Self { Self::colored(text, (color::destructive_soft(), color::destructive())) }
     /// A badge in (fill, text).
-    pub fn colored(text: impl Into<SharedString>, colors: (Hsla, Hsla)) -> Self { Badge { colors, ..Self::new(text) } }
+    pub fn colored(text: impl Into<SharedString>, colors: (Hsla, Hsla)) -> Self { Badge { colors, ..Self::secondary(text) } }
     /// The `i`th option colour (0–8; 9 the grey one).
     pub fn chip(text: impl Into<SharedString>, i: usize) -> Self { Self::colored(text, if i < 9 { chip::colors(i) } else { chip::neutral() }) }
     /// A ✕ at the end (a filter chip: `data-icon=inline-end`, pr-1.5, the glyph 12 in the text's colour).
@@ -30,7 +31,7 @@ impl RenderOnce for Badge {
         let (bg, fg) = self.colors;
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.flex_none().h(px(g.badge_h)).max_w(px(180.)).px(px(g.badge_px)).rounded(px(g.badge_r)).bg(bg).border_1().border_color(if self.outline { color::border() } else { gpui::transparent_black() })
+        let mut d = d.flex_none().h(px(g.badge_h)).px(px(g.badge_px)).rounded(px(g.badge_r)).bg(bg).border_1().border_color(if self.outline { color::border() } else { gpui::transparent_black() })
             .flex().items_center().gap(px(4.)).text_size(px(g.text_xs)).text_color(fg).overflow_hidden().whitespace_nowrap().text_ellipsis()
             .child(label(self.text))
             .when(self.close, |d| d.pr(px(6.)).child(icon("x", 12., fg).flex_none()));

@@ -45,7 +45,7 @@ impl Render for FieldDrag {
     }
 }
 
-fn label(s: &str) -> String { crate::settings::label(s) }
+fn label(s: &str) -> String { crate::l10n::label(s) }
 
 pub(crate) fn open(v: &mut TableView, kind: Kind, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<TableView>) {
     let search = (kind == Kind::Fields).then(|| {
@@ -373,7 +373,7 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
             .child(div().flex_1());
         if first { list = list.child(row).when(query.is_empty(), |d| d.child(menu_rule())); continue; }
         list = list.child(row
-            .child(div().id(("tb-pl-show", fid)).flex_none().h(px(24.)).px(px(4.)).flex().items_center().cursor_control().child(switch(!hidden, true))
+            .child(div().id(("tb-pl-show", fid)).flex_none().h(px(24.)).px(px(4.)).flex().items_center().cursor_control().child(switch(("tb-pl-switch", fid), !hidden, true))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.edit_view(cx, |view| if !view.opts.hidden.remove(&fid) { view.opts.hidden.insert(fid); });
                     v.col_sel.retain(|f| *f != fid);
@@ -467,7 +467,7 @@ fn order_panel(t: &Table, view: &View, kind: Kind, room: f32, cx: &Context<Table
                     if kind == Kind::Group { view.opts.folded.clear(); }
                 }));
             })) })
-            .child(seg_track().flex_1().min_w_0().child(seg(0, asc, !s.desc)).child(seg(1, desc, s.desc)))
+            .child(seg_track(("tb-sort-dir", i)).flex_1().min_w_0().child(seg(0, asc, !s.desc)).child(seg(1, desc, s.desc)))
             .child(x_btn(("tb-po-del", i)).on_click(cx.listener(move |v, _, _, cx| v.edit_view(cx, |view| {
                 let l = sorts_mut(view, kind);
                 if i < l.len() { l.remove(i); }

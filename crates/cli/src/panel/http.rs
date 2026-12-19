@@ -181,7 +181,7 @@ fn route(panel: &Panel, req: &Req) -> Reply {
 /// on the real file, with the desktop's own code. A change is a client's like any other (`Mirror::change`):
 /// it answers the file's record (the client keeps its token) with `x-result` (a count) and `x-stamp`.
 fn table(m: &super::mirror::Mirror, c: &str, route: &str, req: &Req, p: &str) -> Result<Reply, Fail> {
-    use fdl_core::table::{sqlite, wire};
+    use fdl_core::api::table::{sqlite, wire};
     let failed = |e: anyhow::Error| Fail::Io(format!("{e:#}"));
     let stamp = |real: &std::path::Path| sqlite::stamp(real).map_or_else(|| "-".to_string(), |s| s.to_string());
     let read = |real: &std::path::Path| if real.is_file() { Ok(()) } else { Err(Fail::NotFound) };

@@ -2,7 +2,7 @@
 
 What Quiet counts, what it never counts, and the plan for more: [docs/design/TELEMETRY.md](../../docs/design/TELEMETRY.md).
 
-A Cloudflare Worker that runs once a day (00:30 UTC) and stores Quiet.md's statistics in the D1 database `quiet-md-stats`. Downloads and update checks never pass through it. Two routes take anonymous daily usage counts: `POST telemetry.quiet.md/v1/cli`, the `quiet` command line tool's (`crates/cli/src/usage.rs`), into `cli_reports`, and `POST telemetry.quiet.md/v1/app`, the app's (`src/usage.rs`), into `app_reports`. Both are switched off in the app's Settings › General › Anonymous usage statistics. It reads what Cloudflare and GitHub already count and keeps daily aggregates, which those services don't keep for long (Cloudflare's per-path analytics: 31 days; GitHub: a running total only). No IP addresses are stored.
+A Cloudflare Worker that runs once a day (00:30 UTC) and stores Quiet.md's statistics in the D1 database `quiet-md-stats`. Downloads and update checks never pass through it. Two routes take anonymous daily usage counts: `POST telemetry.quiet.md/v1/cli`, the `quiet` command line tool's (`crates/cli/src/usage.rs`), into `cli_reports` (its reply names the newest release for the reporting platform, read from `download.quiet.md/latest/update-<platform>.json` and cached an hour, so `quiet` can say a newer one is out without asking anything more), and `POST telemetry.quiet.md/v1/app`, the app's (`src/usage.rs`), into `app_reports`. Both are switched off in the app's Settings › General › Anonymous usage statistics. It reads what Cloudflare and GitHub already count and keeps daily aggregates, which those services don't keep for long (Cloudflare's per-path analytics: 31 days; GitHub: a running total only). No IP addresses are stored.
 
 ## What it records
 
@@ -20,6 +20,9 @@ Every number is a row of `metrics`: `(day, metric, dims, value, source)`, `day` 
 | `github.downloads_total` | GitHub's download counter when collected | platform, version, asset |
 | `github.downloads` | the counter's increase since the previous day's snapshot | platform, version |
 | `github.stars`, `github.forks`, `github.watchers`, `github.open_issues` | the repository's counts when collected (open issues include PRs) | none |
+| `active.daily` | copies that read the update policy for the first time that UTC day (Brave-style ping, no id; see Active users) | platform |
+| `active.weekly` | the same, first in that ISO week; summed over a week: weekly active | platform |
+| `active.monthly` | the same, first in that month; summed over a month: monthly active | platform |
 | `site.visitors` | distinct IPs that loaded quiet.md's home page, crawlers left out | country |
 | `site.pageviews` | home page loads, crawlers left out | none |
 | `cli.users` | installs of `quiet` that reported using it that day (random install id) | os |
@@ -51,6 +54,18 @@ npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT * FROM downl
 npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT * FROM runs ORDER BY id DESC LIMIT 10"
 ```
 
+## Active users
+
+Counted the way Brave counts its browsers, with no id at all. From 0.2.13 the app (`src/update.rs` `active_ping`) remembers only the UTC day of its last ping. When it reads the update policy (at launch and hourly, whether or not automatic updates are on) on a new day, it first asks for `download.quiet.md/latest/a/<platform>/<flags>/policy.json`, where `flags` holds `d` (first today), `w` (first this ISO week) and `m` (first this month). A URL Rewrite Rule on the quiet.md zone (Rules › URL Rewrite Rules, "active ping") serves `/latest/a/*/*/*` as `/latest/${3}`, so the answer is the plain file's; Cloudflare's analytics keep the path as requested, flags included (paths are used because the free plan's analytics have no query string). Any answer below 500 counts, 404 included (`latest/policy.json` only exists while an update is required); a ping that got no answer is sent again an hour later, never twice for the same day.
+
+Each collection counts those requests (raw, not distinct IPs: many copies share an address) into `active.daily`, `active.weekly` and `active.monthly` per platform. Daily active is `active.daily` of a day; weekly active is `active.weekly` summed over Monday to Sunday; monthly active is `active.monthly` summed over the month. `active_daily` (migration 0005) gives all three per day, the week and month so far:
+
+```sh
+npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT * FROM active_daily ORDER BY day DESC LIMIT 14"
+```
+
+A week or month that started before the copies updated to 0.2.13 is undercounted; the numbers settle from the first whole week and month after most copies have it.
+
 ## Crash reports
 
 `POST telemetry.quiet.md/v1/crash` takes one crash record from the app (`src/crash.rs`, sent on the launch after the crash unless Settings › Network & privacy › Send crash reports is off) into `crash_reports`: one row per install and record id (`rid`), with the version, os and its major version, arch, kind (`panic`, `signal`, `exception`, `ips`), a signature `sig` and a one-line title. The route checks the shape strictly (`crashRow` in src/index.js: known fields, lengths, frames as module + hex offset) and stores no IP. `sig` groups reports of one fault: a panic's location and message with numbers made `#`, otherwise the exception and the top five offsets in Quiet's own module. stats.quiet.md's 崩溃 page lists them.
@@ -70,7 +85,7 @@ fetches the symbols into `~/Library/Caches/quiet-md-symbols`, resolves the frame
 From this directory:
 
 ```sh
-npx wrangler@4 d1 migrations apply quiet-md-stats --remote   # schema changes: add a file to migrations/ (0002: cli_reports, 0003: app_reports, 0004: crash reports)
+npx wrangler@4 d1 migrations apply quiet-md-stats --remote   # schema changes: add a file to migrations/ (0002: cli_reports, 0003: app_reports, 0004: crash reports, 0005: the active_daily view)
 npx wrangler@4 secret put CF_API_TOKEN                       # API token: Zone › Analytics › Read on quiet.md
 npx wrangler@4 secret put GITHUB_TOKEN                       # optional: any token, for GitHub's higher rate limit
 npx wrangler@4 deploy                                        # also attaches telemetry.quiet.md

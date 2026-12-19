@@ -85,10 +85,10 @@ impl Editor {
         self.menu = None;
         let source = what == PropEdit::Source;
         let placeholder = match &what {
-            PropEdit::NewKey | PropEdit::Key(_) => crate::settings::text("属性名称"),
-            PropEdit::Item(_) => crate::settings::text("添加…"),
+            PropEdit::NewKey | PropEdit::Key(_) => crate::l10n::text("属性名称"),
+            PropEdit::Item(_) => crate::l10n::text("添加…"),
             PropEdit::Source => "key: value",
-            PropEdit::Value(_) => crate::settings::text("空"),
+            PropEdit::Value(_) => crate::l10n::text("空"),
         };
         let f = cx.new(|cx| {
             let mut f = TextField::new(placeholder, cx);
@@ -229,10 +229,10 @@ impl Editor {
             .on_pick(move |d, window, cx| { let k = k1.clone(); let _ = w1.update(cx, |e, cx| e.pick_date(&k, Some(d), window, cx)); })
             .on_month(move |y, m, _, cx| { let k = k2.clone(); let _ = w2.update(cx, |e, cx| { e.menu = Some(Menu::PropDate { key: k, month: (y, m) }); cx.notify() }); });
         let foot = div().px(px(12.)).pb(px(12.)).flex().justify_between()
-            .child(Button::outline("prop-cal-today").sized(ButtonSize::Xs).label(crate::settings::text("今天"))
+            .child(Button::outline("prop-cal-today").sized(ButtonSize::Xs).label(crate::l10n::text("今天"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| { let k = k3.clone(); let _ = w3.update(cx, |e, cx| e.pick_date(&k, Some(crate::design::calendar::today()), window, cx)); }))
-            .child(Button::ghost("prop-cal-clear").sized(ButtonSize::Xs).label(crate::settings::text("清除"))
+            .child(Button::ghost("prop-cal-clear").sized(ButtonSize::Xs).label(crate::l10n::text("清除"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| { let k = k4.clone(); let _ = w4.update(cx, |e, cx| e.pick_date(&k, None, window, cx)); }));
         let pop = Popover::new("prop-date").p(px(0.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(cal).child(foot);
@@ -248,7 +248,7 @@ impl Editor {
     /// The panel under the title (None: nothing to show).
     pub(super) fn props_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // 外观 › 文档属性 off: no panel (the front matter stays in the file as it is)
-        if !crate::settings::doc_props() || !self.has_props_panel() { return None }
+        if !crate::prefs::doc_props() || !self.has_props_panel() { return None }
         let src = self.props_src();
         let ro = self.read_only;
         let editing = self.props_ui.edit.as_ref().map(|(w, f, _)| (w.clone(), f.clone()));
@@ -262,10 +262,10 @@ impl Editor {
         let head = div().group("props-head").h(px(row_h())).flex().items_center().gap(px(2.))
             .child(hov("props-fold".into()).ml(px(-8.)).gap(px(4.)).text_size(px(text_sm)).text_color(muted)
                 .child(icon("chevron-down", 14., muted).with_transformation(Transformation::rotate(percentage(if folded { -0.25 } else { 0. }))))
-                .child(crate::settings::text("属性"))
+                .child(crate::l10n::text("属性"))
                 .on_click(cx.listener(|e, _, _, cx| { e.props_ui.folded = !e.props_ui.folded; cx.notify() })))
             .child(div().flex_1())
-            .when(!ro, |d| d.child(Button::ghost("props-source").sized(ButtonSize::Xs).icon("code").label(crate::settings::text(if source { "完成" } else { "源码" })).text_color(muted)
+            .when(!ro, |d| d.child(Button::ghost("props-source").sized(ButtonSize::Xs).icon("code").label(crate::l10n::text(if source { "完成" } else { "源码" })).text_color(muted)
                 .when(!source, |b| b.opacity(0.).group_hover("props-panel", |s| s.opacity(1.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |e, _, window, cx| if source { e.commit_prop_edit(window, cx); e.refocus_page(window, cx) } else { let s = e.props_src(); e.start_prop_edit(PropEdit::Source, &s, window, cx) }))));
@@ -311,7 +311,7 @@ impl Editor {
             panel = panel.child(match &editing {
                 Some((PropEdit::NewKey, f)) => div().w(px(KEY_W)).h(px(row_h())).px(px(8.)).flex().items_center().rounded(px(geo().field_sm_r)).border_1().border_color(color::ring()).child(f.clone()).into_any_element(),
                 _ => hov("props-add".into()).w(px(KEY_W)).gap(px(6.)).text_size(px(text_sm)).text_color(muted)
-                    .child(icon("plus", 14., muted)).child(crate::settings::text("添加属性"))
+                    .child(icon("plus", 14., muted)).child(crate::l10n::text("添加属性"))
                     .on_click(cx.listener(|e, _, window, cx| e.add_prop(window, cx))).into_any_element(),
             });
         }
@@ -338,7 +338,7 @@ impl Editor {
                 let adding = typing(&PropEdit::Item(key.to_string()));
                 let mut d = cell(format!("prop-val-{key}")).flex_wrap().gap(px(4.)).py(px(4.));
                 for (i, it) in items.iter().enumerate() {
-                    let chip = Badge::chip(it.clone(), slot(it)).when(adding, |b| b.closable());
+                    let chip = Badge::chip(it.clone(), slot(it)).max_w(px(180.)).when(adding, |b| b.closable());
                     let k = k.clone();
                     d = d.child(div().id(SharedString::from(format!("prop-item-{key}-{i}"))).child(chip)
                         .when(adding, |c| c.on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
@@ -357,7 +357,7 @@ impl Editor {
                 if let Some((_, f)) = editing.filter(|_| adding) {
                     d = d.child(div().min_w(px(80.)).flex_1().child(field(f)));
                 } else if items.is_empty() {
-                    d = d.child(div().text_color(color::placeholder()).child(crate::settings::text("空")));
+                    d = d.child(div().text_color(color::placeholder()).child(crate::l10n::text("空")));
                 }
                 d.when(!ro && !adding, |d| d.hover(|s| s.bg(color::accent())).on_click(cx.listener(move |e, _, window, cx| e.start_prop_edit(PropEdit::Item(k.clone()), "", window, cx))))
                     .when(adding, |d| d.border_1().border_color(color::ring()))
@@ -375,7 +375,7 @@ impl Editor {
                 }
                 let shown = v.display();
                 let empty = shown.is_empty();
-                let hint = match kind { Some(Kind::Date) => "YYYY-MM-DD", Some(Kind::DateTime) => "YYYY-MM-DDTHH:MM", Some(Kind::Number) => "0", _ => crate::settings::text("空") };
+                let hint = match kind { Some(Kind::Date) => "YYYY-MM-DD", Some(Kind::DateTime) => "YYYY-MM-DDTHH:MM", Some(Kind::Number) => "0", _ => crate::l10n::text("空") };
                 cell(format!("prop-val-{key}"))
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().when(empty, |d| d.text_color(color::placeholder())).child(if empty { hint.to_string() } else { shown.clone() }))
                     .when(!ro, |d| d.hover(|s| s.bg(color::accent())).on_click(cx.listener(move |e, _, window, cx| {
@@ -396,22 +396,22 @@ impl Editor {
         let stop = |i: MenuItem| i.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let mut menu = Popover::new("prop-menu").menu().w(px(crate::design::menu_w::SM)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if kind.is_some() {
-            menu = menu.child(crate::design::MenuLabel::new(crate::settings::text("属性类型")));
+            menu = menu.child(crate::design::MenuLabel::new(crate::l10n::text("属性类型")));
             for k in Kind::ALL {
                 let (key, value) = (key.to_string(), p.value.clone());
-                menu = menu.child(stop(MenuItem::new(SharedString::from(format!("prop-kind-{}", k.label()))).leading(icon(k.glyph(), 16., muted)).label(crate::settings::text(k.label())).checked(kind == Some(k)))
+                menu = menu.child(stop(MenuItem::new(SharedString::from(format!("prop-kind-{}", k.label()))).leading(icon(k.glyph(), 16., muted)).label(crate::l10n::text(k.label())).checked(kind == Some(k)))
                     .on_click(cx.listener(move |e, _, window, cx| { e.menu = None; e.set_prop(&key, value.convert(k), window, cx) })));
             }
             menu = menu.child(MenuSeparator::new());
         } else {
-            menu = menu.child(stop(MenuItem::new("prop-source").leading(icon("code", 16., muted)).label(crate::settings::text("在源码中编辑")))
+            menu = menu.child(stop(MenuItem::new("prop-source").leading(icon("code", 16., muted)).label(crate::l10n::text("在源码中编辑")))
                 .on_click(cx.listener(|e, _, window, cx| { let s = e.props_src(); e.start_prop_edit(PropEdit::Source, &s, window, cx) })));
         }
         let k = key.to_string();
-        menu = menu.child(stop(MenuItem::new("prop-rename").leading(icon("pen-line", 16., muted)).label(crate::settings::text("重命名")))
+        menu = menu.child(stop(MenuItem::new("prop-rename").leading(icon("pen-line", 16., muted)).label(crate::l10n::text("重命名")))
             .on_click(cx.listener(move |e, _, window, cx| e.start_prop_edit(PropEdit::Key(k.clone()), &k, window, cx))));
         let k = key.to_string();
-        menu = menu.child(stop(MenuItem::new("prop-remove").leading(icon("trash-2", 16., color::destructive())).label(crate::settings::text("删除属性")).destructive(true))
+        menu = menu.child(stop(MenuItem::new("prop-remove").leading(icon("trash-2", 16., color::destructive())).label(crate::l10n::text("删除属性")).destructive(true))
             .on_click(cx.listener(move |e, _, window, cx| {
                 e.menu = None;
                 let src = e.props_src();

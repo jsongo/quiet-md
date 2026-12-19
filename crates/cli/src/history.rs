@@ -5,23 +5,23 @@
 
 use std::path::{Path, PathBuf};
 
-use fdl_core::git_export::{self, Options, Source};
-use fdl_core::git_push::Pushed;
-use fdl_core::mirror;
-use fdl_core::remote::cloud::history::CloudHistory;
-use fdl_core::remote::cloud::local::{self, Home};
-use fdl_core::remote::{Gh, GhStatus};
-use fdl_core::top_folders::TopFolders;
+use fdl_core::api::sync::git_export::{self, Options, Source};
+use fdl_core::api::sync::git_push::Pushed;
+use fdl_core::api::sync::mirror;
+use fdl_core::api::sync::cloud::history::CloudHistory;
+use fdl_core::api::sync::cloud::local::{self, Home};
+use fdl_core::api::sync::remote::{Gh, GhStatus};
+use fdl_core::api::library::top_folders::TopFolders;
 use serde_json::{Value, json};
 
 use crate::Args;
 use crate::fail::{R, fail};
 use crate::sync::{api, name_of, run};
 
-fn io(e: anyhow::Error) -> crate::fail::Fail { fail("io", format!("{e:#}")) }
+fn io(e: anyhow::Error) -> crate::fail::Fail { crate::fail::Fail::from(e) }
 
 /// What gh said, as an error an agent can act on; never the token.
-fn gh_err(e: fdl_core::remote::Error) -> crate::fail::Fail { fail("gh", format!("{e}")).hint("`gh auth status` shows what gh thinks") }
+fn gh_err(e: fdl_core::api::sync::remote::Error) -> crate::fail::Fail { fail("gh", format!("{e}")).hint("`gh auth status` shows what gh thinks") }
 
 /// `NAME` or `OWNER/NAME` as the account's own `owner/name` and its push address. A repository of
 /// another account is refused: gh mirrors to what the person signed in owns.
@@ -70,7 +70,7 @@ fn mirror_one(home: &Home, key: &str, path: &Path, force: bool) -> R<Value> {
     let (_, src) = source_for(home, key, path)?;
     let http = local::http_for(&m.url, None);
     let r = p.run(key, &*src, &*http, force).map_err(|e| {
-        if e.downcast_ref::<fdl_core::git_push::Diverged>().is_some() { fail("diverged", format!("{e}")).hint("someone else pushed to that branch: `--branch NAME` mirrors to another one, `--force` overwrites it") } else if e.downcast_ref::<fdl_core::git_export::OtherHistory>().is_some() { fail("other_history", format!("{} now has another history than the one mirrored ({e})", name_of(path))).hint("`--force` starts the mirror over and overwrites the remote branch; `--branch NAME` mirrors to another one") } else { io(e) }
+        if e.downcast_ref::<fdl_core::api::sync::git_push::Diverged>().is_some() { fail("diverged", format!("{e}")).hint("someone else pushed to that branch: `--branch NAME` mirrors to another one, `--force` overwrites it") } else if e.downcast_ref::<fdl_core::api::sync::git_export::OtherHistory>().is_some() { fail("other_history", format!("{} now has another history than the one mirrored ({e})", name_of(path))).hint("`--force` starts the mirror over and overwrites the remote branch; `--branch NAME` mirrors to another one") } else { io(e) }
     })?;
     let pushed = match &r.pushed { Pushed::UpToDate => json!("up to date"), Pushed::Moved { objects, bytes, .. } => json!({ "objects": objects, "bytes": bytes }) };
     Ok(json!({ "folder": name_of(path), "url": m.url, "branch": m.branch, "added": r.added, "incomplete": r.incomplete, "too_big": r.too_big, "pushed": pushed }))
@@ -90,7 +90,7 @@ pub fn mirror_after_sync(home: &Home, keys: &[String], out: &mut String) {
     for (key, path) in picked(None).unwrap_or_default() {
         if !keys.contains(&key) { continue }
         let Some(m) = p.get(&key) else { continue };
-        if fdl_core::time::now_ms().saturating_sub(m.pushed_at) < mirror::MIN_INTERVAL_MS { continue }
+        if fdl_core::api::util::time::now_ms().saturating_sub(m.pushed_at) < mirror::MIN_INTERVAL_MS { continue }
         match mirror_one(home, &key, &path, false) {
             Ok(v) => *out += &mirror_line(&v),
             Err(f) => *out += &format!("{}\tmirror: {}\n", name_of(&path), f.message),
@@ -205,13 +205,13 @@ pub fn export_git(a: &Args, out: &mut String) -> R<()> {
 }
 
 // ------------------------------------------------------------ log, show, diff, blame, revert, restore --at
-// docs/design/history-and-sync.md §4: the work is fdl_core::history_ops's (the 版本历史 drawer's too); here
+// docs/design/history-and-sync.md §4: the work is fdl_core::api::sync::history_ops's (the 版本历史 drawer's too); here
 // the arguments, the printing and the sync after a change. A synced folder's cloud history for now.
 
-use fdl_core::file_diff::{FileDiff, Status};
-use fdl_core::git_export::Commit;
-use fdl_core::history_ops::{self as ops, Hist, Problem, Undo, under};
-use fdl_core::remote::cloud::local::Link;
+use fdl_core::api::sync::file_diff::{FileDiff, Status};
+use fdl_core::api::sync::git_export::Commit;
+use fdl_core::api::sync::history_ops::{self as ops, Hist, Problem, Undo, under};
+use fdl_core::api::sync::cloud::local::Link;
 
 /// history_ops' error as the CLI says it: its code and hint, else an I/O failure.
 fn said(e: anyhow::Error) -> crate::fail::Fail {
@@ -268,7 +268,7 @@ fn find(h: &Hist, r: &str) -> R<usize> {
 }
 
 fn commit_json(c: &Commit, files: &[String]) -> Value {
-    let by: Vec<Value> = fdl_core::writers::parse(&c.message).into_iter().map(|(who, batch, paths)| json!({ "who": who, "batch": batch, "paths": paths })).collect();
+    let by: Vec<Value> = fdl_core::api::library::writers::parse(&c.message).into_iter().map(|(who, batch, paths)| json!({ "who": who, "batch": batch, "paths": paths })).collect();
     json!({ "commit": c.id, "time": c.time_ms, "device": c.device_name, "by": by, "message": ops::first_line(&c.message), "files": files })
 }
 
@@ -298,9 +298,9 @@ fn diff_text(d: &FileDiff) -> String {
     let mut s = format!("{} {}\n", match d.status { Status::Added => "+", Status::Removed => "-", Status::Changed => "~" }, d.path);
     for b in &d.blocks {
         s += &match b {
-            fdl_core::changes::Hunk::Added { text, .. } => format!("    + {}\n", cut(text)),
-            fdl_core::changes::Hunk::Removed { text, .. } => format!("    - {}\n", cut(text)),
-            fdl_core::changes::Hunk::Changed { before, after, .. } => format!("    ~ {}\n      → {}\n", cut(before), cut(after)),
+            fdl_core::api::doc::changes::Hunk::Added { text, .. } => format!("    + {}\n", cut(text)),
+            fdl_core::api::doc::changes::Hunk::Removed { text, .. } => format!("    - {}\n", cut(text)),
+            fdl_core::api::doc::changes::Hunk::Changed { before, after, .. } => format!("    ~ {}\n      → {}\n", cut(before), cut(after)),
         };
     }
     for l in d.lines.iter().take(200) { s += &format!("    {}\n", cut(l)); }

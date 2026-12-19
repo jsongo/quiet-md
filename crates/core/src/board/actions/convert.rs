@@ -21,7 +21,7 @@ use crate::board::app_state::{AppState, SelectedLinearElement, ToolType};
 use crate::board::binding::{BindingCtx, BindingHooks, ElbowOptions, ElbowUpdate, mutate_elbow_arrow, reanchor_bindings_to_outline, update_bindings};
 use crate::board::bounds::{get_common_bounding_box, get_element_absolute_coords};
 use crate::board::history::CaptureUpdateAction;
-use crate::board::math::{Point, point_rotate_rads};
+use crate::board_model::math::{Point, point_rotate_rads};
 use crate::board::mutate::bump_version;
 use crate::board::new_element::{ElementOpts, new_arrow_element, new_element, new_linear_element};
 use crate::board::scene::Scene;
@@ -29,7 +29,7 @@ use crate::board::selection::{SelectedOpts, get_selected_elements};
 use crate::board::text::{font_of, get_bound_text_element, get_bound_text_max_height, get_bound_text_max_width, mutate_in, redraw_text_bounding_box};
 use crate::board::text_measure::{Font, Measure, measure_text};
 use crate::board::text_wrapping::wrap_text;
-use crate::board::types::{Arrowhead, Element, ElementType, FixedSegment, Roundness, roundness};
+use crate::board_model::types::{Arrowhead, Element, ElementType, FixedSegment, Roundness, roundness};
 use crate::board::utils::ElementsMap;
 use rustc_hash::FxHashMap;
 

@@ -3,12 +3,14 @@
 // DevTools protocol (Node's built-in WebSocket; no npm packages). Never the real clipboard, never a window
 // on screen.
 //
-//   node integrations/codex/dev/shoot.mjs --url 'http://127.0.0.1:8790/?open=工作/周报' --out /tmp/shots [--steps steps.json] [--size 1280x860]
+//   node integrations/codex/dev/shoot.mjs --url 'http://127.0.0.1:8790/?open=工作/周报' --out /tmp/shots [--steps steps.json] [--size 1280x860] [--lang zh-CN]
+//
+// --record out.mp4 also films the run (needs ffmpeg).
 //
 // Steps (a JSON array; coordinates are in the panel's iframe, CSS px):
 //   {"wait": 800}                      ms
 //   {"ready": 30000}                   until the app has drawn (its canvas is up and #status is empty), then 1.5 s
-//   {"click": [x, y]}  {"dbl": [x, y]} {"drag": [x1, y1, x2, y2]}
+//   {"click": [x, y]}  {"dbl": [x, y]} {"drag": [x1, y1, x2, y2], "mods": ["Meta"]}
 //   {"type": "text"}                   inserted as typed text (IME-style insertText)
 //   {"key": "Enter"}                   also "Escape", "Backspace", "Tab", "ArrowDown"…; {"key": "a", "mods": ["Meta"]}
 //   {"open": "工作/周报"}              the host sends a tool-result naming it
@@ -30,7 +32,8 @@ const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/M
 const port = 9300 + Math.floor(Math.random() * 500)
 mkdirSync(out, { recursive: true })
 const profile = mkdtempSync(join(tmpdir(), 'quiet-shoot-'))
-const chrome = spawn(CHROME, ['--headless=new', '--enable-unsafe-webgpu', '--use-angle=metal', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
+const lang = arg('--lang')
+const chrome = spawn(CHROME, [...(lang ? [`--lang=${lang}`, `--accept-lang=${lang}`] : []), '--headless=new', '--enable-unsafe-webgpu', '--use-angle=metal', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
   '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars', `--window-size=${W},${H}`, 'about:blank'], { stdio: 'ignore' })
 const done = (code) => { try { chrome.kill() } catch {} try { rmSync(profile, { recursive: true, force: true }) } catch {} process.exit(code) }
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms))
@@ -44,7 +47,9 @@ if (!target) { console.error('Chrome did not start'); done(1) }
 const ws = new WebSocket(target.webSocketDebuggerUrl)
 await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no })
 let seq = 0; const pending = new Map()
-ws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id) } else if (m.method === 'Runtime.exceptionThrown') console.error('exception:', m.params.exceptionDetails?.exception?.description?.slice(0, 300)) }
+// --record <file.mp4>: the page as it changes (CDP screencast frames, timed, joined by ffmpeg)
+const record = arg('--record'), frames = []
+ws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id) } else if (m.method === 'Page.screencastFrame') { frames.push({ t: m.params.metadata.timestamp, data: m.params.data }); ws.send(JSON.stringify({ id: ++seq, method: 'Page.screencastFrameAck', params: { sessionId: m.params.sessionId } })) } else if (m.method === 'Runtime.exceptionThrown') console.error('exception:', m.params.exceptionDetails?.exception?.description?.slice(0, 300)) }
 const cdp = (method, params = {}) => new Promise((ok, no) => { const id = ++seq; pending.set(id, (m) => m.error ? no(new Error(method + ': ' + m.error.message)) : ok(m.result)); ws.send(JSON.stringify({ id, method, params })) })
 const evaluate = async (expression) => (await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result?.value
 
@@ -62,6 +67,7 @@ const mouse = async (type, x, y, extra = {}) => cdp('Input.dispatchMouseEvent', 
 const KEYS = { Enter: [13, '\r'], Escape: [27, ''], Backspace: [8, ''], Tab: [9, '\t'], ArrowDown: [40, ''], ArrowUp: [38, ''], ArrowLeft: [37, ''], ArrowRight: [39, ''] }
 const MODS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 }
 
+if (record) await cdp('Page.startScreencast', { format: 'jpeg', quality: 85, everyNthFrame: 1 })
 for (const s of steps) {
   const [fx, fy] = await frame()
   if (s.wait) await sleep(s.wait)
@@ -77,10 +83,10 @@ for (const s of steps) {
     for (let n = 1; n <= (s.dbl ? 2 : 1); n++) { await mouse('mousePressed', fx + x, fy + y, { clickCount: n }); await mouse('mouseReleased', fx + x, fy + y, { clickCount: n }) }
     await sleep(250)
   } else if (s.drag) {
-    const [x1, y1, x2, y2] = s.drag
-    await mouse('mouseMoved', fx + x1, fy + y1, { button: 'none' }); await mouse('mousePressed', fx + x1, fy + y1)
-    for (let i = 1; i <= 12; i++) { await mouse('mouseMoved', fx + x1 + (x2 - x1) * i / 12, fy + y1 + (y2 - y1) * i / 12, { buttons: 1 }); await sleep(16) }
-    await mouse('mouseReleased', fx + x2, fy + y2); await sleep(300)
+    const [x1, y1, x2, y2] = s.drag, modifiers = (s.mods || []).reduce((a, m) => a | (MODS[m] || 0), 0)
+    await mouse('mouseMoved', fx + x1, fy + y1, { button: 'none', modifiers }); await mouse('mousePressed', fx + x1, fy + y1, { modifiers })
+    for (let i = 1; i <= 12; i++) { await mouse('mouseMoved', fx + x1 + (x2 - x1) * i / 12, fy + y1 + (y2 - y1) * i / 12, { buttons: 1, modifiers }); await sleep(16) }
+    await mouse('mouseReleased', fx + x2, fy + y2, { modifiers }); await sleep(300)
   } else if (s.type !== undefined) { await cdp('Input.insertText', { text: s.type }); await sleep(150) }
   else if (s.key) {
     const [code, text] = KEYS[s.key] || [s.key.toUpperCase().charCodeAt(0), s.mods?.length ? '' : s.key]
@@ -95,6 +101,15 @@ for (const s of steps) {
     try { execFileSync('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '70', '--resampleWidth', '1000', png, '--out', join(out, s.shot + '.jpg')], { stdio: 'ignore' }) } catch {}
     console.log(png)
   }
+}
+if (record && frames.length) {
+  await cdp('Page.stopScreencast')
+  // each frame held until the next one, as an ffconcat list (the last for a second)
+  const dir = mkdtempSync(join(tmpdir(), 'quiet-rec-')), list = ['ffconcat version 1.0']
+  frames.forEach((f, i) => { writeFileSync(join(dir, `${i}.jpg`), Buffer.from(f.data, 'base64')); list.push(`file ${i}.jpg`, `duration ${((frames[i + 1]?.t ?? f.t + 1) - f.t).toFixed(3)}`) })
+  writeFileSync(join(dir, 'list.txt'), list.join('\n'))
+  try { execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-i', join(dir, 'list.txt'), '-vf', 'fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2', '-pix_fmt', 'yuv420p', record]); console.log(record) } catch (e) { console.error('ffmpeg:', e.message) }
+  rmSync(dir, { recursive: true, force: true })
 }
 try { writeFileSync(join(out, 'log.json'), JSON.stringify(await (await fetch(new URL('/log', url))).json(), null, 1)) } catch (e) { console.error('log:', e.message) }
 ws.close(); done(0)

@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use fdl_core::vfs::TestDir;
+use fdl_core::api::util::vfs::TestDir;
 
-use fdl_core::model::{Document, RichText};
-use fdl_core::store::Store;
+use fdl_core::api::doc::model::{Document, RichText};
+use fdl_core::api::library::store::Store;
 
 
 /// A fresh library holding `docs` (title, Markdown body).
@@ -14,7 +14,7 @@ fn library(docs: &[(&str, &str)]) -> TestDir {
     let dir = TestDir::inside("quiet-cli-test", "lib");
     let mut store = Store::open_at(dir.to_path_buf()).unwrap();
     for (title, md) in docs {
-        let blocks = fdl_core::paste::markdown_to_blocks(md, fdl_core::paste::Off { file: true, ..Default::default() });
+        let blocks = fdl_core::api::convert::paste::markdown_to_blocks(md, fdl_core::api::convert::paste::Off { file: true, ..Default::default() });
         store.create_from(&Document { title: RichText::plain(*title), blocks, ..Default::default() }).unwrap();
     }
     dir
@@ -215,7 +215,7 @@ fn the_sandbox_has_no_files_or_network() {
 fn reads_a_data_table() {
     let lib = library(&[]);
     let mut store = Store::open_at(lib.to_path_buf()).unwrap();
-    store.create_table_in("Books", &fdl_core::table::Base::blank_named(0, "Shelf", "Column"), None).unwrap();
+    store.create_table_in("Books", &fdl_core::api::table::Base::blank_named(0, "Shelf", "Column"), None).unwrap();
     drop(store);
     let t = json(&lib, &["table", "Books"]);
     assert_eq!(t["table"], "Shelf");
@@ -227,7 +227,7 @@ fn reads_a_data_table() {
 
 #[test]
 fn not_a_library() {
-    let dir = fdl_core::vfs::TestDir::new("quiet-cli-test-empty");
+    let dir = fdl_core::api::util::vfs::TestDir::new("quiet-cli-test-empty");
     std::fs::create_dir_all(&dir).unwrap();
     let o = quiet(&dir, &["ls"]);
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[no_library]"));
@@ -237,7 +237,7 @@ fn not_a_library() {
 #[test]
 fn a_library_begun_but_never_written_opens_empty() {
     // An earlier Quiet left only an empty `.quiet` at its first-launch pages.
-    let dir = fdl_core::vfs::TestDir::new("quiet-cli-test-begun");
+    let dir = fdl_core::api::util::vfs::TestDir::new("quiet-cli-test-begun");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join(".quiet")).unwrap();
     let o = quiet(&dir, &["ls", "-r", "--json"]);
@@ -383,7 +383,7 @@ fn path_prints_the_file_and_takes_it_back() {
 #[test]
 fn every_command_has_help() {
     let lib = library(&[]);
-    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
+    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "lock", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
         let out = ok(&lib, &["help", c]);
         assert!(out.starts_with(&format!("quiet {c}")), "{c}: {out}");
     }
@@ -474,7 +474,7 @@ fn pictures_from_outside_are_copied_in_at_commit() {
     let md = format!("![a chart]({})", png.display());
     // A dry run copies nothing; a script may not reach outside the library.
     ok(&lib, &["insert", "Plan", "--md", &md, "--dry-run"]);
-    let assets = Store::assets_in(&lib);
+    let assets = fdl_core::api::library::library_paths::assets_in(&lib);
     let count = || std::fs::read_dir(&assets).map(|d| d.count()).unwrap_or(0);
     assert_eq!(count(), 0);
     let o = script(&lib, &format!("lib.doc('Plan').append({md:?})"), &[]);
@@ -530,7 +530,7 @@ fn titles_may_hold_a_hash() {
 fn the_guide_is_the_skills_reference() {
     let lib = library(&[]);
     let repo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/quiet-md/references/guide.md")).unwrap();
-    assert_eq!(ok(&lib, &["guide"]).replace("\r\n", "\n"), repo.replace("\r\n", "\n"));
+    assert_eq!(ok(&lib, &["guide"]).replace("\r\n", "\n"), format!("quiet {}\n\n{}", env!("CARGO_PKG_VERSION"), repo.replace("\r\n", "\n")), "this quiet's version, then the guide");
     assert!(!quiet(&lib, &["skill", "install"]).stdout.is_empty(), "quiet skill is the guide too; nothing installs");
     let skill = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/quiet-md/SKILL.md")).unwrap().replace("\r\n", "\n");
     assert!(skill.starts_with("---\nname: quiet-md\ndescription: "), "the frontmatter comes first");
@@ -539,7 +539,9 @@ fn the_guide_is_the_skills_reference() {
 /// `quiet` counting into `usage` (a file of the test's own), nothing in the environment turning it off.
 fn counted(lib: &Path, usage: &Path, args: &[&str], url: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_quiet"));
-    c.env_remove("QUIET_NO_TELEMETRY").env_remove("DO_NOT_TRACK").env_remove("CI").env("QUIET_MD_HOME", lib).env("QUIET_TELEMETRY_FILE", usage);
+    c.env_remove("QUIET_NO_TELEMETRY").env_remove("DO_NOT_TRACK").env_remove("CI").env_remove("QUIET_NO_UPDATE_NOTICE").env("QUIET_MD_HOME", lib).env("QUIET_TELEMETRY_FILE", usage);
+    // The releases the app has downloaded: the test's own folder, empty unless it fills it.
+    c.env("QUIET_UPDATES_DIR", lib.with_extension("updates"));
     c.env("QUIET_TELEMETRY_URL", url.unwrap_or("http://127.0.0.1:9/never"));
     c.args(args).output().unwrap()
 }
@@ -600,7 +602,8 @@ fn finished_days_are_sent_and_forgotten() {
             }
             if n == 0 { break; }
         }
-        s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+        let reply = r#"{"latest":"9.9.9"}"#;
+        s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).unwrap();
         String::from_utf8_lossy(&req).to_string()
     });
     let o = counted(&lib, &usage, &["__send-usage"], Some(&url));
@@ -612,6 +615,38 @@ fn finished_days_are_sent_and_forgotten() {
     assert_eq!(body["days"][0]["commands"]["read"], 3);
     let left: serde_json::Value = serde_json::from_slice(&std::fs::read(&usage).unwrap()).unwrap();
     assert!(left["days"].get("2020-01-01").is_none() && left["days"].get("2999-01-01").is_some());
+    assert_eq!(left["latest"], "9.9.9", "the reply names the newest release");
+}
+
+#[test]
+fn a_newer_release_is_mentioned_on_stderr_once_a_day() {
+    let lib = library(&[("Plan", PLAN)]);
+    let usage = lib.with_extension("usage.json");
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    std::fs::write(&usage, r#"{"noticed":true,"latest":"99.0.0"}"#).unwrap();
+    // The stats server's word: a line on stderr, --json's stdout as it was.
+    let o = counted(&lib, &usage, &["--json", "ls"], None);
+    assert!(o.status.success() && serde_json::from_slice::<serde_json::Value>(&o.stdout).is_ok());
+    assert!(err(&o).contains("quiet 99.0.0 is out") && err(&o).contains("https://quiet.md"), "{}", err(&o));
+    // Once a day for a version.
+    assert!(!err(&counted(&lib, &usage, &["ls"], None)).contains("99.0.0"));
+    // `quiet version` says it on stdout.
+    let v = String::from_utf8_lossy(&counted(&lib, &usage, &["version"], None).stdout).into_owned();
+    assert!(v.starts_with("quiet ") && v.contains("99.0.0"), "{v}");
+    // A release the app has downloaded: restart Quiet.
+    let staged = lib.with_extension("updates").join("99.1.0");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("manifest.json"), "{}").unwrap();
+    let e = err(&counted(&lib, &usage, &["ls"], None));
+    assert!(e.contains("Quiet 99.1.0 is downloaded: restart Quiet"), "{e}");
+    // Off by the environment; an older or equal release says nothing.
+    std::fs::write(&usage, r#"{"noticed":true}"#).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_quiet"));
+    c.env("QUIET_NO_UPDATE_NOTICE", "1").env("QUIET_MD_HOME", &lib).env("QUIET_TELEMETRY_FILE", &usage).env("QUIET_TELEMETRY_URL", "http://127.0.0.1:9/never").env("QUIET_UPDATES_DIR", lib.with_extension("updates"));
+    assert!(!err(&c.arg("ls").output().unwrap()).contains("99.1.0"));
+    std::fs::remove_dir_all(lib.with_extension("updates")).unwrap();
+    std::fs::write(&usage, format!(r#"{{"noticed":true,"latest":"{}"}}"#, env!("CARGO_PKG_VERSION"))).unwrap();
+    assert!(!err(&counted(&lib, &usage, &["ls"], None)).contains("quiet.md"));
 }
 
 /// Two top-level folders, as the app keeps them: folders `Work` and `Personal` and a
@@ -629,7 +664,7 @@ fn top_folders(list: &[(&str, &[(&str, &str)])]) -> (Vec<PathBuf>, PathBuf, Test
         let dir = base.join(name);
         let mut store = Store::open_at(dir.clone()).unwrap();
         for (title, md) in *docs {
-            let blocks = fdl_core::paste::markdown_to_blocks(md, fdl_core::paste::Off { file: true, ..Default::default() });
+            let blocks = fdl_core::api::convert::paste::markdown_to_blocks(md, fdl_core::api::convert::paste::Off { file: true, ..Default::default() });
             store.create_from(&Document { title: RichText::plain(*title), blocks, ..Default::default() }).unwrap();
         }
         dirs.push(dir);
@@ -750,7 +785,7 @@ fn new_documents_land_in_one_folder() {
 fn a_missing_folder_is_listed_and_the_rest_work() {
     let (work, personal, file, _base) = two_folders(&[("Plan", PLAN)], &[("Recipes", "Bread.")]);
     // Its history starts in the background (`Store::open_at` in `two_folders`): still going, it would put the folder back.
-    fdl_core::objects::settle(&work);
+    fdl_core::api::sync::objects::settle(&work);
     std::fs::remove_dir_all(&work).unwrap();
     let list_json = folders_json(&file, &["ls"]);
     let list = list_json.as_array().unwrap();
@@ -879,17 +914,17 @@ fn open_hands_over_a_link() {
     let caught = file.with_file_name("links.txt");
     let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_quiet")).env("QUIET_NO_TELEMETRY", "1").env_remove("QUIET_MD_HOME").env("QUIET_MD_FOLDERS", &file).env("QUIET_MD_OPEN_LOG", &caught).args(args).output().unwrap();
     let ok = |args: &[&str]| { let o = run(args); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap() };
-    let parse = |v: &serde_json::Value| fdl_core::app_url::Target::parse(v["url"].as_str().unwrap()).unwrap();
+    let parse = |v: &serde_json::Value| fdl_core::api::util::app_url::Target::parse(v["url"].as_str().unwrap()).unwrap();
     let to_doc = ok(&["--json", "open", "Work/Plan#Tasks", "--dry-run"]);
     assert_eq!(to_doc["launched"], false);
-    let fdl_core::app_url::Target::Doc { top, block, .. } = parse(&to_doc) else { panic!("{to_doc}") };
+    let fdl_core::api::util::app_url::Target::Doc { top, block, .. } = parse(&to_doc) else { panic!("{to_doc}") };
     assert_eq!((top.as_deref(), block.as_deref().map(|b| b.split('~').next().unwrap())), (Some("k0"), Some("#3")));
     assert!(!caught.exists(), "a dry run hands nothing over");
     let launched = ok(&["--json", "open", "Plan#3"]);
     assert_eq!(launched["launched"], true);
     assert_eq!(std::fs::read_to_string(&caught).unwrap().trim(), launched["url"].as_str().unwrap());
-    assert_eq!(parse(&ok(&["--json", "open", "Work", "--dry-run"])), fdl_core::app_url::Target::Folder { top: "k0".into(), folder: None });
-    assert_eq!(parse(&ok(&["--json", "open", "--trash", "--dry-run"])), fdl_core::app_url::Target::Trash);
+    assert_eq!(parse(&ok(&["--json", "open", "Work", "--dry-run"])), fdl_core::api::util::app_url::Target::Folder { top: "k0".into(), folder: None });
+    assert_eq!(parse(&ok(&["--json", "open", "--trash", "--dry-run"])), fdl_core::api::util::app_url::Target::Trash);
     // Clear refusals.
     for (args, code) in [(&["open", "Nope"][..], "not_found"), (&["open", "Plan#no such heading"][..], "bad_ref"), (&["open"][..], "usage")] {
         let o = run(args);
@@ -900,7 +935,16 @@ fn open_hands_over_a_link() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let links = std::fs::read_to_string(&caught).unwrap();
     assert_eq!(links.lines().count(), 2);
-    assert!(matches!(fdl_core::app_url::Target::parse(links.lines().last().unwrap()), Ok(fdl_core::app_url::Target::Doc { .. })));
+    assert!(matches!(fdl_core::api::util::app_url::Target::parse(links.lines().last().unwrap()), Ok(fdl_core::api::util::app_url::Target::Doc { .. })));
+    // Quiet stays behind unless --focus (2026-12-18: an agent opening a page must not take the keyboard).
+    assert!(links.lines().all(fdl_core::api::util::app_url::background), "{links}");
+    let front = ok(&["--json", "open", "Plan#3", "--focus"]);
+    assert_eq!(front["focus"], true);
+    assert!(!fdl_core::api::util::app_url::background(front["url"].as_str().unwrap()));
+    assert_eq!(parse(&front), parse(&launched));
+    let o = run(&["new", "Fresh 2", "--in", "Work", "--open", "--focus"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!fdl_core::api::util::app_url::background(std::fs::read_to_string(&caught).unwrap().lines().last().unwrap()));
 }
 
 /// `load` is the operation lib.doc uses; `open`, its old name, still works for now and says so.
@@ -991,4 +1035,281 @@ fn props_read_and_write_front_matter() {
     ok(&lib, &["props", "笔记", "--yaml", ""]);
     assert_eq!(std::fs::read_to_string(lib.join("笔记.md")).unwrap(), "正文\n");
     assert!(!quiet(&lib, &["props", "笔记", "--unset", "无"]).status.success());
+}
+
+/// What fails in `quiet`'s error form: its code and the hint.
+fn failure(lib: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let o = quiet(lib, args);
+    assert!(o.stdout.is_empty() || !String::from_utf8_lossy(&o.stdout).contains("saved"), "{args:?} wrote: {}", String::from_utf8_lossy(&o.stdout));
+    (o.status.code(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+#[test]
+fn writes_that_change_nothing_fail() {
+    let lib = library(&[("Plan", "# Goals\nShip **the CLI** with [docs](https://quiet.md) and `quiet run`.\n\n## Tasks\n- [x] parse arguments\n\n## Tasks\n- [ ] measure")]);
+    let rev = json(&lib, &["outline", "Plan"])["rev"].as_str().unwrap().to_string();
+    // replace-text with no hit: no_match, the closest text and its ref, nothing written
+    let (code, err) = failure(&lib, &["replace-text", "Plan", "Ship the cli now", "x"]);
+    assert_eq!(code, Some(3));
+    assert!(err.starts_with("error[no_match]") && err.contains("closest text: #2~"), "{err}");
+    let (_, err) = failure(&lib, &["--json", "replace-text", "Plan", "nowhere at all", "x"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&err).unwrap()["error"]["code"], "no_match");
+    // set on a block already so: no_change
+    let (code, err) = failure(&lib, &["set", "Plan#4", "--done"]);
+    assert_eq!(code, Some(3));
+    assert!(err.starts_with("error[no_change]"), "{err}");
+    // a ref naming nothing: the closest headings with their refs
+    let (code, err) = failure(&lib, &["insert", "Plan", "--after", "## Risks", "--md", "x"]);
+    assert_eq!(code, Some(3));
+    assert!(err.contains("closest headings: #") && err.contains("#1~") && err.contains("Goals"), "{err}");
+    let (_, err) = failure(&lib, &["insert", "Plan", "--after", "#40", "--md", "x"]);
+    assert!(err.starts_with("error[stale_ref]") && err.contains("closest headings"), "{err}");
+    assert_eq!(json(&lib, &["outline", "Plan"])["rev"], rev.as_str(), "nothing was written");
+    // a script asks for a state or a count: no error there
+    let o = script(&lib, r##"const d = lib.doc("Plan"); d.setDone("#4"); return d.replaceText("nowhere", "x");"##, &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "0");
+}
+
+#[test]
+fn replace_text_matches_text_as_it_reads() {
+    let lib = library(&[("Plan", "Ship **the CLI** with [docs](https://quiet.md) and `quiet run`.")]);
+    // styled text matches as plain text, and keeps its style
+    assert_eq!(json(&lib, &["replace-text", "Plan", "the CLI", "the tool"])["replaced"], 1);
+    assert_eq!(json(&lib, &["replace-text", "Plan", "docs", "guides"])["replaced"], 1);
+    assert_eq!(json(&lib, &["replace-text", "Plan", "quiet run", "quiet call"])["replaced"], 1);
+    assert_eq!(ok(&lib, &["read", "Plan"]).trim(), "Ship **the tool** with [guides](https://quiet.md) and `quiet call`.");
+    // Markdown marks in FIND: matched as the text, with a note on stderr
+    let o = quiet(&lib, &["replace-text", "Plan", "**the tool**", "the app"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Markdown marks ignored"));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("rev "));
+    assert_eq!(ok(&lib, &["read", "Plan"]).trim(), "Ship **the app** with [guides](https://quiet.md) and `quiet call`.");
+    let j = json(&lib, &["replace-text", "Plan", "_guides_", "notes"]);
+    assert!(j["warning"].as_str().unwrap().contains("Markdown marks ignored"), "{j}");
+}
+
+#[test]
+fn headings_name_blocks_as_markdown_writes_them() {
+    let lib = library(&[("Plan", "# 一、目标\nShip.\n\n## 二、不赶发版\nSlow.\n\n## 重名\na\n\n### 重名\nb")]);
+    for r in ["## 二、不赶发版", "#二、不赶发版", "### 二、不赶发版", "二、不赶发版"] {
+        let w = json(&lib, &["insert", "Plan", "--after", r, "--md", "x", "--dry-run"]);
+        assert_eq!(w["committed"], false, "{r}");
+        assert_eq!(at(&w["inserted"][0]["ref"]), "#4", "{r}: {w}");
+    }
+    ok(&lib, &["insert", "Plan", "--end-of", "## 二、不赶发版", "--md", "- 补测试"]);
+    assert!(ok(&lib, &["read", "Plan#二、不赶发版", "--section"]).contains("- 补测试"));
+    let (code, err) = failure(&lib, &["replace", "Plan#重名", "--md", "x"]);
+    assert_eq!(code, Some(3));
+    assert!(err.starts_with("error[ambiguous_ref]: 2 headings") && err.contains("#6~") && err.contains("#8~"), "{err}");
+    // a position stays a position
+    assert_eq!(json(&lib, &["blocks", "Plan#2"])["blocks"][0]["text"], "Ship.");
+}
+
+#[test]
+fn paths_as_ls_prints_them() {
+    let lib = library(&[("Plan", "Ship.")]);
+    ok(&lib, &["mkdir", "审核"]);
+    ok(&lib, &["mkdir", "设计对照 · 12-16", "--in", "审核"]);
+    ok(&lib, &["new", "设计对照 · 12-16", "--in", "审核/设计对照 · 12-16", "--md", "正文"]);
+    ok(&lib, &["new", "周报", "--in", "审核", "--md", "本周"]);
+    // the folder is its document of the same name, with or without a last /
+    for p in ["审核/设计对照 · 12-16", "审核/设计对照 · 12-16/", "审核/设计对照 · 12-16/设计对照 · 12-16.xml"] {
+        assert!(ok(&lib, &["read", p]).contains("正文"), "{p}");
+    }
+    assert!(ok(&lib, &["read", "审核/周报.xml"]).contains("本周"));
+    assert!(ok(&lib, &["read", "审核/周报/"]).contains("本周"));
+    // --paths: each one as other commands take it
+    let paths = ok(&lib, &["ls", "-r", "--paths"]);
+    let lines: Vec<&str> = paths.lines().collect();
+    assert!(lines.contains(&"审核/周报") && lines.contains(&"Plan") && lines.contains(&"审核"), "{paths}");
+    for p in &lines { assert!(quiet(&lib, &["info", p]).status.success(), "{p}"); }
+    let j = json(&lib, &["ls", "审核"]);
+    assert!(j.as_array().unwrap().iter().any(|e| e["arg"] == "审核/周报"), "{j}");
+}
+
+#[test]
+fn dry_run_shows_every_edit_and_writes_nothing() {
+    let lib = library(&[("Plan", PLAN)]);
+    let rev = json(&lib, &["outline", "Plan"])["rev"].as_str().unwrap().to_string();
+    for args in [&["insert", "Plan", "--end", "--md", "x"][..], &["replace", "Plan#Notes", "--section", "--md", "# Notes\ny"], &["delete", "Plan#Tasks", "--section"], &["move", "Plan#Notes", "--section", "--start"],
+        &["set", "Plan#4", "--done"], &["replace-text", "Plan", "Ship", "Make"]] {
+        let mut a = args.to_vec();
+        a.push("--dry-run");
+        let out = ok(&lib, &a);
+        assert!(out.contains("would save") && out.contains("(dry run: nothing written)"), "{args:?}: {out}");
+    }
+    assert_eq!(json(&lib, &["outline", "Plan"])["rev"], rev.as_str());
+}
+
+/// Every `quiet …` line in the guide's examples (`quiet skill`; SKILL.md only points to it) runs in a
+/// library made for them and is understood: no `usage` or `bad_args` (most name documents of the
+/// guide's own examples, so they need not succeed here).
+#[test]
+fn the_skills_examples_run() {
+    let skill = include_str!("../../../skills/quiet-md/references/guide.md");
+    let lib = library(&[("周报", "# 本周进展\n发布延误两周\n\n## 风险\n- 无\n\n## 二、计划\n- [ ] 补测试"), ("其他", "正文")]);
+    ok(&lib, &["mkdir", "项目"]);
+    ok(&lib, &["new", "书单", "--kind", "table", "--fields", "书名,状态,评分"]);
+    ok(&lib, &["table", "field", "change", "书单", "评分", "--type", "number"]);
+    ok(&lib, &["table", "field", "change", "书单", "状态", "--type", "single_select"]);
+    ok(&lib, &["table", "add", "书单", "--set", "书名=活着", "--set", "状态=想读", "--set", "评分=9"]);
+    for s in ["在读", "读完"] { ok(&lib, &["table", "add", "书单", "--set", "书名=x", "--set", &format!("状态={s}")]); }
+    ok(&lib, &["table", "view", "add", "书单", "在读"]);
+    let mut ran = 0;
+    for block in skill.split("```").skip(1).step_by(2) {
+        for line in block.lines().map(str::trim).filter(|l| l.starts_with("quiet ")) {
+            // the example, without the note after it (two spaces or more), as a shell would split it
+            let cmd = line.split("   ").next().unwrap().split("  ").next().unwrap().trim();
+            // a usage line (`quiet rename ITEM TITLE`, `DOC#REF`) rather than an example
+            let placeholder = cmd.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase() || c == '_'));
+            if placeholder || cmd.contains('…') || cmd.contains('|') || cmd.contains("script.js") || cmd.starts_with("quiet open") || cmd.starts_with("quiet window") { continue; }
+            let args = shell_words(cmd.trim_start_matches("quiet "));
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let o = quiet(&lib, &args);
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(!err.contains("error[usage]") && !err.contains("error[bad_args]"), "skill example `{cmd}`: {err}");
+            ran += 1;
+        }
+    }
+    assert!(ran >= 12, "only {ran} examples ran");
+}
+
+/// Words as a POSIX shell splits them, for the examples above: '…' and "…" quote, nothing else.
+fn shell_words(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quote, mut any) = (vec![], String::new(), None, false);
+    for c in s.chars() {
+        match (quote, c) {
+            (None, '\'' | '"') => { quote = Some(c); any = true; }
+            (Some(q), c) if c == q => quote = None,
+            (None, c) if c.is_whitespace() => { if any { out.push(std::mem::take(&mut cur)); any = false; } }
+            (_, c) => { cur.push(c); any = true; }
+        }
+    }
+    if any { out.push(cur); }
+    out
+}
+
+#[test]
+fn window_needs_quiet_running_and_reads_its_arguments() {
+    // a home of its own: no running Quiet of the user's is asked
+    let home = library(&[]);
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_quiet")).env("QUIET_NO_TELEMETRY", "1").env("QUIET_MD_HOME", &home).arg("window").args(args).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    for a in [&["status"][..], &["center"], &["size", "1280x800"], &["move", "10,20", "--screen", "2"], &["fullscreen", "--exit"]] {
+        let (code, _, err) = run(a);
+        assert_eq!(code, Some(1), "{a:?}: {err}");
+        assert!(err.contains("not_running") && err.contains("quiet window front"), "{a:?}: {err}");
+    }
+    let (code, out, _) = run(&["--json", "--dry-run", "size", "1280×800"]);
+    assert_eq!(code, Some(0));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["request"], serde_json::json!({ "op": "window", "action": "size", "width": 1280.0, "height": 800.0 }));
+    let (_, out, _) = run(&["--json", "--dry-run", "move", "-1800,40", "--screen", "2", "--window", "周报"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["request"], serde_json::json!({ "op": "window", "action": "move", "x": -1800.0, "y": 40.0, "screen": 2, "window": "周报" }));
+    for (a, code, says) in [(&["size", "1280"][..], 2, "WxH"), (&["size", "50x50"], 2, "too small"), (&["move", "1,2,3"], 2, "X,Y"), (&["move", "1,2", "--screen", "0"], 2, "--screen"),
+        (&["center", "--screen", "x"], 2, "--screen"), (&["minimize", "--screen", "2"], 2, "move and center"), (&["fly"], 2, "unknown window command"), (&["front", "now"], 2, "takes no")] {
+        let (c, _, err) = run(a);
+        assert_eq!(c, Some(code), "{a:?}: {err}");
+        assert!(err.contains(says), "{a:?}: {err}");
+    }
+}
+
+#[test]
+fn options_given_for_nothing_are_named() {
+    let lib = library(&[("Plan", "# Goals\nShip it.")]);
+    let o = quiet(&lib, &["ls", "--to", "x"]);
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("note: --to was ignored: not an option of quiet ls"), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = quiet(&lib, &["read", "Plan", "--depht", "2", "--seciton=x"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--depht, --seciton were ignored"), "{}", String::from_utf8_lossy(&o.stderr));
+    // what the command reads says nothing
+    let o = quiet(&lib, &["find", "Ship", "--limit", "3"]);
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("ignored"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn render_reads_its_arguments_before_drawing() {
+    let lib = library(&[("Plan", "# Goals\nShip it.\n\n# Risks\nNone.")]);
+    let run = |args: &[&str]| { let o = quiet(&lib, &[&["render"][..], args].concat()); (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()) };
+    for (a, code, says) in [(&["Plan", "--png", "--width", "100"][..], 2, "--width"), (&["Plan", "--png", "--theme", "sepia"], 2, "--theme"), (&["Plan", "--png", "--scale", "9"], 2, "--scale"),
+        (&["Plan", "--png", "--out", "x.jpg"], 2, ".png"), (&["Plan", "--png", "--region", "1,2,3"], 2, "--region"), (&["Plan", "--png", "--frame", "f"], 2, "画板"),
+        (&["Plan", "--png", "--section"], 2, "heading"), (&["Nope", "--png"], 3, "not_found"), (&["Plan", "Risks"], 2, "one document"), (&["Plan", "--format", "svg"], 2, "PNG only")] {
+        let (c, _, err) = run(a);
+        assert_eq!(c, Some(code), "{a:?}: {err}");
+        assert!(err.contains(says), "{a:?}: {err}");
+    }
+    let dir = TestDir::inside("quiet-cli-test", "out");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let file = dir.join("goals.png");
+    let (c, out, err) = run(&["Plan#Risks", "--section", "--png", "--theme", "dark", "--out", file.to_str().unwrap(), "--dry-run", "--json"]);
+    assert_eq!(c, Some(0), "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((v["file"].as_str(), v["theme"].as_str(), v["width"].as_f64(), v["dry_run"].as_bool()), (file.to_str(), Some("dark"), Some(900.), Some(true)));
+    assert!(v["ref"].as_str().is_some_and(|r| r.starts_with('#')), "{v}");
+    assert!(err.is_empty(), "no option went unread: {err}");
+    assert!(!file.exists());
+}
+
+/// 锁定: a locked document, or anything in a locked folder, refuses every write with `locked`
+/// until unlocked; `ls` says which.
+#[test]
+fn locked_items_refuse_writes_until_unlocked() {
+    let lib = library(&[("Plan", PLAN), ("Notes", PLAN)]);
+    let refused = |lib: &Path, args: &[&str]| {
+        let o = quiet(lib, args);
+        let err = String::from_utf8_lossy(&o.stderr).to_string();
+        assert!(!o.status.success() && err.contains("error[locked]"), "{args:?}: {err}");
+    };
+    let entry = |lib: &Path, title: &str| json(lib, &["ls", "-r"]).as_array().unwrap().iter().find(|e| e["title"] == title).cloned().unwrap_or_default();
+    ok(&lib, &["lock", "Plan", "--dry-run"]);
+    assert_ne!(entry(&lib, "Plan")["locked"], true, "a dry run writes nothing");
+    assert!(ok(&lib, &["lock", "Plan"]).contains("locked"));
+    assert_eq!(entry(&lib, "Plan")["locked"], true);
+    refused(&lib, &["insert", "Plan", "--md", "more"]);
+    refused(&lib, &["rename", "Plan", "Other"]);
+    refused(&lib, &["rm", "Plan"]);
+    refused(&lib, &["replace-text", "Plan", "Ship", "Sink"]);
+    let o = script(&lib, "lib.doc('Plan').insert('more');", &[]);
+    assert!(!o.status.success(), "a script's write is refused too");
+    assert!(ok(&lib, &["read", "Plan"]).contains("Ship the CLI."), "nothing changed");
+    ok(&lib, &["unlock", "Plan"]);
+    ok(&lib, &["insert", "Plan", "--md", "more"]);
+    // A folder: what is in it, and what would go in.
+    ok(&lib, &["mkdir", "Archive"]);
+    ok(&lib, &["mv", "Plan", "Archive"]);
+    ok(&lib, &["lock", "Archive/"]);
+    refused(&lib, &["insert", "Archive/Plan", "--md", "more"]);
+    refused(&lib, &["mv", "Notes", "Archive"]);
+    refused(&lib, &["new", "Draft", "--in", "Archive"]);
+    refused(&lib, &["unlock", "Archive/Plan"]);
+    ok(&lib, &["unlock", "Archive/"]);
+    ok(&lib, &["mv", "Notes", "Archive"]);
+    assert_ne!(entry(&lib, "Plan")["locked"], true);
+}
+
+/// 文件的软链接: `ls` lists them, `read` reads the file they point to, an edit writes into that
+/// file and leaves the link a link (outside the library, under a folder named with 「›」).
+#[cfg(unix)]
+#[test]
+fn file_links_list_read_and_edit_through() {
+    let lib = library(&[]);
+    let out = TestDir::new("quiet-cli-links-out");
+    std::fs::create_dir_all(out.join("项目 › 子")).unwrap();
+    std::fs::write(out.join("项目 › 子/CLAUDE.md"), "# 项目说明\n\n先跑测试。\n").unwrap();
+    std::fs::create_dir_all(lib.join("Claude 指示")).unwrap();
+    let link = lib.join("Claude 指示/项目 › CLAUDE.md");
+    std::os::unix::fs::symlink(out.join("项目 › 子/CLAUDE.md"), &link).unwrap();
+    let ls = ok(&lib, &["ls", "Claude 指示"]);
+    assert!(ls.contains("项目 › CLAUDE"), "{ls}");
+    let doc = "Claude 指示/项目 › CLAUDE";
+    assert!(ok(&lib, &["read", doc]).contains("先跑测试"));
+    ok(&lib, &["insert", doc, "--end", "--md", "- 推之前跑 check.sh"]);
+    ok(&lib, &["replace-text", doc, "先跑测试", "先跑全部测试"]);
+    let text = std::fs::read_to_string(out.join("项目 › 子/CLAUDE.md")).unwrap();
+    assert!(text.contains("先跑全部测试") && text.contains("推之前跑 check.sh"), "{text}");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
 }

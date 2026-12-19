@@ -17,7 +17,7 @@ pub const UI_FONT: &str = "Assistant";
 /// The chrome's distance from the board's sides and foot (upstream's
 /// `--editor-container-padding`, 16): the header's left inset, so the menu
 /// stands under the breadcrumbs (#526).
-pub const PADDING: f32 = crate::app::HEADER_INSET_L;
+pub const PADDING: f32 = crate::design::HEADER_INSET_L;
 /// Above the top row (menu, toolbar): none, as a 数据库's sheet starts at the
 /// header's foot, whose margin already leaves room (upstream: `PADDING`).
 pub const TOP_PADDING: f32 = 0.;

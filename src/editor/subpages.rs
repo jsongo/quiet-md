@@ -4,7 +4,7 @@
 
 use super::render::R;
 use super::view::{Editor, EditorEvent, Menu};
-use crate::settings::display_title;
+use crate::l10n::display_title;
 use crate::model::Block;
 use crate::editor_theme::Theme;
 use crate::editor_ui::{icon, ui_text};
@@ -72,7 +72,7 @@ impl R<'_> {
             });
         if ed.sub_pages.is_empty() {
             content = content.child(
-                div().h(px(240.)).flex().items_center().justify_center().text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(crate::settings::tr("此文件夹中没有其他文档", "No other documents in this folder")),
+                div().h(px(240.)).flex().items_center().justify_center().text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(crate::l10n::tr("此文件夹中没有其他文档", "No other documents in this folder")),
             );
         }
         for p in &ed.sub_pages {
@@ -93,11 +93,12 @@ impl R<'_> {
                     .child(div().flex_1().min_w_0().text_size(px(15.)).line_height(px(22.)).text_color(Theme::text()).line_clamp(2).child(display_title(&p.title)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |_, _, _, cx| {
+                        cx.listener({ let doc = doc.clone(); move |_, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            cx.emit(EditorEvent::OpenDoc(doc.clone()));
-                        }),
-                    ),
+                            cx.emit(EditorEvent::OpenDoc(doc.clone(), crate::shell::OpenIn::click(&ev.modifiers, cx)));
+                        } }),
+                    )
+                    .map(|d| super::link::page_link(d, super::link::LinkTo::Doc(doc.clone()), cx)),
             );
         }
         div().max_w(px(720.)).child(header).child(content).into_any_element()

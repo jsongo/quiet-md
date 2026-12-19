@@ -1,10 +1,91 @@
-//! Interface languages beyond Chinese and English. Each table maps the
+//! The interface language and its strings: which language is in use (`lang`), `tr`, `text` and
+//! `localized_format!` that pick a string in it, and the tables. Chinese and English are written
+//! where they are used (English set apart in `en.rs`); the languages beyond them come from the tables below. Each table maps the
 //! Chinese string — the key `tr`, `text` and `localized_format!` already
 //! carry — to its translation; anything missing shows in English.
 //! A count that changes the wording is written `{n|one:# ملف|two:ملفان|other:# ملف}`:
 //! the CLDR plural category of the value picks a form (`other` when none
 //! fits), and `#` stands for the value.
-use crate::settings::Lang;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// `ALL` keeps the variants' order: `LANG` holds a variant's index in it. Chinese strings are the keys:
+/// other languages look them up in `l10n` and fall back to English.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang { En, Zh, ZhTw, Ja, Ko, Fr, Es, Ar, Tr, Vi }
+
+impl Lang {
+    pub const ALL: [Lang; 10] = [Lang::En, Lang::Zh, Lang::ZhTw, Lang::Ja, Lang::Ko, Lang::Fr, Lang::Es, Lang::Ar, Lang::Tr, Lang::Vi];
+    /// The `language` preference value.
+    pub fn code(self) -> &'static str { match self { Lang::Zh => "zh", Lang::ZhTw => "zh-TW", Lang::En => "en", Lang::Ja => "ja", Lang::Ko => "ko", Lang::Fr => "fr", Lang::Es => "es", Lang::Ar => "ar", Lang::Tr => "tr", Lang::Vi => "vi" } }
+    /// The language's own name, as Settings lists it.
+    pub fn name(self) -> &'static str { match self { Lang::Zh => "简体中文", Lang::ZhTw => "繁體中文", Lang::En => "English", Lang::Ja => "日本語", Lang::Ko => "한국어", Lang::Fr => "Français", Lang::Es => "Español", Lang::Ar => "العربية", Lang::Tr => "Türkçe", Lang::Vi => "Tiếng Việt" } }
+}
+
+static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
+
+pub fn lang() -> Lang { Lang::ALL.get(LANG.load(Ordering::Relaxed) as usize).copied().unwrap_or(Lang::En) }
+/// The interface language from now on (`prefs::apply`).
+pub(crate) fn set_lang(lang: Lang) { LANG.store(lang as u8, Ordering::Relaxed); }
+/// Not Chinese: English, or a language that shows English where it has no string yet.
+pub fn english() -> bool { lang() != Lang::Zh }
+pub fn tr(zh: &'static str, en: &'static str) -> &'static str { match lang() { Lang::Zh => zh, Lang::En => en, l => get(l, zh).unwrap_or(en) } }
+/// `localized_format!` for a given language: `zh` / `en` build the two
+/// originals; other languages refill their translation of `template`.
+pub fn localized(lang: Lang, template: &str, zh: impl FnOnce() -> String, en: impl FnOnce() -> String) -> String {
+    match lang { Lang::Zh => zh(), Lang::En => en(), l => refill(l, template, &zh()).unwrap_or_else(en) }
+}
+
+pub fn label(text: impl AsRef<str>) -> String { translate(text.as_ref(), lang()).to_string() }
+
+pub fn text(text: &str) -> &str { translate(text, lang()) }
+
+/// `localize` for any language: its own string, else the English one.
+pub(crate) fn translate(text: &str, lang: Lang) -> &str {
+    match lang { Lang::Zh | Lang::En => localize(text, lang == Lang::En), l => get(l, text).unwrap_or_else(|| localize(text, true)) }
+}
+
+#[macro_export]
+macro_rules! localized_format {
+    ($zh:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+        // Other languages translate the Chinese template; the values are read back out of the Chinese text.
+        $crate::l10n::localized($crate::l10n::lang(), $zh, || format!($zh $(, $arg)*), || format!($en $(, $arg)*))
+    };
+}
+
+/// User titles are content, not translation keys.
+pub fn display_title(title: &str) -> String { crate::model::display_title(title) }
+
+/// Core diagnostics stay independent of UI language. Only known message templates
+/// are translated here; captured paths, document IDs and OS errors are preserved.
+pub fn diagnostic(message: &str) -> String {
+    let l = lang();
+    if l != Lang::Zh && l != Lang::En
+        && let Some(s) = get(l, message).map(str::to_string).or_else(|| refill_any(l, message)) { return s; }
+    diagnostic_for(message, english())
+}
+
+/// Map a BCP 47 / POSIX locale tag to a supported interface language.
+pub(crate) fn lang_for_locale(locale: &str) -> Option<Lang> {
+    let mut parts = locale.split(['.', '@']).next().unwrap_or("").split(['-', '_']);
+    let base = parts.next()?.to_ascii_lowercase();
+    if base.is_empty() { return None; }
+    if base == "zh" {
+        // A script subtag decides (zh-Hans-HK is Simplified); otherwise the region does.
+        let rest: Vec<String> = parts.map(str::to_ascii_lowercase).collect();
+        let trad = rest.iter().find(|p| *p == "hans" || *p == "hant").map_or_else(|| rest.iter().any(|p| matches!(p.as_str(), "tw" | "hk" | "mo")), |s| s == "hant");
+        return Some(if trad { Lang::ZhTw } else { Lang::Zh });
+    }
+    Lang::ALL.into_iter().find(|l| l.code() == base)
+}
+
+/// Pick the first supported system language; saved preferences still win.
+pub(crate) fn system_lang() -> Lang {
+    sys_locale::get_locales().find_map(|l| lang_for_locale(&l)).unwrap_or(Lang::En)
+}
+
+mod en;
+pub(crate) use en::localize;
+use en::diagnostic_for;
 
 /// `localized_format!` for a count `n`: English takes `one` when `n` is 1;
 /// other languages keep using the Chinese template's translation.
@@ -15,43 +96,27 @@ macro_rules! localized_count {
     };
 }
 use std::collections::HashMap;
-#[cfg(not(target_family = "wasm"))]
-use std::sync::LazyLock;
 
 #[cfg(not(target_family = "wasm"))]
-mod fr;
+mod strings;
+
+/// `lang`'s column in `strings::Row` (none for Chinese and English, which are written in the source).
 #[cfg(not(target_family = "wasm"))]
-mod ar;
-#[cfg(not(target_family = "wasm"))]
-mod es;
-#[cfg(not(target_family = "wasm"))]
-mod ja;
-#[cfg(not(target_family = "wasm"))]
-mod ko;
-#[cfg(not(target_family = "wasm"))]
-mod tr;
-#[cfg(not(target_family = "wasm"))]
-mod zh_tw;
-#[cfg(not(target_family = "wasm"))]
-mod vi;
+fn column(lang: Lang) -> Option<usize> {
+    match lang { Lang::ZhTw => Some(0), Lang::Ja => Some(1), Lang::Ko => Some(2), Lang::Fr => Some(3), Lang::Es => Some(4), Lang::Ar => Some(5), Lang::Tr => Some(6), Lang::Vi => Some(7), Lang::Zh | Lang::En => None }
+}
 
 #[cfg(not(target_family = "wasm"))]
 fn strings(lang: Lang) -> &'static [(&'static str, &'static str)] {
-    match lang { Lang::ZhTw => zh_tw::STRINGS, Lang::Ja => ja::STRINGS, Lang::Ko => ko::STRINGS, Lang::Fr => fr::STRINGS, Lang::Es => es::STRINGS, Lang::Ar => ar::STRINGS, Lang::Tr => tr::STRINGS, Lang::Vi => vi::STRINGS, Lang::Zh | Lang::En => &[] }
+    static LISTS: [std::sync::OnceLock<Vec<(&str, &str)>>; 8] = [const { std::sync::OnceLock::new() }; 8];
+    column(lang).map_or(&[], |i| LISTS[i].get_or_init(|| strings::of(i).collect()).as_slice())
 }
 
 #[cfg(not(target_family = "wasm"))]
 pub fn get(lang: Lang, zh: &str) -> Option<&'static str> {
-    type Table = LazyLock<HashMap<&'static str, &'static str>>;
-    static ZH_TW: Table = LazyLock::new(|| zh_tw::STRINGS.iter().copied().collect());
-    static JA: Table = LazyLock::new(|| ja::STRINGS.iter().copied().collect());
-    static KO: Table = LazyLock::new(|| ko::STRINGS.iter().copied().collect());
-    static ES: Table = LazyLock::new(|| es::STRINGS.iter().copied().collect());
-    static AR: Table = LazyLock::new(|| ar::STRINGS.iter().copied().collect());
-    static FR: Table = LazyLock::new(|| fr::STRINGS.iter().copied().collect());
-    static TR: Table = LazyLock::new(|| tr::STRINGS.iter().copied().collect());
-    static VI: Table = LazyLock::new(|| vi::STRINGS.iter().copied().collect());
-    match lang { Lang::ZhTw => &ZH_TW, Lang::Ja => &JA, Lang::Ko => &KO, Lang::Fr => &FR, Lang::Es => &ES, Lang::Ar => &AR, Lang::Tr => &TR, Lang::Vi => &VI, Lang::Zh | Lang::En => return None }.get(zh).copied()
+    static MAPS: [std::sync::OnceLock<HashMap<&str, &str>>; 8] = [const { std::sync::OnceLock::new() }; 8];
+    let i = column(lang)?;
+    MAPS[i].get_or_init(|| strings::of(i).collect()).get(zh).copied()
 }
 
 /// Whether `lang`'s strings are here: always, but on the web, once its file came (`load`).
@@ -93,7 +158,7 @@ mod web {
     }
     async fn fetch(lang: Lang) -> bool {
         let name = format!("l10n-{}.bin", lang.code());
-        let bytes = match crate::web::fetch(&crate::web::asset_url(&name)).await { Ok(b) => b, Err(e) => { log::warn!("{e}"); return false } };
+        let bytes = match crate::platform::fetch(&crate::platform::asset_url(&name)).await { Ok(b) => b, Err(e) => { log::warn!("{e}"); return false } };
         let Some(list) = parse(Box::leak(bytes.into_boxed_slice())) else { log::warn!("{name}: malformed"); return false };
         let map = list.iter().copied().collect();
         TABLES.with(|t| t.borrow_mut().push((lang, Box::leak(Box::new(Table { list, map })))));
@@ -289,6 +354,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         walk(&root.join("src"), &mut source);
         walk(&root.join("crates/core/src"), &mut source);
+        // the English strings (`en.rs`) are keys too; the tables beside it are not
+        source.push_str(&fdl_core::vfs::read_to_string(root.join("src/l10n/en.rs")).unwrap());
         for lang in Lang::ALL {
             let stale: Vec<_> = strings(lang).iter().map(|(zh, _)| *zh).filter(|zh| !source.contains(&format!("\"{}\"", zh.escape_debug()))).collect();
             assert!(stale.is_empty(), "{lang:?} keys not found in the source: {stale:#?}");

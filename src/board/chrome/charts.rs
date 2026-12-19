@@ -16,7 +16,7 @@ use super::*;
 use crate::board::new_element::{ElementOpts, TextOpts, new_text_element};
 use crate::board::types::Element;
 use crate::design::{Button, ButtonSize, Dialog};
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::whiteboard::Board;
 use fdl_core::board::charts::{CHART_TYPES, ChartType, Spreadsheet, is_spreadsheet_valid_for_chart_type, render_spreadsheet};
 use std::sync::Arc;

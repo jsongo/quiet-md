@@ -24,7 +24,7 @@ use crate::board::action::Tool;
 use crate::board::app_state::ArrowType;
 use crate::board::canvas::Gesture;
 use crate::board::handles::HandleType;
-use crate::settings::tr;
+use crate::l10n::tr;
 use std::time::Duration;
 
 /// One hint: upstream's template ("{{shortcut}} …") and its shortcuts.

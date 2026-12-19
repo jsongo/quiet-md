@@ -1,5 +1,5 @@
 // quiet.md 官网：public/ 下的静态页面，加 src/index.js 的 /api/stars（GitHub star 数，边缘缓存一小时）。
-// 部署：npx wrangler@4 deploy（在 site/ 目录下）。可选：npx wrangler@4 secret put GITHUB_TOKEN（任意只读 token，提高 GitHub 限额）。
+// 部署：site/deploy.sh（public/demo/ 是不进 Git 的构建产物，缺了它脚本会拒绝部署；不要直接跑 wrangler deploy）。可选：npx wrangler@4 secret put GITHUB_TOKEN（任意只读 token，提高 GitHub 限额）。
 {
   "name": "quiet-md-site",
   "main": "src/index.js",

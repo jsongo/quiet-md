@@ -31,15 +31,18 @@
 | `mod.rs` | token：`color`、`chip`、`geo()`（`G`）、`shadow`、`R`、`text`、`radius` | 主题变量、Vega 尺寸 |
 | `base.rs` | `under()`（组件样式垫在调用方样式下面）、`element!` 宏、`icon()` | — |
 | `button.rs` | `Button` + `ButtonVariant`（Primary / Outline / Secondary / Ghost / Destructive / Link）+ `ButtonSize`（Lg 40 / Default 36 / Sm 32 / Tool 28 / Xs 24）；`icon`、`icon_end`、`mark`（资源里的标志，如 Sign in with Apple 的苹果）、`label`、`selected`、`disabled`、`variant` | Button |
-| `card.rs` | `Card`、`Item`、`Separator` | Card、Item、Separator |
-| `toast.rs` | `Toast` + `ToastTone`，`toast::{show, toaster, dismiss_front, dismiss_where}` | Sonner（Radix Toast 的结构） |
+| `card.rs` | `Card`（`.padded()` / `.small()`）、`CardHeader`、`CardContent`、`CardFooter`、`Item`、`Separator` | Card、CardHeader / Title / Description、CardContent、CardFooter、Item、Separator |
+| `calendar.rs` | `Calendar`（月份和选中的日子由调用方给；`monday_first`；一个 Tab 停靠点，方向键走日期）：数据表的日期、正文属性、提醒、倒计时 | Calendar |
+| `toast.rs` | `Toast` + `ToastTone`，`toast::{show, toaster, dismiss_front, dismiss_where}` | Sonner |
 | `menu.rs` | `Popover`（`.menu()`、`.padded()`）、`MenuItem`、`MenuLabel`、`MenuSeparator`；常量 `menu::PAD`、`ROW_H`、`SEP_H`、`LABEL_H` 给算子菜单位置用 ；`MenuItem::switch(on)`（带开关的行：点了只切换，菜单留着，Esc 和点外面才关）；`hang`（按钮菜单挂在量到的按钮下 4、`Align::Start / End`、放不下翻上去）、`room` + `Popover::fit`（放不下时限高、滚动）；`Popover::keyboard(close)` + `MenuItem::opens(f)`（键盘菜单，见 [FOCUS.md](FOCUS.md)） | DropdownMenu、Popover |
-| `scroll.rs` | `ScrollBar`（`render(&handle)`；`rounded(r)` / `corners(top, bottom)`：上下各让出整个圆角加 1，`ends_for`，贴窗口角的用 `WINDOW_R`；`make_room(el, inset)` / `room(inset)`：框溢出时右边让出滚动条通道，`inset` 是内容本来离右边的距离，定宽的框加宽）、`scroll::bar(key, &handle, r)` / `bar_corners`（给任何 `overflow_y_scroll` 框挂上，放在框的最后一个子元素）和 `scroll::make_room(el, key, inset)`（同一个框，放在它样式的最后）、`Fade`、`THUMB` / `PAD` / `thumb_color`（页面和宽表格自己的滚动条也用）。`Popover::fit` 自己做好这些，内容不是菜单行时用 `.inset(x)` 说明 | ScrollArea、ScrollBar |
+| `scroll.rs` | `ScrollBar`（指针在框上、滚动或拖动时显示，离开 600ms 后藏；`render(&handle)`；`rounded(r)` / `corners(top, bottom)`：上下各让出整个圆角加 1，`ends_for`，贴窗口角的用 `WINDOW_R`；`make_room(el, inset)` / `room(inset)`：框溢出时右边让出滚动条通道，`inset` 是内容本来离右边的距离，定宽的框加宽）、`scroll::bar(key, &handle, r)` / `bar_corners`（给任何 `overflow_y_scroll` 框挂上，放在框的最后一个子元素）和 `scroll::make_room(el, key, inset)`（同一个框，放在它样式的最后）、`Fade`、`THUMB` / `PAD` / `thumb_color`（页面和宽表格自己的滚动条也用）。`Popover::fit` 自己做好这些，内容不是菜单行时用 `.inset(x)` 说明 | ScrollArea、ScrollBar |
 | `field.rs` | `Field`（`Field::select`、`Field::select_value`，`FieldSize`）、`Textarea`、`Label` | Input、SelectTrigger、Textarea、Label |
+| `select.rs` | `Select`（触发框 + 弹出的单选列表，受控：`SelectEvent::{Open, Close, Highlight, Pick}`；`items`、`picked`、`open`、`lit`、`list(SelectList::{Menu, Scroll})`、`sheet`、`full`；键盘在触发框上：↩ / 空格打开、↑ ↓、↩ / 空格选、Esc）、`SelectItem`（`badge`） | Select |
 | `control.rs` | `Checkbox`（含半选）、`Radio`、`Switch`（`.keyed(id)`：切换时滑过去）、`Segmented` + `Segment`（可带图标）、`Swatch`、`Slider`（`.keys` 后可用键盘）、`Progress` | Checkbox、RadioGroupItem、Switch、Tabs、Slider、Progress |
 | `badge.rs` | `Badge`（`new` / `primary` / `outline` / `destructive`、`chip(i)`、`colored`、`closable`）、`Kbd`、`KbdGroup` | Badge、Kbd、KbdGroup |
 | `dialog.rs` | `Dialog`（`title`、`description`、`footer`、`closable`、`keys`；`Dialog::alert`）、`DialogFocus`（即 `focus::Scope`）、`scrim()` | Dialog、AlertDialog |
-| `focus.rs` | 键盘焦点：`root`（窗口根：Tab / ⇧Tab、焦点环何时显示）、`control`（控件进 Tab 顺序、焦点环、鼠标点击不抢焦点）、`control_with`（同上，焦点句柄由外层持有：方向键走的一组）、`ring`、`Scope`（打开时接焦点、关上还回去）、`trap`（Tab 不出框）、`autofocus`、`on_button`、`keyboard_click`、`restore`、`focusable`（给只负责画的开关、复选框、单选接焦点）、`Roving`（一组一个停靠点、方向键在组内走）、`member`、`eat_key_up`；`Field::select` 的触发框自带焦点；见 [FOCUS.md](FOCUS.md) | Radix 的 FocusScope、RovingFocusGroup、`:focus-visible` |
+| `focus.rs` | 键盘焦点：`root`（窗口根：Tab / ⇧Tab、焦点环何时显示）、`control`（控件进 Tab 顺序、焦点环、鼠标点击不抢焦点）、`control_with`（同上，焦点句柄由外层持有：方向键走的一组）、`ring`、`Scope`（打开时接焦点、关上还回去）、`trap`（Tab 不出框）、`autofocus`、`on_button`、`keyboard_click`、`restore`、`focusable`（给只负责画的开关、复选框、单选接焦点）、`Roving`（一组一个停靠点、方向键在组内走）、`member`、`eat_key_up`；`Field::select` 的触发框自带焦点；见 [FOCUS.md](FOCUS.md) | Base UI 的 FloatingFocusManager（焦点圈在弹层里）、CompositeRoot（一组一个停靠点）、`:focus-visible` |
+| `layer.rs` | 叠放层级：每个浮层 `deferred(…).with_priority(…)` 用的一档，从下往上 `GROUND` `DOC`（正文栏里的弹层）`MENU`（菜单、弹出层、下拉）`DIALOG`（对话框和遮罩、抽屉，要压过 MENU 的菜单）`LIFT`（拖动的影子、对话框上开的）`PAGE` `PAGE_MENU` `PAGE_ASK`（数据库记录页和它上面的）`VIEWER` `VIEWER_MENU`（占满窗口的看图）`AGENT` `TOAST` `EDGE`（窗口缩放边）；高的一档画在低的上面，同一档按树里的先后。别处写数字 `tools/dsm/dsm.py --check` 不过（`raw_priorities`） | Tailwind 的 `z-*`（shadcn 的弹层都是 `z-50`，靠挂在 body 末尾的先后） |
 | `toolbar.rs` | `Toggle`（`ToggleSize`）、`ToggleGroup`（单选、方向键在组内走）、`ButtonGroup`、`ButtonGroupSeparator`、`Toolbar`、`block_handle()`；常量 `TOOLBAR_H`、`TOOLBAR_PAD`、`TOOLBAR_GAP`、`toolbar::w::*` 和 `toolbar_layout()` 给算下拉位置用 | Toggle、ToggleGroup、ButtonGroup（Toolbar 是这几样拼的） |
 | `status.rs` | `Progress`、`Avatar`、`Spinner`、`StatusDot`、`Notice`；颜色 `color::warning()` / `warning_foreground()` / `warning_soft()`（Tailwind amber，「需要处理」用） | Progress、Avatar、Spinner、Alert |
 
@@ -49,42 +52,46 @@
 
 | 组件 | 构造 | 变体 / 尺寸 | 状态和插槽 | 可挂的处理 |
 |---|---|---|---|---|
-| `Button` | `Button::new(id, ButtonVariant)`，或 `primary / outline / secondary / ghost / destructive / link(id)` | `ButtonVariant::{Primary, Outline, Secondary, Ghost, Destructive, Link}`；`.sized(ButtonSize::{Lg 40, Default 36, Sm 32, Tool 28, Xs 24})`（`ghost` 默认 `Tool`；Xs 是 12 号字、12 的图标）；`.variant(v)` 换掉别处建好的按钮的变体 | `.label(s)`、`.icon(name)`（只有图标时是方形按钮；图标和文字同色）、`.editor_icon(name)`（编辑器图标集的同名图标）、`.icon_end(name)`（有图标、没文字、带尾部箭头时是菜单触发器，不是方形）、`.selected(bool)`（在用：shadcn 的 `aria-expanded` / Toggle 的按下，`muted` 底；ghost 悬停也是 `muted`，深色 `muted/50`；在深色弹层、对话框、卡片上提一档：悬停白 6%、在用 `accent`）、`.disabled(bool)`（整体 50%）；按下时下移 1pt；`.child()` 加在图标和文字前面（要自定颜色的图标、记位置的 canvas） | `Styled`、`InteractiveElement`、`StatefulInteractiveElement`（`.on_click`）、`TipExt`（`.tip`）、`ParentElement` |
-| `Popover` | `Popover::new(id)` | `.menu()`（一列菜单项，上下 `PAD`）、`.padded()`（表单弹窗：内边距 16、间距 16） | 子元素随意（`ParentElement`） | 同上，另有 `.on_mouse_down_out` 等 |
+| `Button` | `Button::new(id, ButtonVariant)`，或 `primary / outline / secondary / ghost / destructive / link(id)` | `ButtonVariant::{Primary, Outline, Secondary, Ghost, Destructive, Link}`；`.sized(ButtonSize::{Lg 40, Default 36, Sm 32, Tool 28, Xs 24})`（`ButtonSize::h()` 给按尺寸算位置的地方用）（`ghost` 默认 `Tool`；Xs 是 12 号字、12 的图标）；`.variant(v)` 换掉别处建好的按钮的变体 | `.label(s)`、`.icon(name)`（只有图标时是方形按钮；图标和文字同色）、`.editor_icon(name)`（编辑器图标集的同名图标）、`.icon_end(name)`（有图标、没文字、带尾部箭头时是菜单触发器，不是方形）、`.selected(bool)`（在用：shadcn 的 `aria-expanded` / Toggle 的按下，`muted` 底；ghost 悬停也是 `muted`，深色 `muted/50`；在深色弹层、对话框、卡片上提一档：悬停白 6%、在用 `accent`）、`.disabled(bool)`（整体 50%）、`.invalid(bool)`（`aria-invalid`：`destructive` 边和 3pt 环）；所有变体都有透明 1px 边，键盘焦点时变 `ring`（destructive 是 `destructive/40`）；按下时下移 1pt；`.child()` 加在图标和文字前面（要自定颜色的图标、记位置的 canvas） | `Styled`、`InteractiveElement`、`.on_click`（自己的：↩ 在按下时点，空格在松开时点）、`TipExt`（`.tip`）、`ParentElement` |
+| `Popover` | `Popover::new(id)` | `.menu()`（一列菜单项，上下 `PAD`）、`.padded()`（表单弹窗：内边距 16、间距 16） | 子元素随意（`ParentElement`）；`.modal(close)`（点外面只关菜单，不落到下面；带 `.keyboard` 的菜单自动 modal）；`.still()`（不做进场动画，工具条用） | 同上，另有 `.on_mouse_down_out` 等 |
 | `MenuItem` | `MenuItem::new(id)` | — | `.label(s)`、`.icon(name)`、`.leading(el)`、`.description(s)`（两行）、`.shortcut(s)`、`.checked(bool)`（单选标记，关时留位）、`.submenu(bool)`、`.inset()`、`.editor_icon(name)`（编辑器图标集里的同名图标）、`.selected(bool)`（键盘当前行）、`.open(bool)`（子菜单开着：一直亮着）、`.destructive(bool)`、`.disabled(bool)`（整行 50%）；亮的行文字、图标、快捷键都是 `accent-foreground`，见下面「菜单的高亮」；`.child()` 加在文字后面 | 同 `Button` |
-| `MenuLabel` | `MenuLabel::new(s)` | — | — | `Styled` |
+| `MenuLabel` | `MenuLabel::new(s)` | — | `.inset()`（和带图标的行的文字对齐，`data-inset:pl-8`） | `Styled` |
 | `MenuSeparator` | `MenuSeparator::new()` | — | — | — |
-| `Field` | `Field::new(id)`；`Field::select(id)`（带箭头）；`Field::select_value(id, s)`（小号、显示一个值） | `.sized(FieldSize::{Default 36, Sm 32})` | `.focused(bool)`（输入中）、`.open(bool)`（选择框展开；照 shadcn 不改外观）、`.invalid(bool)`（出错：`destructive` 边和光晕）、`.disabled(bool)`（整体 50%）；`.child()` 放输入控件（`crate::input::TextField` 实体）或文字 | 同 `Button` |
+| `FieldGroup` / `FieldError` | `FieldGroup::new()`（字段之间 28）、`.nested()`（弹窗里，16）；`FieldError::new(s)`（字段下面的红字） | — | 子元素是一个个字段（`Label` 在控件上方 `label_gap` 12） | `Styled` |
+| `Field` | `Field::new(id)`；`Field::select(id)`（带箭头）；`Field::select_value(id, s)`（小号、显示一个值） | `.sized(FieldSize::{Default 36, Sm 32})` | `.focused(bool)`（输入中）、`.open(bool)`（选择框展开；照 shadcn 不改外观）、`.invalid(bool)`（出错：`destructive` 边和光晕，光晕是空心框）、`.disabled(bool)`（Nova 的 `input/50` 底，整体 50%）；`.child()` 放输入控件（`crate::input::TextField` 实体）或文字 | 同 `Button` |
 | `Textarea` | `Textarea::new(id)` | — | `.focused(bool)`、`.invalid(bool)`、`.disabled(bool)`；`.child()` | 同 `Button` |
-| `Label` | `Label::new(s)` | `.muted()`（说明文字，shadcn 的 FieldDescription：14 号 muted） | `.disabled(bool)` | — |
-| `Checkbox` | `Checkbox::new(checked)` | — | `.partial(bool)`（部分选中：实心加横杠）、`.disabled(bool)` | `Styled`（点击由外层可点元素接） |
-| `Radio` | `Radio::new(picked)` | — | `.disabled(bool)` | `Styled`（同上） |
-| `Switch` | `Switch::new(on)` | — | `.disabled(bool)` | `Styled`（同上） |
+| `Label` | `Label::new(s)` | `.muted()`（说明文字，shadcn 的 FieldDescription：14 号 muted） | `.disabled(bool)`、`.invalid(bool)`（`destructive` 字） | — |
+| `Checkbox` | `Checkbox::new(checked)` | — | `.partial(bool)`（部分选中：实心加横杠）、`.disabled(bool)`、`.invalid(bool)`（`destructive` 边和 3pt 环） | `Styled`（点击由外层可点元素接） |
+| `Radio` | `Radio::new(picked)` | — | `.disabled(bool)`、`.invalid(bool)` | `Styled`（同上） |
+| `RadioGroup` | `RadioGroup::new(id).child(focusable(行, 6.).picked(on).space_only().on_click(…))…` | — | 竖排间距 12；一组一个 Tab 停靠点，方向键移到哪就选哪，空格选 | `Styled`、`ParentElement` |
+| `Switch` | `Switch::new(key, on)`（`key` 记住上一次的状态，翻转时 150ms 滑过去） | — | `.disabled(bool)`、`.invalid(bool)` | `Styled`（同上） |
 | `Swatch` | `Swatch::new(id, fill)` | `.sized(f32)`（默认 22） | `.selected(bool)`（选中：2pt 的 `ring` 环，用边框画；否则 1pt 的 `border` 边）；`.child()` 叠在颜色上（快捷键角标、无色的棋盘格）；是按钮：进 Tab 顺序、有焦点环，↩ / 空格点它；`.focus(&handle, tab_stop)`（焦点句柄由外层持有，如颜色选择器用方向键在色块间走） | 同 `Button` |
-| `Slider` | `Slider::new(id, value)`（0–1） | — | `.mixed(bool)`（多选值不同：只显示轨道和滑块）、`.disabled(bool)`、`.keys(step, f)`（键盘：方向键、⇧ 加方向键十步、PgUp/PgDn、Home/End，见 FOCUS.md）；6pt 的 `muted` 轨道、`primary` 已选段、16pt 白底 `primary` 边的滑块，悬停时 4pt 焦点光晕（shadcn 的 Slider）；拖动由外层元素接，`design::control::SLIDER_THUMB` 是滑块直径 | `Styled` |
-| `Progress` | `Progress::new(value)`（0–1） | — | 8pt 高、`primary/20` 的圆角轨道，`primary` 填到 `value`（shadcn 的 Progress） | `Styled` |
-| `Segmented` / `Segment` | `Segmented::new().child(Segment::new(id, label).selected(bool))`；`Segmented::of(id, &[..], picked)` | — | `Segment::selected(bool)`、`Segment::disabled(bool)`、`Segment::icon(name)`（文字为空时是图标分段，如宫格 / 列表切换） | `Segment`：同 `Button` |
-| `Badge` | `Badge::new(s)`（secondary）、`Badge::primary / outline / destructive(s)`、`Badge::chip(s, i)`（第 i 种选项色，9 为灰）、`Badge::colored(s, (底, 字))` | — | `.closable()`（末尾 ×） | `Styled` |
+| `Slider` | `Slider::new(id, value)`（0–1） | — | `.mixed(bool)`（多选值不同：只显示轨道和滑块）、`.disabled(bool)`、`.vertical()`（竖向，至少 160 高，值从下往上；指针的 y 由外层换算）、`.keys(step, f)`（键盘：方向键、⇧ 加方向键十步、PgUp/PgDn、Home/End，见 FOCUS.md）；6pt 的 `muted` 轨道、`primary` 已选段、16pt 白底（深色也白）`primary` 边的滑块，悬停和键盘焦点时 4pt 光晕（shadcn 的 Slider）；拖动由外层元素接，`design::control::SLIDER_THUMB` 是滑块直径 | `Styled` |
+| `Progress` | `Progress::new(value)`（0–1） | — | 6pt 高、`muted` 的胶囊轨道，`primary` 填到 `value`（shadcn Base UI 版的 Progress） | `Styled` |
+| `Segmented` / `Segment` | `Segmented::new(id).child(Segment::new(id, label).selected(bool))`；`Segmented::of(id, &[..], picked)`（一组一个 Tab 停靠点，方向键移焦点，↩ / 空格选） | `.line()`（没有底，选中的一段下面一条 2pt 横线） | `Segment::selected(bool)`、`Segment::disabled(bool)`、`Segment::icon(name)`（文字为空时是图标分段，如宫格 / 列表切换） | `Segment`：同 `Button` |
+| `Badge` | `Badge::primary(s)`（shadcn 的 default）、`Badge::secondary / outline / destructive(s)`、`Badge::chip(s, i)`（第 i 种选项色，9 为灰）、`Badge::colored(s, (底, 字))` | — | `.closable()`（末尾 ×）；和文字一样宽（`w-fit`），要收住的调用方加 `.max_w()`，多出的省略 | `Styled` |
 | `Kbd` | `Kbd::new(s)` | — | — | — |
 | `KbdGroup` | `KbdGroup::new(strokes)`（每一下按键是一组键名，如 `shortcuts::strokes(key)`） | — | — | — |
-| `Dialog` | `Dialog::new(id)`；`Dialog::alert(id)`（AlertDialog：确认类问题，不带 ×，默认宽 512，18 号标题） | — | `.title(s)`、`.description(s)`、`.footer(el)`；`.child()` 是正文；`.closable(on_close)`（右上角 ×：ghost 32，距上右 16；shadcn 的 Dialog 默认带）；`.keys(&DialogFocus, esc, enter)`（接管键盘：Esc 取消，↩ 执行默认按钮） | 同 `Button` |
+| `Dialog` | `Dialog::new(id)`；`Dialog::alert(id)`（AlertDialog：确认类问题，不带 ×，默认宽 512，18 号标题；`.small()` 宽 320、标题居中，按钮用 `dialog::footer_buttons(window, true, ..)` 等宽并排） | — | `.title(s)`、`.description(s)`、`.footer(el)`；`.child()` 是正文；`.closable(on_close)`（右上角 ×：ghost 32，距上右 16；shadcn 的 Dialog 默认带）；`.keys(&DialogFocus, esc, enter)`（接管键盘：Esc 取消，↩ 执行默认按钮） | 同 `Button` |
 | `DialogFocus` | `DialogFocus::new(cx)`，存在持有对话框状态的视图里 | — | 每次绘制时 `.sync(open, window, cx)`：打开时把焦点从原来的地方（多半是编辑器）拿到对话框，关上时还回去 | — |
 | `scrim()` | 函数，返回铺满父元素、居中的遮罩 `Div` | — | — | — |
-| `Card` | `Card::new(id)` | — | `.child()`（默认一列） | 同 `Button`，另有 `ParentElement` |
-| `Item` | `Item::new(title)` | — | `.description(Option<s>)`；`.child()` 是右边的控件 | `Styled`、`ParentElement` |
+| `Card` | `Card::new(id)` | `.padded()`（shadcn 的 `py-6 gap-6`）、`.small()`（`size="sm"`，16） | `.child()`（默认一列）；不 `padded` 时没有内边距，是 Item 列表的外壳（设置分组） | 同 `Button`，另有 `ParentElement` |
+| `CardHeader` | `CardHeader::new(标题)` | `.small()` | `.description(s)`；左右 24、标题 16 / 24 中等字重、说明 14 muted | `Styled` |
+| `CardContent` / `CardFooter` | `CardContent::new()`、`CardFooter::footer()`（一行，`items-center`） | `.small()` | `.child()`；左右 24 | `Styled`、`ParentElement` |
+| `Item` | `Item::new(title)` | — | `.description(Option<s>)`；`.child()` 是右边的控件（放不下时折到文字下面，离 14）；标题一行、多了加省略号，说明不截（见 SHADCN_AUDIT.md） | `Styled`、`ParentElement` |
 | `Separator` | `Separator::new()` | `.vertical()` | — | `Styled` |
-| `Toast` | `Toast::new(ToastTone::{Success, Error, Info}, 标题)`，可加 `.description(s)`、`.action(名字, 回调)`、`.cancel(名字, 回调)`（Sonner 的 cancel，次要按钮放在操作前，如「稍后」）、`.close_button()`、`.lasting()`（不自动消失，等按钮关掉，Sonner 的 `duration: Infinity`）；`toast::show(窗口, toast, cx)` 放进那个窗口的堆叠（Sonner：宽 356、圆角 18、13 号字、Lucide 的线框图标；标题和描述各自换行，最多 3 行后加省略号） | — | — | 直接放（组件库的样例） |
-| `Toggle` | `Toggle::new(id)`（默认 sm） | `.sized(ToggleSize::{Default 36, Sm 32, Lg 40})`、`.outline()` | `.icon(name)` / `.editor_icon(name)`、`.label(s)`、`.pressed(bool)`（`aria-pressed`：`muted` 底，深色弹层上提一档）、`.disabled(bool)`；进 Tab 顺序、有焦点环（不可用时不进），↩ / 空格按它 | 同 `Button` |
-| `ToggleGroup` | `ToggleGroup::new(id).child(toggle)…` | `.spacing(f32)`（默认 `TOOLBAR_GAP`；0 时连成一组，像 `ButtonGroup`） | 整组一个 Tab 停靠点：按下的那个，没有就第一个可用的；← → ↑ ↓ 在组内绕圈走，Home / End 到两头，跳过不可用的；↩ / 空格按下（Radix ToggleGroup `type="single"`）；`.on_move(f)`：方向键走到哪个就选哪个（Radix RadioGroup，画板工具栏） | `Styled`、`InteractiveElement` |
+| `Toast` | `Toast::new(ToastTone::{Success, Error, Info}, 标题)`，可加 `.description(s)`、`.action(名字, 回调)`、`.cancel(名字, 回调)`（Sonner 的 cancel，次要按钮放在操作前，如「稍后」）、`.close_button()`、`.lasting()`（不自动消失，等按钮关掉，Sonner 的 `duration: Infinity`）；`toast::show(窗口, toast, cx)` 放进那个窗口的堆叠（Sonner：右下角、宽 356、圆角 20、13 号字、Lucide 的线框图标；标题和描述照常换行，不截断；进出 0.4s 滑动淡入淡出，拖过 45 关掉，窗口在后台时暂停计时） | — | — | 直接放（组件库的样例） |
+| `Toggle` | `Toggle::new(id)`（默认 Default 36，shadcn 的默认）；工具条里用 `Toggle::tool(id)`（sm 32） | `.sized(ToggleSize::{Default 36, Sm 32, Lg 40})`、`.outline()` | `.icon(name)` / `.editor_icon(name)`、`.label(s)`、`.pressed(bool)`（`aria-pressed`：`muted` 底，深色弹层上提一档）、`.disabled(bool)`；进 Tab 顺序、有焦点环（不可用时不进），↩ / 空格按它 | 同 `Button` |
+| `ToggleGroup` | `ToggleGroup::new(id).child(toggle)…` | `.spacing(f32)`（默认 8，shadcn 的 `spacing={2}`；工具条传 `TOOLBAR_GAP` 4；0 时连成一组，像 `ButtonGroup`，每项 px-2、整组一个 shadow-xs） | 整组一个 Tab 停靠点：按下的那个，没有就第一个可用的；← → 在组内绕圈走（横排，Base UI 的 `orientation="horizontal"`，↑ ↓ 不管），Home / End 到两头，跳过不可用的；↩ / 空格按下（Base UI ToggleGroup）；`.on_move(f)`：方向键走到哪个就选哪个（Base UI RadioGroup，画板工具栏） | `Styled`、`InteractiveElement` |
 | `ButtonGroup` | `ButtonGroup::new().child(button)…` | — | 子元素紧挨着，里侧圆角变直角、里侧左边框去掉；`.separator(ButtonGroupSeparator::new())` | `Styled` |
 | `ButtonGroupSeparator` | `ButtonGroupSeparator::new()` | — | 1px `input` 竖线，和这一行一样高，上下各缩 1 | `Styled` |
 | `Toolbar` | `Toolbar::new(id)` | — | `.child()` 是一排工具（Toggle、ghost `Button`、`ButtonGroup`、分隔线）；`.overlay(el)` / `.overlays(..)` 挂下拉（绝对定位，从工具条左上角算） | `Styled`、`InteractiveElement`、`StatefulInteractiveElement`、`ParentElement` |
 | `block_handle(key, glyph, w, open)` | 函数：编辑器的块手柄 | 42 宽（类型图标 + ⋮⋮），没有 glyph 时是 28 宽的 + | `open`：菜单开着 | 返回 `Stateful<Div>`，调用方挂按下 |
-| `Progress` | `Progress::new(0–1)` | — | `.then(v)`（后面再接一段浅色：云空间的历史版本）；8pt `primary/20` 轨道，`primary` 段 | `Styled` |
-| `Avatar` | `Avatar::new(名字)` | `.sized(f32)`（默认 32） | `.picture(Option<url>)`（有图盖在首字母上） | `Styled` |
-| `Spinner` | `Spinner::new(size)`，转着时要 `.id(id)` | — | `.color(c)`（默认 `muted_foreground`）；`sync-ring` 一秒转一圈 | — |
+| `Progress` | `Progress::new(0–1)` | — | `.then(v)`（后面再接一段浅色：云空间的历史版本）；6pt `muted` 轨道，`primary` 段 | `Styled` |
+| `Avatar` | `Avatar::new(名字)` | `.sized(f32)`（默认 32） | `.picture(Option<url>)`（有图盖在首字母上）、`.tinted(名字)`（chip 颜色）；占位 `muted` 底、`muted-foreground` 字，外面一圈 1pt 描边 | `Styled` |
+| `Spinner` | `Spinner::new(size)`，转着时要 `.id(id)` | — | `.color(c)`（默认 `muted_foreground`：GPUI 的 svg 不继承文字颜色）；`sync-ring` 一秒转一圈 | — |
 | `StatusDot` | `StatusDot::new()` | `.size(px(..))`（Styled，默认 8） | `.color(c)`（默认 `warning`） | `Styled` |
-| `Notice` | `Notice::new(说明)` | `.plain()`（不带底和边：放在弹层里） | `.title(s)`、`.action(el)`（按钮一排）；左边一个 `StatusDot` | `Styled` |
+| `Notice` | `Notice::new(说明)` | `.plain()`（不带底和边：放在弹层里） | `.title(s)`、`.action(el)`（按钮放在右上，AlertAction 的位置；窄了换到文字下面）；左边一个 `StatusDot`；标题和说明行高 20、间距 2 | `Styled` |
 | `icon(name, size, color)` | 两套图标里任取一个：外壳图标集没有的名字自动去编辑器图标集找，`MenuItem::icon` 等组件里的图标同样适用 | — | — | — |
 
 菜单位置计算用的常量：`design::menu::{PAD, ROW_H, SEP_H, LABEL_H}`。
@@ -122,13 +129,17 @@ shadcn 没有 Toolbar，这里按它已有的零件拼（2026-11-23，维护者�
 
 ### 菜单的高亮
 
-对齐 Radix：同一个菜单里任何时候最多亮一行。
+对齐 Base UI（floating-ui 的 `useListNavigation`）：同一个菜单里任何时候最多亮一行。
 
 - `Popover` 就是一个菜单：它里面的 `MenuItem`（不算更里层的 `Popover` 里的）在 prepaint 时登记自己的位置和 `selected`，`Popover` 在 paint 前定出亮哪一行，行只在被选中时画 `accent` 底。状态按 `Popover` 的 id 存在 GPUI 的元素状态里，菜单关掉就丢掉。
-- 悬停和 `selected`（键盘当前行）谁后变谁说了算：指针移到一行上、在一行上移动、或离开所有行，指针说了算；`selected` 换了一行，键盘说了算。**指针离开所有行时一行都不亮**（Radix 的规则；键盘再动一下，键盘行才重新亮）。
+- 悬停和 `selected`（键盘当前行）谁后变谁说了算：指针移到一行上、在一行上移动、或离开所有行，指针说了算；`selected` 换了一行，键盘说了算。**指针离开所有行时一行都不亮**（Base UI 的规则，`onPointerLeave` 把高亮清掉；键盘再动一下，键盘行才重新亮）。
 - 亮的行文字、图标、快捷键、说明都换成 `accent-foreground`。行在排版时读上一帧定下的亮行；定下的亮行变了，就再画一帧。
-- 子菜单开着的那一行用 `.open(true)`：不管指针在哪都亮着（shadcn 的 `data-open:bg-accent`）。照 Radix，指针移到同一菜单的兄弟行时，调用方把子菜单关上。
-- 指针斜着往子菜单走时有缓冲（Radix 的 pointer grace）：离开开着子菜单的行（`.submenu(true).open(true)`）时，离开点和子菜单靠近一侧的两个角围成一块区域，指针在里面朝子菜单那一侧移动，路过的兄弟行不亮、不接手；离开区域、掉头，或离开那一行 300ms（`menu::GRACE_MS`）后，指针所在的行照常接手。点击和按键立刻结束缓冲，键盘不受影响。左右两侧都适用。调用方要做两件事：打开 / 关闭子菜单的悬停处理包一层 `design::sub_hover`（`on_hover`）或 `sub_move`（`on_mouse_move`）；子菜单用 `Popover::submenu()` 标出位置，不是 `Popover` 的子面板加一个 `design::submenu_area()`。
+- 子菜单开着的那一行用 `.open(true)`：不管指针在哪都亮着（shadcn 的 `data-open:bg-accent`）。照 Base UI，指针移到同一菜单的兄弟行时，调用方把子菜单关上。
+- 子菜单照 Base UI 的 `Menu.SubmenuTrigger`：指针在行上停 100ms（`menu::SUB_DELAY_MS`，`delay`）才打开，离开行不等（`closeDelay` 0）。往子菜单斜着走时有 Base UI 1.9 的 `safePolygon`：行和子菜单之间的槽，加离开点到子菜单近边两角的三角（子菜单比行矮时是四边形，`menu::on_the_way`）；指针在里面朝子菜单走，路过的兄弟行不亮、不接手；在槽里不计时；离开这块区域、慢于 0.1px/ms（`SLOW`）、或在三角里停 40ms（`REST_MS`），指针所在的行照常接手；从行的另一侧离开没有缓冲。点击和按键立刻结束缓冲，键盘不受影响。左右两侧都适用。调用方要做两件事：打开 / 关闭子菜单的悬停处理包一层 `design::sub_hover`（`on_hover`）或 `sub_move`（`on_mouse_move`）；子菜单用 `Popover::submenu()` 标出位置，不是 `Popover` 的子面板加一个 `design::submenu_area()`。子菜单贴着行放（`menu::SUB_GAP`，即 `sideOffset=0`，压住父菜单的内边距），顶边比行高 3（`menu::SUB_RISE`，`alignOffset=-3`）。
+- 点菜单外面：照 Base UI 的 `modal` 菜单，外面铺一层看不见的遮挡，点外面只关菜单，不落到下面的按钮、行、正文上。带 `.keyboard(close)` 的菜单（不算子菜单）自动这样；没接键盘的菜单用 `.modal(close)`。子菜单、斜杠 / @ 补全、which-key 不 modal。
+- 右键菜单左上角放在指针下方 4（`menu::at_pointer`，`ContextMenuContent` 的 `alignOffset=4`）。
+- 单选、勾选性质的行（文件夹页「显示」里的视图、排序、方向）点了不关菜单（Base UI `closeOnClick` 默认 false）；Select 式的选择菜单（设置里的偏好、语言等）选了就关。
+- 进场：菜单 100ms 淡入加 8 的位移（`design::motion`）；`Popover::still()` 不动（工具条）。
 - 指针在不可用的行上时谁都不亮。不在任何 `Popover` 里的 `MenuItem`（对话框里嵌的列表）照旧：悬停、`selected` 或 `open` 就亮。
 - 2026-11-23 起，表示「子菜单开着」的调用点从 `.selected` 改成了 `.open`：`docmenu.rs` 的 `menu_item`、`sidebar.rs` 的「下载」、`editor/overlays.rs` 的 `row`（块菜单的缩进、颜色、在下方添加）和斜杠菜单里带子面板的行（`.open(sub && n == selected)`）、组件面板的子菜单演示。
 
@@ -150,7 +161,7 @@ shadcn 没有 Toolbar，这里按它已有的零件拼（2026-11-23，维护者�
 - 删掉了对比用的 affectUI 风格（`Look::Affect`、`QUIET_MD_LOOK`）：每个 token 和组件不再按风格分支。组件库面板的「浅深对照」用 `theme::with_dark` 把同一页按浅色、深色并排画。
 - 2026-11-23 逐项照 shadcn 还原（[SHADCN_AUDIT.md](SHADCN_AUDIT.md)）：ghost 按钮悬停和在用改回 `muted`（深色弹层上提一档）；按钮图标和文字同色，新增 `Link` 变体和 `Lg` 尺寸，Xs 改成 12 号字和 12 的图标；菜单项亮起时文字变 `accent-foreground`、不可用整行 50%、新增 `.open()`；Dialog 的 × 改成 32、距边 16，新增 `Dialog::alert`；分段控件 36 高；Toast 照 Sonner；Item 照 shadcn 的间距；提示气泡立即出现；遮罩深色也是黑 10%；斜杠菜单不再给滚动条常驻留空。
 - 2026-11-23 打磨：新增 token `color::accent_hover`（ghost 按钮悬停，深色白 6%）；`Dialog::closable`、`Dialog::keys`、`DialogFocus`；组件库面板自己的外壳（左侧导航、顶部浅色 / 深色 / 浅深对照、点击提示）换成 `Button::ghost`、`Segmented`、`Toast`。
-- 新增 token：`button_sm_h`、`dialog_r`（R+4）、`dialog_pad` / `dialog_gap`（24，Vega 的 `p-6 gap-6`）、`shadow::sm()`（选中的分段）、`shadow::dialog()`、`color::secondary_hover`、`destructive_hover`、`disabled`、`overlay`、`background`；2026-11-22 全应用替换时又加了 `card_r`（R+4）、`toast_r` / `toast_px` / `toast_py`（Sonner：`rounded-lg`、p-4 左右、上下 12）、`tip_r` / `tip_px` / `tip_py`（tooltip：`rounded-md`、px-3 py-1.5）。
+- 新增 token：`button_sm_h`、`dialog_r`（R+4）、`dialog_pad` / `dialog_gap`（24，Vega 的 `p-6 gap-6`）、`shadow::sm()`（选中的分段）、`shadow::dialog()`、`color::secondary_hover`、`destructive_hover`、`disabled`、`overlay`、`background`；2026-11-22 全应用替换时又加了 `card_r`（R+4）、`toast_r` / `toast_px` / `toast_py`（当时照 Sonner 的 `rounded-lg`、上下 12；现在是 `.cn-toast` 的 `rounded-2xl`（R + 8）、四边 16，见 DESIGN_SYSTEM.md 尺寸表）、`tip_r` / `tip_px` / `tip_py`（tooltip：`rounded-md`、px-3 py-1.5）。
 - `MenuItem` 的文字统一用 `foreground`、图标 `muted-foreground`；危险项文字和图标都是 `destructive`，悬停 `destructive/10`。
 
 ## 三、替换进度
@@ -172,6 +183,6 @@ shadcn 没有 Toolbar，这里按它已有的零件拼（2026-11-23，维护者�
 - **倒计时块的设置 / 颜色按钮**（`countdown.rs`）、**斜杠菜单和块菜单的图标格子**（`overlays.rs` 的 `tool`）：在菜单或块里面，不是工具条。
 - **表格的行 / 列选择条**（`table.rs`）：贴着表格边的细条，带插入点，不是按钮。
 - **侧栏的「更新」药丸**：带下载进度的波浪填充。
-- **没有对应组件、各只有一两处的**：提醒和倒计时的小日历、表情格子、封面面板和查找框顶部带下划线的页签、引用列表的页签、颜色色块、尺寸选择器格子、倒计时的两张选项卡片。
+- **没有对应组件、各只有一两处的**：表情格子、封面面板和查找框顶部带下划线的页签、引用列表的页签、颜色色块、尺寸选择器格子、倒计时的两张选项卡片。
 - **列表行**（侧栏树、主页列表、回收站、搜索结果、设置导航、版本历史行）：按约定保持列表行的样子，只把颜色换成 token。
 - **对话框的键盘**：导出 Markdown、文档信息已用 `DialogFocus`（Esc、↩ 不再落到编辑器上）；确认框用它自己的 `confirm_focus`（key context `Confirm`，`ConfirmOk` / `ConfirmCancel` 动作）。没套的：移动到（打开时焦点就在它的搜索框里，Esc 由搜索框收）、搜索（同样有自己的输入框）、强制更新（窗口在 capture 阶段吞掉所有按键）、倒计时（编辑器里，已有自己的 `CountdownDialog` 焦点）、数据表记录详情（有自己的头部和关闭逻辑，没动）。

@@ -12,7 +12,7 @@
 use super::*;
 use crate::board::action::Tool;
 use crate::design::{Button, ButtonSize, Kbd};
-use crate::settings::tr;
+use crate::l10n::tr;
 
 pub(crate) fn render(me: &BoardView, cx: &mut Context<BoardView>) -> Option<Div> {
     // (not in zen or view mode: `LayerUI`'s `renderWelcomeScreen`)

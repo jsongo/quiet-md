@@ -28,7 +28,7 @@ pub struct Find {
 }
 
 /// The matching and replacing itself: `fdl_core::find`, which `quiet replace-text` uses too.
-pub use fdl_core::find::{MAX_HITS, compile, expand_all, find_in, find_re, replace_in};
+pub use fdl_core::editor::find::{MAX_HITS, compile, expand_all, find_in, find_re, replace_in};
 
 /// The first hit of `q` below the title, on a line the page shows: where a
 /// 搜索 result found in the body opens (#64).
@@ -73,7 +73,7 @@ impl Editor {
                 self.find_field.update(cx, |f, cx| f.set_text(&s, cx));
             }
         }
-        let regex = crate::settings::prefs().find_regex;
+        let regex = crate::prefs::prefs().find_regex;
         self.find = Some(Find { replace, regex, invalid: false, capped: false, matches: vec![], current: None });
         self.slash = None;
         self.menu = None;
@@ -225,9 +225,9 @@ impl Editor {
     fn toggle_regex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.find else { return };
         f.regex = !f.regex;
-        let mut p = crate::settings::prefs();
+        let mut p = crate::prefs::prefs();
         p.find_regex = f.regex;
-        let _ = crate::settings::save(&p);
+        let _ = crate::prefs::save(&p);
         self.refresh_find(true, cx);
         self.scroll_to_current(window);
         let field = self.find_field.clone();
@@ -307,7 +307,7 @@ impl Editor {
         let n = f.matches.len();
         let more = if f.capped { "+" } else { "" };
         let counter = match f.current {
-            _ if f.invalid => crate::settings::text("正则有误").to_string(),
+            _ if f.invalid => crate::l10n::text("正则有误").to_string(),
             Some(i) if n > 0 => format!("{} / {n}{more}", i + 1),
             _ => "0 / 0".to_string(),
         };
@@ -361,7 +361,7 @@ impl Editor {
             .w(px(24.))
             .font_weight(FontWeight::SEMIBOLD)
             .label(".*")
-            .tip_label(crate::settings::text("正则表达式").into(), TipSide::Above)
+            .tip_label(crate::l10n::text("正则表达式").into(), TipSide::Above)
             .on_click(cx.listener(|e, _, window, cx| e.toggle_regex(window, cx)))
             .into_any_element();
         let label = |s: &'static str| div().text_size(px(13.)).line_height(px(20.)).text_color(Theme::text()).child(s);
@@ -370,10 +370,10 @@ impl Editor {
         let button = |id: &'static str, text: &'static str, primary: bool| {
             Button::new(id, if primary { ButtonVariant::Primary } else { ButtonVariant::Outline }).sized(ButtonSize::Sm).min_w(px(BTN_W)).disabled(!enabled).label(text)
         };
-        let prev = button("find-prev", crate::settings::text("上一处"), false)
+        let prev = button("find-prev", crate::l10n::text("上一处"), false)
             .tip_label("Shift + Enter".into(), TipSide::Above)
             .on_click(cx.listener(|e, _, window, cx| e.step_find(false, window, cx)));
-        let next = button("find-next", crate::settings::text("下一处"), false)
+        let next = button("find-next", crate::l10n::text("下一处"), false)
             .tip_label("Enter".into(), TipSide::Above)
             .on_click(cx.listener(|e, _, window, cx| e.step_find(true, window, cx)));
         // A phone or tablet (Android's 「显示不全」): under 436pt the box spans the page, its buttons share
@@ -384,13 +384,13 @@ impl Editor {
         let inline = crate::design::touch() && !narrow;
         let pad = if crate::design::touch() { 12. } else { 20. };
         let grow = |b: Button| if narrow { b.flex_1() } else { b };
-        let replace_all = || grow(button("find-replace-all", crate::settings::text("全部替换"), true)).on_click(cx.listener(|e, _, window, cx| e.replace_all(window, cx)));
-        let replace_one = || grow(button("find-replace", crate::settings::text("替换"), false)).on_click(cx.listener(|e, _, window, cx| e.replace_one(window, cx)));
+        let replace_all = || grow(button("find-replace-all", crate::l10n::text("全部替换"), true)).on_click(cx.listener(|e, _, window, cx| e.replace_all(window, cx)));
+        let replace_one = || grow(button("find-replace", crate::l10n::text("替换"), false)).on_click(cx.listener(|e, _, window, cx| e.replace_one(window, cx)));
         let body = if inline {
             let row = |d: Div| d.flex().items_center().gap(px(8.));
             div().px(px(pad)).py(px(pad)).flex().flex_col().gap(px(8.))
                 .child(row(div()).child(div().flex_1().min_w_0().child(input("find-field", &self.find_field, Some(counter), Some(regex_toggle)))).child(prev).child(next))
-                .when(replace, |d| d.child(row(div()).child(label(crate::settings::text("替换为")).flex_none())
+                .when(replace, |d| d.child(row(div()).child(label(crate::l10n::text("替换为")).flex_none())
                     .child(div().flex_1().min_w_0().child(input("replace-field", &self.replace_field, None, None))).child(replace_one()).child(replace_all())))
         } else {
         div()
@@ -403,7 +403,7 @@ impl Editor {
                     .mt(px(if narrow { 12. } else { 16. }))
                     .flex()
                     .flex_col()
-                    .when(replace, |d| d.child(label(crate::settings::text("查找"))))
+                    .when(replace, |d| d.child(label(crate::l10n::text("查找"))))
                     .child(div().when(replace, |d| d.mt(px(6.))).child(input("find-field", &self.find_field, Some(counter), Some(regex_toggle)))),
             )
             .when(replace, |d| {
@@ -412,7 +412,7 @@ impl Editor {
                         .mt(px(if narrow { 10. } else { 14. }))
                         .flex()
                         .flex_col()
-                        .child(label(crate::settings::text("替换为")))
+                        .child(label(crate::l10n::text("替换为")))
                         .child(div().mt(px(6.)).child(input("replace-field", &self.replace_field, None, None))),
                 )
             })
@@ -446,8 +446,8 @@ impl Editor {
                     .gap(px(24.))
                     .border_b_1()
                     .border_color(Theme::line_divider())
-                    .child(tab("find-tab", crate::settings::text("查找"), !replace, false))
-                    .child(tab("replace-tab", crate::settings::text("替换"), replace, true))
+                    .child(tab("find-tab", crate::l10n::text("查找"), !replace, false))
+                    .child(tab("replace-tab", crate::l10n::text("替换"), replace, true))
                     .child(
                         Button::ghost("find-close")
                             .sized(ButtonSize::Xs)
@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn body_hit_skips_the_title_and_folded_lines() {
         let doc = crate::docxml::parse("<title>Apple notes</title>\n<h2 folded=\"true\">Fold</h2>\n<p>hidden APPLE</p>\n<h2>Open</h2>\n<p>a <b>red</b> Apple, an apple</p>\n").unwrap();
-        let core = crate::editor::core::Core::new(doc);
+        let core = fdl_core::editor::core::Core::new(doc);
         let (id, r) = first_body_hit(&core, "apple").unwrap();
         assert_eq!(&core.text_of(id).unwrap().text[r], "Apple");
         assert_eq!(core.text_of(id).unwrap().text, "a red Apple, an apple");
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn body_hit_on_finds_the_line() {
         let doc = crate::docxml::parse("<title>T</title>\n<p>one apple</p>\n<p>an apple, apple pie</p>\n<p>apple</p>\n<p>an apple, apple pie</p>\n<pre lang=\"plaintext\"><code>x\napple\ny</code></pre>\n").unwrap();
-        let core = crate::editor::core::Core::new(doc);
+        let core = fdl_core::editor::core::Core::new(doc);
         let at = |line: &str, nth: usize| body_hit_on(&core, "apple", line, nth).map(|(id, r)| (core.text_of(id).unwrap().text.clone(), r.start));
         assert_eq!(at("an apple, apple pie", 1), Some(("an apple, apple pie".into(), 10)));
         assert_eq!(at("an apple, apple pie", 2), Some(("an apple, apple pie".into(), 3)));

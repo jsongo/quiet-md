@@ -4,13 +4,13 @@
 //! {text}}`, arrows with `start` / `end`), appended or replacing the scene,
 //! or by removing elements by id.
 
-use fdl_core::board::binding::{NO_BINDING_HOOKS, bind_binding_element};
-use fdl_core::board::consts::DEFAULT_ZOOM;
-use fdl_core::board::fractional_index::sync_invalid_indices;
-use fdl_core::board::transform::{TransformOpts, convert_to_excalidraw_elements};
-use fdl_core::board::types::{BindMode, Element, StartOrEnd};
-use fdl_core::model::{Block, BlockKind};
-use fdl_core::whiteboard::{ApproxMeasure, Board};
+use fdl_core::api::board::binding::{NO_BINDING_HOOKS, bind_binding_element};
+use fdl_core::api::board::consts::DEFAULT_ZOOM;
+use fdl_core::api::board::fractional_index::sync_invalid_indices;
+use fdl_core::api::board::transform::{TransformOpts, convert_to_excalidraw_elements};
+use fdl_core::api::board::types::{BindMode, Element, StartOrEnd};
+use fdl_core::api::doc::model::{Block, BlockKind};
+use fdl_core::api::board::whiteboard::{ApproxMeasure, Board};
 use serde_json::{Value, json};
 
 use crate::blocks;
@@ -52,7 +52,7 @@ fn element_json(e: &Element, all: &[Element]) -> Value {
 impl Session {
     /// The block holding the board: the document's only block for a board
     /// file, else the board block `at`.
-    fn board_block(&self, i: usize, a: &Value) -> R<fdl_core::model::BlockId> {
+    fn board_block(&self, i: usize, a: &Value) -> R<fdl_core::api::doc::model::BlockId> {
         let doc = &self.docs[i].doc;
         if let Some(x) = arg(a, "at") {
             let id = blocks::resolve(doc, x)?;
@@ -62,13 +62,13 @@ impl Session {
             .ok_or_else(|| fail("bad_kind", format!("{} holds no board", self.docs[i].path)).hint("pass --at <ref> of a board block"))
     }
 
-    fn board_of(&self, i: usize, a: &Value) -> R<(fdl_core::model::BlockId, Board)> {
+    fn board_of(&self, i: usize, a: &Value) -> R<(fdl_core::api::doc::model::BlockId, Board)> {
         let id = self.board_block(i, a)?;
         match &blocks::find(&self.docs[i].doc, id).unwrap().kind { BlockKind::Board(b) => Ok((id, (**b).clone())), _ => unreachable!() }
     }
 
-    fn put_board(&mut self, i: usize, id: fdl_core::model::BlockId, board: Board) {
-        fn walk(list: &mut [Block], id: fdl_core::model::BlockId, board: &mut Option<Board>) {
+    fn put_board(&mut self, i: usize, id: fdl_core::api::doc::model::BlockId, board: Board) {
+        fn walk(list: &mut [Block], id: fdl_core::api::doc::model::BlockId, board: &mut Option<Board>) {
             for b in list {
                 if b.id == id { if let (BlockKind::Board(bd), Some(new)) = (&mut b.kind, board.take()) { *bd = std::sync::Arc::new(new); } return; }
                 walk(&mut b.children, id, board);
@@ -178,14 +178,14 @@ impl Session {
     }
 
     /// The board's selection as the app makes it when these are clicked: a grouped element brings its group.
-    fn selecting(bd: &Board, ids: std::collections::BTreeSet<String>) -> fdl_core::board::app_state::AppState {
-        let g = fdl_core::board::groups::select_groups_for_selected_elements(&ids, None, &bd.elements);
-        fdl_core::board::app_state::AppState { selected_element_ids: g.selected_element_ids, selected_group_ids: g.selected_group_ids, ..Default::default() }
+    fn selecting(bd: &Board, ids: std::collections::BTreeSet<String>) -> fdl_core::api::board::app_state::AppState {
+        let g = fdl_core::api::board::groups::select_groups_for_selected_elements(&ids, None, &bd.elements);
+        fdl_core::api::board::app_state::AppState { selected_element_ids: g.selected_element_ids, selected_group_ids: g.selected_group_ids, ..Default::default() }
     }
 
     /// The 画板's selection menu: 复制, 置于顶层/底层, 上移/下移一层, 组合/取消组合, 对齐, 分布, 翻转, 锁定.
     pub(crate) fn board_act(&mut self, a: &Value) -> R<Value> {
-        use fdl_core::board::actions::*;
+        use fdl_core::api::board::actions::*;
         let i = self.doc_arg(a)?;
         let (id, mut bd) = self.board_of(i, a)?;
         let what = crate::session::need(a, "action")?.to_string();
@@ -215,8 +215,8 @@ impl Session {
             "lock" | "unlock" => {
                 let on = what == "lock";
                 let mut next = els.clone();
-                for e in next.iter_mut().filter(|e| ids.contains(&e.id) || e.container_id().is_some_and(|c| ids.contains(c))) { fdl_core::board::mutate::mutate_element(e, |e| e.locked = on); }
-                fdl_core::board::actions::ActionResult::new(Some(next), None, fdl_core::board::history::CaptureUpdateAction::Immediately)
+                for e in next.iter_mut().filter(|e| ids.contains(&e.id) || e.container_id().is_some_and(|c| ids.contains(c))) { fdl_core::api::board::mutate::mutate_element(e, |e| e.locked = on); }
+                fdl_core::api::board::actions::ActionResult::new(Some(next), None, fdl_core::api::board::history::CaptureUpdateAction::Immediately)
             }
             x => return Err(fail("bad_args", format!("{x:?}: duplicate, front, back, forward, backward, group, ungroup, align-left|right|top|bottom|center|middle, distribute-x|y, flip-x|y, lock, unlock"))),
         };
@@ -236,19 +236,19 @@ impl Session {
     /// An element's place and look: `x`/`y` move it (its label with it), stroke and fill colors,
     /// opacity, a link.
     pub(crate) fn board_set(&mut self, a: &Value) -> R<Value> {
-        use fdl_core::board::actions::*;
+        use fdl_core::api::board::actions::*;
         let i = self.doc_arg(a)?;
         let (id, mut bd) = self.board_of(i, a)?;
         let ids = Self::element_ids(&bd, a)?;
         // Just these (not the rest of their group, as a click would take).
-        let st = fdl_core::board::app_state::AppState { selected_element_ids: ids.clone(), ..Default::default() };
+        let st = fdl_core::api::board::app_state::AppState { selected_element_ids: ids.clone(), ..Default::default() };
         let num = |k: &str| a.get(k).and_then(Value::as_f64);
         let (x, y, opacity) = (num("x"), num("y"), num("opacity"));
         let (stroke, fill, link) = (arg(a, "stroke"), arg(a, "fill"), arg(a, "link"));
         if x.is_none() && y.is_none() && opacity.is_none() && stroke.is_none() && fill.is_none() && link.is_none() { return Err(fail("bad_args", "set needs x, y, stroke, fill, opacity or link")); }
         let color = |c: &str| if c == "none" || c == "transparent" || (c.starts_with('#') && matches!(c.len(), 4 | 7 | 9) && c[1..].chars().all(|h| h.is_ascii_hexdigit())) { Ok(if c == "none" { "transparent".to_string() } else { c.to_string() }) } else { Err(fail("bad_args", format!("color {c:?}: #rrggbb, or none"))) };
         let mut els = bd.elements.clone();
-        let step = |r: fdl_core::board::actions::ActionResult, els: &mut Vec<Element>| if let Some(n) = r.elements { *els = n; };
+        let step = |r: fdl_core::api::board::actions::ActionResult, els: &mut Vec<Element>| if let Some(n) = r.elements { *els = n; };
         if let Some(c) = stroke { let c = color(c)?; step(action_change_stroke_color(&els.clone(), &st, &c), &mut els); }
         if let Some(c) = fill { let c = color(c)?; step(action_change_background_color(&els.clone(), &st, &c), &mut els); }
         if let Some(o) = opacity { if !(0. ..=100.).contains(&o) { return Err(fail("bad_args", "opacity: 0 to 100")); } step(action_change_opacity(&els.clone(), &st, o), &mut els); }
@@ -256,7 +256,7 @@ impl Session {
             for one in &ids {
                 let Some(e) = els.iter().find(|e| &e.id == one) else { continue };
                 let (dx, dy) = (x.map_or(0., |x| x - e.x), y.map_or(0., |y| y - e.y));
-                for e in els.iter_mut().filter(|e| &e.id == one || e.container_id() == Some(one.as_str())) { fdl_core::board::mutate::mutate_element(e, |e| { e.x += dx; e.y += dy; }); }
+                for e in els.iter_mut().filter(|e| &e.id == one || e.container_id() == Some(one.as_str())) { fdl_core::api::board::mutate::mutate_element(e, |e| { e.x += dx; e.y += dy; }); }
             }
         }
         if let Some(l) = link {

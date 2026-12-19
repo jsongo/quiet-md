@@ -11,9 +11,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use fdl_core::model::BlockKind;
-use fdl_core::table::query::{self, Row};
-use fdl_core::table::{Base, Cond, DateRef, Field, FieldId, FieldType, Filter, FilterOp, RecId, SortBy, Stat, Table, TableId, TableRef, Value as Cell, View, ViewKind, csv, field, ops, sqlite};
+use fdl_core::api::doc::model::BlockKind;
+use fdl_core::api::table::query::{self, Row};
+use fdl_core::api::table::{Base, Cond, DateRef, Field, FieldId, FieldType, Filter, FilterOp, RecId, SortBy, Stat, Table, TableId, TableRef, Value as Cell, View, ViewKind, csv, field, ops, sqlite};
 use serde_json::{Value, json};
 
 use crate::blocks;

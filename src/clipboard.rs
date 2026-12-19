@@ -102,16 +102,132 @@ fn web_page(s: &str) -> Option<String> {
 /// chat input takes an HTML picture as nothing. Not with text: WeChat would
 /// send the picture and drop the text.
 pub fn copied(text: String, xml: String, blocks: &[fdl_core::model::Block]) -> gpui::ClipboardItem {
+    copied_in(text, xml, blocks, &crate::store::Store::active_dir())
+}
+
+/// [`copied`] with an explicit library root, for tests and callers with a known base directory.
+pub(crate) fn copied_in(text: String, xml: String, blocks: &[fdl_core::model::Block], dir: &std::path::Path) -> gpui::ClipboardItem {
     use fdl_core::clip_html::{blocks_to_html, cf_html, html_page};
-    let dir = crate::store::Store::active_dir();
     let s = gpui::ClipboardString::new(text).with_json_metadata(xml);
-    if let Some((bytes, mime)) = fdl_core::clip_html::picture_only(blocks, &dir) {
-        let format = match mime { "image/png" => gpui::ImageFormat::Png, "image/jpeg" => gpui::ImageFormat::Jpeg, "image/gif" => gpui::ImageFormat::Gif, "image/webp" => gpui::ImageFormat::Webp, _ => gpui::ImageFormat::Bmp };
+    if let Some((bytes, mime)) = fdl_core::clip_html::picture_only(blocks, dir) {
+        let (format, bytes) = match mime {
+            "image/png" => (gpui::ImageFormat::Png, bytes),
+            "image/jpeg" => (gpui::ImageFormat::Jpeg, bytes),
+            "image/gif" => (gpui::ImageFormat::Gif, bytes),
+            // WebP is not accepted by many paste targets (macOS WeChat/Word/Preview); transcode to PNG (#774).
+            "image/webp" => match webp_to_png(&bytes) {
+                Some(png) => (gpui::ImageFormat::Png, png),
+                None => (gpui::ImageFormat::Webp, bytes),
+            },
+            _ => (gpui::ImageFormat::Bmp, bytes),
+        };
         let entries = vec![gpui::ClipboardEntry::String(s), gpui::ClipboardEntry::Image(gpui::Image::from_bytes(format, bytes))];
         return gpui::ClipboardItem { entries };
     }
-    let html = blocks_to_html(blocks, &dir);
+    let html = blocks_to_html(blocks, dir);
     let html = if cfg!(target_os = "windows") { cf_html(&html) } else { html_page(&html) };
     let entries = vec![gpui::ClipboardEntry::String(s.with_html(html))];
     gpui::ClipboardItem { entries }
+}
+
+fn webp_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).ok()?;
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fdl_core::model::{Block, BlockKind, RichText};
+
+    fn tiny_png() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+        buf
+    }
+
+    fn tiny_webp() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255]));
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::WebP).unwrap();
+        buf
+    }
+
+    fn img_block(src: &str) -> Block {
+        Block::new(
+            BlockKind::Image { src: src.into(), src_kind: "src".into(), width: None, height: None, share: None, caption: None, crop: None },
+            RichText::default(),
+        )
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("quiet-clip-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &std::path::Path { &self.0 }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn copied_single_image_includes_png_and_internal_xml() {
+        let tmp = TempDir::new("png");
+        let assets = tmp.path().join(".assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let png = tiny_png();
+        std::fs::write(assets.join("a.png"), &png).unwrap();
+
+        let item = copied_in(String::new(), "<document><image src=\".assets/a.png\"/></document>".into(), &[img_block(".assets/a.png")], tmp.path());
+        assert_eq!(item.entries().len(), 2);
+        match &item.entries()[0] {
+            gpui::ClipboardEntry::String(s) => {
+                assert_eq!(s.metadata_json::<String>().as_deref(), Some("<document><image src=\".assets/a.png\"/></document>"));
+                assert!(s.html.is_none());
+            }
+            _ => panic!("expected String entry first"),
+        }
+        match &item.entries()[1] {
+            gpui::ClipboardEntry::Image(img) => {
+                assert_eq!(img.format, gpui::ImageFormat::Png);
+                assert_eq!(img.bytes(), png.as_slice());
+            }
+            _ => panic!("expected Image entry second"),
+        }
+    }
+
+    #[test]
+    fn copied_webp_transcodes_to_png_and_data_uri_works() {
+        use base64::Engine;
+        let tmp = TempDir::new("webp");
+        let assets = tmp.path().join(".assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("b.webp"), tiny_webp()).unwrap();
+
+        let item = copied_in(String::new(), "<document/>".into(), &[img_block(".assets/b.webp")], tmp.path());
+        assert!(matches!(&item.entries()[1], gpui::ClipboardEntry::Image(img) if img.format == gpui::ImageFormat::Png && img.bytes().starts_with(b"\x89PNG")));
+
+        let data_uri = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(tiny_png()));
+        let item = copied_in(String::new(), "<document/>".into(), &[img_block(&data_uri)], tmp.path());
+        assert!(matches!(&item.entries()[1], gpui::ClipboardEntry::Image(img) if img.format == gpui::ImageFormat::Png));
+    }
+
+    #[test]
+    fn copied_image_with_text_keeps_html_only() {
+        let tmp = TempDir::new("text");
+        let assets = tmp.path().join(".assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("c.png"), tiny_png()).unwrap();
+
+        let item = copied_in("hello".into(), "<document/>".into(), &[Block::text("hello"), img_block(".assets/c.png")], tmp.path());
+        assert_eq!(item.entries().len(), 1);
+        assert!(matches!(&item.entries()[0], gpui::ClipboardEntry::String(s) if s.html.is_some()));
+    }
 }

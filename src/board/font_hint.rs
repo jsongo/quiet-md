@@ -9,7 +9,7 @@
 use super::chrome::{self, style};
 use crate::design::{self, Button, ButtonSize};
 use crate::font_downloads::{self as fd, XIAOLAI};
-use crate::settings::tr;
+use crate::l10n::tr;
 use gpui::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;

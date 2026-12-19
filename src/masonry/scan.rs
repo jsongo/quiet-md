@@ -48,7 +48,7 @@ fn walk(dir: &Path, deep: bool, depth: usize, out: &mut Vec<Pic>) {
         if name.starts_with('.') || out.len() >= LIMIT { continue }
         let Ok(kind) = e.file_type() else { continue };
         if kind.is_dir() {
-            if deep && depth < 12 && !fdl_core::shown::skips_dir(name, parent, &names) { subdirs.push(e.path()); }
+            if deep && depth < 12 && !fdl_core::shown::skips_folder(&e.path(), name, parent, &names) { subdirs.push(e.path()); }
         } else if is_picture(name) && let Ok(meta) = e.metadata() {
             let path = e.path();
             let (w, h) = size_of(&path, &meta).unwrap_or((0, 0));

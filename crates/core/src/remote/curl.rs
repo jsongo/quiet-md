@@ -30,7 +30,7 @@ impl Http for CurlHttp {
         let dir = self.temp.clone().unwrap_or_else(crate::vfs::temp_dir);
         let id = uuid::Uuid::new_v4();
         let (body, head) = (dir.join(format!("quiet-curl-{id}.body")), dir.join(format!("quiet-curl-{id}.head")));
-        let out = (|| {
+        let out = (|| -> Result<_> {
             if let Some(b) = &req.body { private_file(&body, b)? }
             private_file(&head, b"")?;
             let config = config(&req, req.body.is_some().then_some(&*body), &head, self);

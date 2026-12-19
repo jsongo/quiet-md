@@ -31,7 +31,8 @@ build (about 30 MB, signed) as for Codex.
 ## Differences from Codex
 
 - `ui/message` drafts (`send: false`) are OpenAI's extension. In a host that does not advertise
-  `openai/message`, 问 Claude says the host did not take the draft instead of sending.
+  `openai/message`, a draft is not sent (the app no longer drafts: a selection goes into the model
+  context, which Claude keeps out of sight).
 - The thread / global entrypoints and @-mentions are Codex extensions; Claude ignores them.
 
 ## Development

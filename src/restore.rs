@@ -12,108 +12,32 @@
 //! within a session), the comments pane folded by hand in one page (a page opens with it as
 //! 编辑 › 评论栏 says, as within a session). The sidebar's width and its being hidden, the outline
 //! pinned open and the window's size and place were already kept.
-use crate::app::Workspace;
-use crate::quick_note::Frame;
-use gpui::*;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 
 /// How long the place stands still before it is written.
-const DELAY: std::time::Duration = std::time::Duration::from_millis(1000);
+pub(crate) const DELAY: std::time::Duration = std::time::Duration::from_millis(1000);
 /// The pages whose caret is kept, the most recent first.
 const CARETS_MAX: usize = 200;
 
 /// The sidebar as written down (`Settings::sidebar_tree`).
 #[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
-struct Tree {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] expanded: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] folded_tops: Vec<String>,
-    #[serde(default)] folded: [bool; 3],
-}
-
-impl Tree {
-    fn of(w: &Workspace) -> Tree {
-        // only what is still listed: a folder deleted or gone with its top-level folder isn't carried on
-        let mut expanded: Vec<String> = w.expanded.iter().filter(|id| w.entries.iter().any(|e| &e.id == *id)).cloned().collect();
-        let mut folded_tops: Vec<String> = w.folded_tops.iter().cloned().collect();
-        expanded.sort(); folded_tops.sort();
-        Tree { expanded, folded_tops, folded: w.folded }
-    }
+pub(crate) struct Tree {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub(crate) expanded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub(crate) folded_tops: Vec<String>,
+    #[serde(default)] pub(crate) folded: [bool; 3],
 }
 
 /// A caret written down in `carets`, the most recent first and at most `CARETS_MAX` of them.
-fn remember_caret(carets: &mut Vec<(String, [u32; 4])>, id: &str, at: Option<[u32; 4]>) {
+pub(crate) fn remember_caret(carets: &mut Vec<(String, [u32; 4])>, id: &str, at: Option<[u32; 4]>) {
     carets.retain(|(d, _)| d != id);
     if let Some(at) = at { carets.insert(0, (id.to_string(), at)); }
     carets.truncate(CARETS_MAX);
 }
 
 /// One number for a set, whatever its order (a `HashSet`'s changes from run to run).
-fn set_hash<'a>(items: impl Iterator<Item = &'a String>) -> u64 {
+pub(crate) fn set_hash<'a>(items: impl Iterator<Item = &'a String>) -> u64 {
     items.map(|s| { let mut h = std::hash::DefaultHasher::new(); s.hash(&mut h); h.finish() }).fold(0u64, |a, b| a.wrapping_add(b))
-}
-
-impl Workspace {
-    /// The main window's sidebar as it was left, back (`open_start`, before the page it starts on).
-    /// False when none was written (a first launch: the guides' folders open, the user's own stay
-    /// folded, as ever).
-    pub(crate) fn restore_tree(&mut self) -> bool {
-        if self.frame != Frame::Main || cfg!(target_family = "wasm") { return false }
-        let Some(tree) = self.store.settings().sidebar_tree.and_then(|v| serde_json::from_value::<Tree>(v).ok()) else { return false };
-        self.expanded = tree.expanded.into_iter().collect();
-        self.folded_tops = tree.folded_tops.into_iter().collect();
-        self.folded = tree.folded;
-        true
-    }
-
-    /// The caret written down for `id`, if any.
-    pub(crate) fn saved_caret(&self, id: &str) -> Option<[u32; 4]> {
-        self.store.settings().carets.into_iter().find(|(d, _)| d == id).map(|(_, c)| c)
-    }
-
-    /// Each frame: the place in front changed since the last frame is written down once it has stood
-    /// still a moment. The first frame only takes note, as does a window still listing its pages.
-    pub(crate) fn note_place(&mut self, cx: &mut Context<Self>) {
-        if self.tabs.window_closed || self.starting() { return }
-        let mut h = std::hash::DefaultHasher::new();
-        if let (Some(id), Some(ed)) = (&self.current, &self.editor) {
-            let e = ed.read(cx);
-            id.hash(&mut h);
-            e.scroll_top().map(|(ix, y)| (ix, y.to_bits())).hash(&mut h);
-            let s = e.core.sel;
-            (s.anchor.block.0, s.anchor.offset, s.head.block.0, s.head.offset).hash(&mut h);
-        }
-        if self.frame == Frame::Main {
-            (set_hash(self.expanded.iter()), set_hash(self.folded_tops.iter()), self.folded).hash(&mut h);
-        }
-        let now = h.finish();
-        let was = self.place_seen.replace(now);
-        if was.is_none() || was == Some(now) { return }
-        self.place_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DELAY).await;
-            let _ = this.update(cx, |w, cx| w.save_place(cx));
-        }));
-    }
-
-    /// The place written down now: the 阅读位置 and the caret of each page open (the tabs behind
-    /// too), and the main window's sidebar.
-    pub(crate) fn save_place(&mut self, cx: &mut Context<Self>) {
-        self.place_task = None;
-        if self.starting() { return }
-        // 阅读位置 (the library's: it goes with the page to the other devices)
-        for (id, ed) in self.parked_pages_open() { self.store.remember_scroll(&id, ed.read(cx).scroll_top()); }
-        if let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) { self.store.remember_scroll(&id, ed.read(cx).scroll_top()); }
-        self.flush_view_state();
-        // the caret and the sidebar (this computer's own)
-        let mut s = self.store.settings();
-        let before = (s.carets.clone(), s.sidebar_tree.clone());
-        let mut pages = self.parked_pages_open();
-        if let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) { pages.push((id, ed)); }
-        for (id, ed) in pages { let at = ed.read(cx).caret_place(); remember_caret(&mut s.carets, &id, at); }
-        if self.frame == Frame::Main && !self.tabs.window_closed && !self.entries.is_empty() { s.sidebar_tree = serde_json::to_value(Tree::of(self)).ok(); }
-        if (s.carets.clone(), s.sidebar_tree.clone()) == before { return }
-        if let Err(e) = self.store.save_settings(&s) { crate::logging::write(&format!("Could not save the window's place: {e:#}")); }
-    }
 }
 
 #[cfg(test)]

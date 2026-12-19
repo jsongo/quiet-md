@@ -55,7 +55,7 @@ pub struct CloudStatus {
     /// 管理空间, once asked for (desktop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<SpaceView>,
-    /// End-to-end encryption on this device (desktop; cloud-e2ee.md §6, §15).
+    /// The recovery code being entered for a folder still end-to-end encrypted (cloud-e2ee-removal.md).
     #[serde(default, skip_serializing_if = "E2ee::is_off")]
     pub e2ee: E2ee,
     /// 设置 › 同步's 云同步 switch is off (12-14, [`super::local::switched_off`]; signed out and not signing
@@ -64,90 +64,20 @@ pub struct CloudStatus {
     pub sync_off: bool,
 }
 
-/// End-to-end encryption as 设置 › 同步 shows it (cloud-e2ee.md §15: one quiet 端到端加密 and a lock, no
-/// warnings, nothing to fill in, never the word 密钥). Off: nothing shown.
+/// What is left of end-to-end encryption (cloud-e2ee-removal.md): a folder still encrypted that no device
+/// here holds the keys for asks for the recovery code in its 需要处理 row, and the dialog that takes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct E2ee {
-    pub on: bool,
-    /// This device doesn't have the account's keys yet: it waits for another's 允许 (`local::Keys::NeedsDevice`).
-    #[serde(default)]
-    pub waiting: bool,
-    /// The cloud folders encrypted end to end (library ids): a lock beside them.
-    #[serde(default)]
-    pub encrypted: Vec<String>,
-    /// The devices that can open them, this one first.
-    #[serde(default)]
-    pub devices: Vec<E2eeDevice>,
-    /// New devices asking to be let in (`local::Home::join_requests`): 允许… only while there is one.
-    #[serde(default)]
-    pub joins: Vec<E2eeJoin>,
-    /// A pairing under way, or how the last one ended.
-    #[serde(default)]
-    pub pairing: Option<Pairing>,
-    /// This device can show the recovery words (导出恢复码).
-    #[serde(default)]
-    pub recovery: bool,
-    /// Only this device can open the files and the system's sync holds no copy of the recovery key:
-    /// 导出恢复码 is suggested, once (until it is exported or waved away).
-    #[serde(default)]
-    pub remind: bool,
-    /// This device's own request to be let in, while it waits (a pairing id): a phone with the keys
-    /// scans `quietmd://allow?p=<id>` to answer it (the web client shows the code).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<String>,
-    /// The account has no device with the keys yet, and this one won't be the first (the web
-    /// client: its code comes from the server): Quiet on a computer or phone goes first.
-    #[serde(default)]
-    pub needs_app: bool,
-    /// The recovery password is on (设置 › 同步 › 端到端加密 › 高级, §6.4).
-    #[serde(default)]
-    pub password: bool,
-    /// 用恢复码找回 (or the password) under way: its dialog waits with a spinner.
+    /// 输入恢复码 under way: its dialog waits with a spinner.
     #[serde(default)]
     pub recovering: bool,
-    /// Why the last 用恢复码找回 didn't work (a mistyped code), for its dialog.
+    /// Why the last code didn't open the keys (mistyped, another account's), for its dialog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recover_error: Option<String>,
 }
 
 impl E2ee {
-    pub fn is_off(&self) -> bool { !self.on }
-}
-
-fn is_zero(n: &u64) -> bool { *n == 0 }
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct E2eeDevice {
-    pub id: String,
-    pub name: String,
-    pub here: bool,
-    /// How it came in when not let in by another device: `recovery`, `escrow` or `password` (shown, so a device
-    /// that came in another way stands out on the others).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub via: String,
-    /// When it was added (ms since 1970, the adding device's clock): two of one name told apart.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub since: u64,
-}
-
-/// A new device asking to be let in: its pairing, and when the service opened it (ms since 1970; the
-/// service's clock, not one the asking device names).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct E2eeJoin { pub id: String, pub since: u64 }
-
-/// A pairing (cloud-e2ee.md §6.3); `digits`: the four both screens show, once both sides have them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Pairing {
-    /// Letting in a new device that asked.
-    Allowing { digits: Option<String> },
-    /// This device asking to be let in.
-    Asking { digits: Option<String> },
-    /// Showing a QR code (`quietmd://pair?…`) for a new device to scan.
-    Showing { code: String, digits: Option<String> },
-    /// Done: the device let in (its name), or this one now in (empty).
-    Done(String),
-    /// Stopped, and why (said to the person).
-    Stopped(String),
+    pub fn is_off(&self) -> bool { !self.recovering && self.recover_error.is_none() }
 }
 
 /// Where the account's space goes: None while it is being asked; `busy`, the folder whose
@@ -223,7 +153,7 @@ pub enum Setup {
     /// clipboard when it comes back to the front, or it is pasted). `china`: this computer seems to be in
     /// mainland China, where workers.dev can't be reached, so a domain of one's own is asked for.
     Token { china: bool, #[serde(default, skip_serializing_if = "Option::is_none")] recover: Option<String> },
-    /// A server's address pasted alone, no key with it ([`super::local::Connection::address_only`]): what is
+    /// A server's address pasted alone, no key with it ([`super::local::address_only`]): what is
     /// missing and where to get it — 添加设备 on a device that's connected, else a new key made with the
     /// Cloudflare account it runs on (at once when this device kept that account's token: `cloudflare`).
     Address { base: String, #[serde(default)] cloudflare: bool },
@@ -284,7 +214,7 @@ pub enum SyncState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Phase { Checking, Uploading, Downloading, FirstUpload, FirstDownload, /** The folder's cloud copy being encrypted, by commits (cloud-e2ee.md §8). */ Encrypting }
+pub enum Phase { Checking, Uploading, Downloading, FirstUpload, FirstDownload, /** The folder's cloud copy made plaintext from end-to-end encrypted, by commits (cloud-e2ee-removal.md). */ #[serde(alias = "encrypting")] Converting }
 
 /// Why a folder needs the person, each with one sentence and one button in the interface.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

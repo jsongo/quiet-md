@@ -48,9 +48,9 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
         let Ok(t) = e.file_type() else { continue };
         if t.fs_is_dir() {
-            if name.starts_with('.') || crate::shown::skips_dir(&name, parent, &names) { continue }
+            if name.starts_with('.') || crate::shown::skips_folder(&e.path(), &name, parent, &names) { continue }
             walk(root, &e.path(), out);
-        } else if t.fs_is_file() && crate::shown::kind_of_name(&name).is_some() && let Ok(rel) = e.path().strip_prefix(root) {
+        } else if t.fs_is_file() && crate::doc_kind::kind_of_name(&name).is_some() && let Ok(rel) = e.path().strip_prefix(root) {
             out.push(rel.to_string_lossy().replace('\\', "/"))
         }
     }
@@ -88,7 +88,7 @@ pub struct AssetFile { pub name: String, pub path: std::path::PathBuf, pub bytes
 /// What `root`'s asset folder holds, the newest first: its pictures and the attachments in `files/<id>/`;
 /// not the 数据表 kept beside them nor SQLite's or the system's own files. Nothing is written.
 pub fn asset_files(root: &Path) -> Vec<AssetFile> {
-    let dir = crate::store::Store::assets_in(root);
+    let dir = crate::library_paths::assets_in(root);
     let mut out = vec![];
     // by path: the web's entries are its own type, not std's
     let mut take = |name: String, path: std::path::PathBuf| {
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn a_folder_lists_its_pictures_and_attachments() {
         let root = crate::vfs::TestDir::new("quiet-assets");
-        let assets = crate::store::Store::assets_in(&root);
+        let assets = crate::library_paths::assets_in(&root);
         std::fs::create_dir_all(assets.join("files/abc123")).unwrap();
         for (n, b) in [("a.png", 3), ("t.sqlite", 1), ("t.sqlite-wal", 1), (".DS_Store", 1), ("files/abc123/report.pdf", 5), ("files/abc123/.hidden", 1)] {
             std::fs::write(assets.join(n), vec![0u8; b]).unwrap();

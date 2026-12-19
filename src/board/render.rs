@@ -49,7 +49,7 @@ use gpui::*;
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
 #[path = "render_geom.rs"]
 mod geom;
@@ -656,10 +656,6 @@ fn paint_text(t: &dl::TextRun, d: &ElementDisplay, view: View, h: Hsla, window: 
 }
 
 pub const SVG_PREFIX: &str = "board-text/";
-static SVGS: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Default::default);
-
-/// The generated SVG at an asset path under `SVG_PREFIX`.
-pub fn svg_asset(path: &str) -> Option<Vec<u8>> { SVGS.lock().ok()?.get(path).cloned() }
 
 /// A line's glyph outlines as SVG path data, at local scene coordinates
 /// (color emoji have none and are left out).
@@ -710,12 +706,7 @@ fn text_sprite(t: &dl::TextRun, m: &GpuiMeasure) -> Option<(SharedString, [f64; 
         svg.push_str(&format!(r##"<path d="{d}" fill="#000"/>"##));
     }
     svg.push_str("</svg>");
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    svg.hash(&mut h);
-    let key = format!("{SVG_PREFIX}{:016x}.svg", h.finish());
-    if let Ok(mut s) = SVGS.lock() { s.entry(key.clone()).or_insert_with(|| svg.into_bytes()); }
-    Some((key.into(), r))
+    Some((crate::assets::generated(SVG_PREFIX, svg), r))
 }
 
 fn rotation_about(c: Point<Pixels>, angle: f32, scale: f32) -> TransformationMatrix {
@@ -736,7 +727,7 @@ fn paint_rotated_text(path: &SharedString, r: [f64; 4], d: &ElementDisplay, view
 /// decoded here once for data URLs.
 fn image_of(fd: &FileData, long: f32, data_images: &mut HashMap<String, Option<Arc<RenderImage>>>, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
     if let Some(p) = fd.path.as_deref().and_then(crate::store::image_path) {
-        if p.fs_exists() { return crate::editor::image::board_picture(&p, long, window, cx) }
+        if p.fs_exists() { return crate::pictures::board_picture(&p, long, window, cx) }
         // the web demo fetches it now; its arrival redraws the board
         if fdl_core::vfs::pending(&p) { return None }
     }
@@ -747,7 +738,7 @@ fn image_of(fd: &FileData, long: f32, data_images: &mut HashMap<String, Option<A
 /// A data URL's picture: a raster image, or an SVG (`image/svg+xml`, which
 /// excalidraw.com's scenes hold) drawn at its size, at most `cap` on the long edge.
 fn load_picture(bytes: &[u8], cap: u32) -> Option<image::DynamicImage> {
-    if crate::editor::image::is_svg(bytes) { return crate::editor::image::svg_pixels(bytes, cap).map(|(im, ..)| im); }
+    if crate::pictures::is_svg(bytes) { return crate::pictures::svg_pixels(bytes, cap).map(|(im, ..)| im); }
     image::load_from_memory(bytes).ok()
 }
 
@@ -866,7 +857,7 @@ fn source_of(fd: &FileData, cap: u32) -> Option<geom::Src> {
 
 fn decode_source(fd: &FileData, cap: u32) -> Option<geom::Src> {
     let im = match fd.path.as_deref().and_then(crate::store::image_path).filter(|p| p.fs_exists()) {
-        Some(p) => crate::editor::image::decode_rgba(&p, cap)?,
+        Some(p) => crate::pictures::decode_rgba(&p, cap)?,
         None => {
             use base64::Engine;
             let (_, b64) = fd.data_url.as_deref()?.split_once(";base64,")?;

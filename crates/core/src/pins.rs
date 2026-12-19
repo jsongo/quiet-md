@@ -5,7 +5,7 @@
 //! listed them (last changed first). A new pin goes on top, as in the Finder's sidebar and Notes:
 //! what was just pinned is what is about to be opened.
 
-use crate::board::fractional_index::{generate_key_between, generate_n_keys_between, validate_order_key};
+use crate::order_key::{generate_key_between, generate_n_keys_between, validate_order_key};
 use crate::store::{Entry, Meta};
 use std::cmp::Ordering;
 

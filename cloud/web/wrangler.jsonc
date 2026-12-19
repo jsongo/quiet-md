@@ -6,6 +6,12 @@
 // requests go on to the api Worker unchanged (the API_WORKER binding), so
 // they carry this site's session cookie.
 //
+// WEB_NEXT "1" (staging and prod, 12-16): the site's client is the new one (webapp/), from its own
+// Worker (NEXT: quiet-web-next, quiet-web-next-app-staging; webapp/apps/web/deploy/wrangler.app.jsonc,
+// deployed from feat/web-stack before this one); /sw.js then too, so browsers that had the GPUI
+// client move over. public/ keeps the GPUI build for tabs open from before. Back: WEB_NEXT "0" and
+// deploy, or `npx wrangler rollback <version> --name quiet-web`.
+//
 // It reads sessions from the shared D1 and does everything else through the
 // api Worker's `Internal` entrypoint (a service binding, never reachable
 // from the Internet). GOOGLE_WEB_CLIENT_ID is the "Quiet web" OAuth client
@@ -24,23 +30,23 @@
       "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com", "APPLE_SERVICES_ID": "com.s1dashu.quietmd.web" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api-dev", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api-dev" }],
-      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
+      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*"], "html_handling": "none" }
     },
     "staging": {
       "name": "quiet-web-staging",
       "routes": [{ "pattern": "staging.app.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com", "APPLE_SERVICES_ID": "com.s1dashu.quietmd.web", "PROXIED_BY": "https://quiet-web-next-staging.sidashu233.workers.dev" },
+      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com", "APPLE_SERVICES_ID": "com.s1dashu.quietmd.web", "PROXIED_BY": "https://quiet-web-next-staging.sidashu233.workers.dev", "WEB_NEXT": "1" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }],
-      "services": [{ "binding": "INTERNAL", "service": "quiet-api-staging", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api-staging" }],
-      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
+      "services": [{ "binding": "INTERNAL", "service": "quiet-api-staging", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api-staging" }, { "binding": "NEXT", "service": "quiet-web-next-app-staging" }],
+      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*"], "html_handling": "none" }
     },
     "prod": {
       "name": "quiet-web",
       "routes": [{ "pattern": "app.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com", "APPLE_SERVICES_ID": "com.s1dashu.quietmd.web" },
+      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com", "APPLE_SERVICES_ID": "com.s1dashu.quietmd.web", "WEB_NEXT": "1" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "2938eafe-1a50-4443-ad9a-808a9e66668c", "migrations_dir": "../migrations" }],
-      "services": [{ "binding": "INTERNAL", "service": "quiet-api", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api" }],
-      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
+      "services": [{ "binding": "INTERNAL", "service": "quiet-api", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api" }, { "binding": "NEXT", "service": "quiet-web-next" }],
+      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*"], "html_handling": "none" }
     }
   }
 }

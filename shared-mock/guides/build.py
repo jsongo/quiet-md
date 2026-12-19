@@ -23,7 +23,7 @@ seeds it with the English library's (`guides.rs`), so its images and covers
 must be ones the English guides bring along too.
 
 The output is a library in the current format (store::FORMAT, read from
-crates/core/src/store.rs; FORMAT 6, docs/FORMAT.md): folders on disk, each
+crates/core/src/library_paths.rs; FORMAT 6, docs/FORMAT.md): folders on disk, each
 document a file named after its title (store::file_name_for), links as paths
 relative to the file, and what the files cannot say in .quiet/meta/, as one
 device's shards. That device is DEVICE: the app seeds the library as this
@@ -40,7 +40,7 @@ assert len(args) == 1, __doc__
 out = Path(args[0]).resolve()
 NS = uuid.UUID("6f7c1e9a-9d0b-4a51-8c7e-2a1d3b4c5e6f")
 # The format the app writes; a new one needs its layout here first.
-FORMAT = int(re.search(r"^pub const FORMAT: u32 = (\d+);", (here.parents[1] / "crates/core/src/store.rs").read_text(), re.M).group(1))
+FORMAT = int(re.search(r"^pub const FORMAT: u32 = (\d+);", (here.parents[1] / "crates/core/src/library_paths.rs").read_text(), re.M).group(1))
 assert FORMAT == 6, f"store::FORMAT is {FORMAT}: teach build.py that layout (docs/FORMAT.md)"
 # The device folder in .quiet/meta/ the app renames to this computer's id (guides.rs).
 DEVICE = "guides"

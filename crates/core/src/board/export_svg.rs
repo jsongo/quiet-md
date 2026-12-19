@@ -51,10 +51,13 @@ pub struct SvgExportOpts<'a> {
     /// `exportScale`: the SVG's `width` and `height` times this (its
     /// `viewBox` stays the scene's), as `configExportDimension`.
     pub scale: f64,
+    /// The scene's rectangle to draw, `[x1, y1, x2, y2]`, in place of the elements' bounds and
+    /// padding (`quiet render --region`): what lies outside is cut off.
+    pub area: Option<[f64; 4]>,
 }
 
 impl Default for SvgExportOpts<'_> {
-    fn default() -> Self { SvgExportOpts { padding: DEFAULT_EXPORT_PADDING, background: "#ffffff".into(), paint_background: true, frames: RenderOpts::default(), image_href: None, dark: false, exporting_frame: None, scale: 1. } }
+    fn default() -> Self { SvgExportOpts { padding: DEFAULT_EXPORT_PADDING, background: "#ffffff".into(), paint_background: true, frames: RenderOpts::default(), image_href: None, dark: false, exporting_frame: None, scale: 1., area: None } }
 }
 
 /// `MAX_DECIMALS_FOR_SVG_EXPORT` rounding (`+n.toFixed(2)`).
@@ -263,7 +266,8 @@ pub fn export_to_svg(elements: &[Element], files: &BTreeMap<String, FileData>, m
         }
     }
     if live.is_empty() { b = [0., 0., 0., 0.]; }
-    let p = if frame.is_some() { 0. } else { opts.padding };
+    if let Some(a) = opts.area { b = a; }
+    let p = if frame.is_some() || opts.area.is_some() { 0. } else { opts.padding };
     let (w, h) = ((b[2] - b[0]).abs() + p * 2., (b[3] - b[1]).abs() + p * 2.);
     let offset = [-(b[0] - p), -(b[1] - p)];
 

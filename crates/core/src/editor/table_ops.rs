@@ -146,11 +146,11 @@ impl Core {
             marks.inline = Some(crate::docxml::to_inline(InlineKind::Equation(t.plain_text())));
             let n = t.len();
             let mut ins = RichText::default();
-            ins.push(super::core::EQUATION, marks);
+            ins.push(crate::model::EQUATION, marks);
             if let Some(t) = self.text_mut(*id) { t.replace(0..n, &ins); }
         }
         for p in [&mut self.sel.anchor, &mut self.sel.head] {
-            if ids.contains(&p.block) { p.offset = p.offset.min(super::core::EQUATION.len()); }
+            if ids.contains(&p.block) { p.offset = p.offset.min(crate::model::EQUATION.len()); }
         }
         ids.len()
     }
@@ -222,10 +222,12 @@ impl Core {
         if self.table(id).is_none() {
             return false;
         }
-        self.checkpoint(EditKind::Other);
-        let t = self.table_mut(id).unwrap();
-        f(t);
-        t.repair();
+        self.hinted(&[id], None, |c| {
+            c.checkpoint(EditKind::Other);
+            let t = c.table_mut(id).unwrap();
+            f(t);
+            t.repair();
+        });
         true
     }
 
@@ -442,8 +444,8 @@ impl Core {
     /// its cells are text in one style that has one (`table::fill::series`: numbers, 第1章, 周一 …; a
     /// bold 3, 4 goes on as a bold 5, #707), or with `Fill::Copy`, and otherwise repeats them, content,
     /// colour and alignment. Refused where a merged cell is in the way. The selection grows over the filled cells.
-    pub fn table_fill(&mut self, to: (usize, usize), mode: crate::table::fill::Fill) -> bool {
-        use crate::table::{fill, model as tm};
+    pub fn table_fill(&mut self, to: (usize, usize), mode: crate::table_model::fill::Fill) -> bool {
+        use crate::table_model::{self as tm, fill};
         let Some((id, r)) = self.cell_range() else { return false };
         let Some(t) = self.table(id) else { return false };
         let (nr, nc) = (t.rows.len(), t.ncols());
@@ -559,7 +561,7 @@ mod tests {
 
     #[test]
     fn a_range_dragged_by_its_corner_fills_on() {
-        use crate::table::fill::Fill;
+        use crate::table_model::fill::Fill;
         let (mut c, id) = core_with(4, 3);
         // 5, 7 down: numbers going up by 2
         { let t = c.table_mut(id).unwrap(); t.rows[0][0].blocks = vec![Block::text("5")]; t.rows[1][0].blocks = vec![Block::text("7")]; }
@@ -593,7 +595,7 @@ mod tests {
     /// table's bold, centred column too (they came out as 3, 4 again).
     #[test]
     fn one_cell_and_styled_numbers_fill_on() {
-        use crate::table::fill::Fill;
+        use crate::table_model::fill::Fill;
         let (mut c, id) = core_with(4, 3);
         let one = |r, col| CellSel { table: id, anchor: (r, col), head: (r, col), kind: CellSelKind::Range };
         { let t = c.table_mut(id).unwrap(); t.rows[0][0].blocks = vec![Block::text("4")]; t.rows[0][1].blocks = vec![Block::text("列表")]; }

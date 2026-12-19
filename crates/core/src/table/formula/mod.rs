@@ -11,7 +11,7 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
-use super::model::*;
+use crate::table_model::*;
 use funcs::F;
 use lex::{Lexed, Tok};
 

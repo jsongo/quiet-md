@@ -25,9 +25,6 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import org.holool.gpui.GpuiActivity
 import java.io.File
@@ -169,29 +166,6 @@ class QuietActivity : GpuiActivity() {
             }
             getSystemService(ShortcutManager::class.java)?.dynamicShortcuts = shortcuts
         }.onFailure { android.util.Log.w("Quiet", "shortcuts failed: $it") }
-    }
-
-    /**
-     * 扫码 (pairing a device for end-to-end encryption): Google's code scanner, its own camera screen
-     * with no permission asked. A `quietmd://` code scanned comes back as a link does (onNewIntent),
-     * as when the system camera opens one; anything else is let go. The two sentences are the app's,
-     * in its language: the scanner still downloading (first use), or failing.
-     */
-    fun scanQr(downloading: String, failed: String) {
-        runOnUiThread {
-            val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
-            GmsBarcodeScanning.getClient(this, options).startScan()
-                .addOnSuccessListener { code ->
-                    val v = code.rawValue ?: return@addOnSuccessListener
-                    if (v.startsWith("quietmd://", ignoreCase = true)) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(v), this, QuietActivity::class.java))
-                }
-                .addOnFailureListener {
-                    android.util.Log.w("Quiet", "scan failed: $it")
-                    // The scanner's screen comes from Google Play services on first use; until it has, say so.
-                    val waiting = (it as? com.google.mlkit.common.MlKitException)?.errorCode == com.google.mlkit.common.MlKitException.UNAVAILABLE || it.message?.contains("download", true) == true
-                    android.widget.Toast.makeText(this, if (waiting) downloading else failed, android.widget.Toast.LENGTH_LONG).show()
-                }
-        }
     }
 
     /** Where the top-level folders are (LibraryPlace), made if missing: src/android.rs makes it the Documents folder. */

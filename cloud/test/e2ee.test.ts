@@ -3,13 +3,22 @@
 // `encrypted_vectors_open_and_hold_no_plaintext`) goes up through the API, moves the head, comes
 // back through `/changes`, survives garbage collection; then everything the service keeps (R2,
 // the account's and the library's SQLite, D1) is searched for the plaintext it must not hold.
+import { createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import worker from "../api/src/index";
 import { P, decodeFramed, encodeBatch, encodeFramed, type Changes } from "../shared/api";
 
 const encodeBatchOf = (o: [string, Kind, Uint8Array][]) => encodeBatch(o);
 import { acceptable, introducedRefs, objectSha, parseEnvelope, type Kind } from "../shared/objects";
 import vectors from "../shared/e2ee-library.json";
 import { DAY, E, accountStub, call, commit, age, drain, eventually, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
+
+/** The hourly Cron, once. */
+async function cron() {
+  const ctx = createExecutionContext();
+  await worker.scheduled(createScheduledController({ scheduledTime: Date.now(), cron: "23 * * * *" }), E, ctx);
+  await waitOnExecutionContext(ctx);
+}
 
 const V2 = { [P.headers.protocol]: String(P.protocol) };
 const call2 = (t: string, method: string, path: string, body?: unknown) => call(t, method, path, body, V2);
@@ -255,6 +264,81 @@ describe("encrypted libraries", () => {
     const stored = await everything(user, lib);
     const enc = new TextEncoder();
     for (const s of vectors.secrets) expect(contains(stored, enc.encode(s)), s).toBe(false);
+  });
+
+  it("makes an encrypted library plaintext: its history as it was, older apps asked to update, never encrypted again", async () => {
+    const t = await signIn("decrypt@example.com");
+    const user = await userOf(t);
+    const lib = await sealedLibrary(t);
+    const [c1, c2] = vectors.commits;
+    expect((await push(t, lib, null, c1.commit, objs(c1))).status).toBe(200);
+    expect((await push(t, lib, c1.commit, c2.commit, objs(c2))).status).toBe(200);
+    // Its history copied in the clear, as the device that has the keys writes it.
+    const p1 = await commit(t, { "a.md": "one" }, null, 1764000000000);
+    const p2 = await commit(t, { "a.md": "two", "b.md": "b" }, p1, 1764000060000);
+    const body = { expect: c2.commit, commits: [p1, p2], times: [1764000000000, 1764000060000], name: "笔记" };
+    // An app before 0.2.14 (protocol 3) can't.
+    expect((await call(t, "POST", `/v1/libraries/${lib}/decrypt`, body, { [P.headers.protocol]: "3" })).status).toBe(426);
+    // Not while an app that encrypts (0.2.7–0.2.13) still syncs the account: it would encrypt it again, or stop.
+    const old = await signIn("decrypt@example.com");
+    expect((await call(old, "GET", "/v1/libraries", undefined, { [P.headers.protocol]: "3" })).status).toBe(200);
+    expect(((await (await call2(t, "GET", "/v1/me/old-apps")).json()) as any).old).toMatchObject([{ device_name: "Mac", platform: "macos" }]);
+    const refused = await call2(t, "POST", `/v1/libraries/${lib}/decrypt`, body);
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as any).error.code).toBe("old_apps");
+    // The recovery code typed on a device with none of its own forces it (here the stale head stops it next).
+    expect(((await (await call2(t, "POST", `/v1/libraries/${lib}/decrypt`, { ...body, expect: c1.commit, force: true })).json()) as any).error.code).toBe("head_moved");
+    // That app updated in place (its session speaks 4 now): on.
+    expect((await call(old, "GET", "/v1/libraries", undefined, V2)).status).toBe(200);
+    expect(((await (await call2(t, "GET", "/v1/me/old-apps")).json()) as any).old).toEqual([]);
+    // From a stale head: refused, nothing changed.
+    expect((await call2(t, "POST", `/v1/libraries/${lib}/decrypt`, { ...body, expect: c1.commit })).status).toBe(409);
+    // A chain that doesn't hang together: refused.
+    expect((await call2(t, "POST", `/v1/libraries/${lib}/decrypt`, { ...body, commits: [p2] })).status).toBe(400);
+    let r = await call2(t, "POST", `/v1/libraries/${lib}/decrypt`, body);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ commit: p2, seq: 4 });
+    const l = (await (await call2(t, "GET", `/v1/libraries/${lib}`)).json()) as any;
+    expect(l).toMatchObject({ name: "笔记", head: p2 });
+    // Its counts, which the service couldn't see while sealed.
+    expect(l.files).toBeGreaterThan(0);
+    expect(l.enc ?? "none").toBe("none");
+    const log = (await (await call2(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any;
+    expect(log.commits.map((c: any) => [c.commit, c.device_name, c.time])).toEqual([[p2, "Mac", 1764000060000], [p1, "Mac", 1764000000000]]);
+    const h = (await (await call2(t, "POST", `/v1/libraries/${lib}/history`, { path: "a.md" })).json()) as any;
+    expect(h.versions.length).toBe(2);
+    // Asked again (the answer lost): the same head.
+    r = await call2(t, "POST", `/v1/libraries/${lib}/decrypt`, body);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ commit: p2, seq: 4 });
+    // An older app is asked to update, can still see the folder is there; it can't encrypt it again.
+    expect((await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null }, { [P.headers.protocol]: "3", [P.headers.app]: "0.2.13/macos" })).status).toBe(426);
+    expect((await call(t, "GET", `/v1/libraries/${lib}`, undefined, { [P.headers.protocol]: "3" })).status).toBe(200);
+    // Its keys it may still read, as 0.2.13 does first (any failure there it takes for 已锁定), to reach the head and its 请更新.
+    const kr = await call(t, "GET", `/v1/libraries/${lib}/keys`, undefined, { [P.headers.protocol]: "3", [P.headers.app]: "0.2.13/macos" });
+    expect(kr.status).toBe(200);
+    expect(((await kr.json()) as any).keys.length).toBeGreaterThan(0);
+    expect((await call(t, "GET", `/v1/libraries/${lib}/head`, undefined, { [P.headers.protocol]: "3", [P.headers.app]: "0.2.13/macos" })).status).toBe(426);
+    expect((await call2(t, "POST", `/v1/libraries/${lib}/encrypt`, { expect: p2, commits: [c1.commit], meta: "bQ==", keys: [{ epoch: 1, box: "Kw==" }] })).status).toBe(400);
+    // An app that encrypts, back after the account was made plaintext, encrypts nothing of it again: asked to update.
+    const O = { [P.headers.protocol]: "3", [P.headers.app]: "0.2.13/macos" };
+    expect((await call(old, "POST", "/v1/libraries", { enc: "x1", format: P.format, keys: [{ epoch: 1, box: "Kw==" }] }, O)).status).toBe(426);
+    const fresh = await newLibrary(t, "新的");
+    expect((await call(old, "PUT", `/v1/libraries/${fresh}/keys`, { keys: [{ epoch: 1, box: "Kw==" }] }, O)).status).toBe(426);
+    // Syncs on in the clear; its keys are let go of, its sealed objects collected.
+    const p3 = await commit(t, { "a.md": "three", "b.md": "b" }, p2);
+    expect((await call2(t, "POST", `/v1/libraries/${lib}/head`, { expect: p2, commit: p3 })).status).toBe(200);
+    // Its keys are kept for older apps' 请更新, and go 35 days after it was made plaintext (the hourly Cron).
+    const keysLeft = async () => ((await E.DB.prepare("SELECT COUNT(*) AS n FROM library_keys WHERE library_id = ?").bind(lib).first()) as { n: number }).n;
+    await cron();
+    expect(await keysLeft()).toBeGreaterThan(0);
+    await E.DB.prepare("UPDATE libraries SET decrypted_at = ? WHERE id = ?").bind(Date.now() - 36 * DAY, lib).run();
+    await cron();
+    expect(await keysLeft()).toBe(0);
+    await age(user, 20 * 60_000);
+    await drain(user, gcDone);
+    const missing = ((await (await call2(t, "POST", "/v1/objects/missing", { shas: [c1.commit, c2.commit] })).json()) as any).missing;
+    expect(missing.sort()).toEqual([c1.commit, c2.commit].sort());
   });
 
   it("lets a folder being encrypted go past the space while both copies are up, and shows the copy apart from history", async () => {

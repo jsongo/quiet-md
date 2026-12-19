@@ -114,6 +114,68 @@ pub fn path_index(blocks: &[Block]) -> HashMap<BlockId, Path> {
     out
 }
 
+/// `Core::path`'s memo: each block's step from its parent, a path built only when asked for (an
+/// index of a million characters' blocks with a path each took ~3 ms to build, after every Enter),
+/// and the block the step is to.
+#[derive(Clone, Default)]
+struct Places { at: HashMap<BlockId, u32>, steps: Vec<(u32, Seg, BlockId)> }
+
+impl Places {
+    fn walk(&mut self, blocks: &[Block], up: u32, seg: &dyn Fn(usize) -> Seg, fresh: bool) {
+        for (i, b) in blocks.iter().enumerate() {
+            self.steps.push((up, seg(i), b.id));
+            let me = self.steps.len() as u32;
+            self.walk(&b.children, me, &Seg::Child, fresh);
+            if let BlockKind::Table(t) = &b.kind {
+                for (r, row) in t.rows.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() { self.walk(&cell.blocks, me, &move |k| Seg::Cell(r, c, k), fresh) }
+                }
+            }
+            if fresh { self.at.insert(b.id, me - 1); } else { self.at.entry(b.id).or_insert(me - 1); }
+        }
+    }
+
+    fn fill(&mut self, blocks: &[Block]) {
+        self.at.clear();
+        self.steps.clear();
+        self.walk(blocks, 0, &Seg::Child, false);
+    }
+
+    /// After an edit of the top-level blocks `range` (as they are now), the blocks in them indexed
+    /// again, the others staying (those after found where they moved to, `find`): the block an
+    /// Enter made looked up without searching the page or indexing it all again.
+    fn refresh(&mut self, blocks: &[Block], range: std::ops::Range<usize>) {
+        if self.at.is_empty() { return }
+        // the steps no longer used piling up: indexed again when next needed
+        if self.steps.len() > 2 * self.at.len() + 4096 { self.at.clear(); self.steps.clear(); return }
+        let k = range.start;
+        self.walk(&blocks[range], 0, &move |i| Seg::Child(k + i), true);
+    }
+
+    /// `id`'s path in `blocks`, also when the top-level block holding it has moved a little since
+    /// the index was made (blocks added or removed before it: an Enter above).
+    fn find(&self, blocks: &[Block], id: BlockId) -> Option<Path> {
+        let (mut p, top) = self.get(id)?;
+        if block_at(blocks, &p).is_some_and(|b| b.id == id) { return Some(p) }
+        let Some(Seg::Child(i)) = p.first().copied() else { return None };
+        let j = (1..=64).flat_map(|d| [i.checked_sub(d), Some(i + d)]).flatten().find(|j| blocks.get(*j).is_some_and(|b| b.id == top))?;
+        p[0] = Seg::Child(j);
+        block_at(blocks, &p).is_some_and(|b| b.id == id).then_some(p)
+    }
+
+    /// The path as indexed, and the top-level block it starts from.
+    fn get(&self, id: BlockId) -> Option<(Path, BlockId)> {
+        let mut i = *self.at.get(&id)? as usize;
+        let mut p = vec![];
+        loop {
+            let (up, s, b) = self.steps[i];
+            p.push(s);
+            if up == 0 { p.reverse(); return Some((p, b)) }
+            i = up as usize - 1;
+        }
+    }
+}
+
 /// Whether a block is one of `ids` or nested inside one of them.
 fn inside_of(paths: HashMap<BlockId, Path>, ids: &[BlockId]) -> impl Fn(BlockId) -> bool + use<> {
     let set: HashSet<Path> = ids.iter().filter_map(|id| paths.get(id)).cloned().collect();
@@ -190,6 +252,15 @@ pub fn siblings_at<'a>(blocks: &'a [Block], path: &[Seg]) -> Option<(&'a [Block]
 }
 
 /// `siblings_at` for writing.
+/// Where two steps from the same parent lead in the list they share, if they do.
+fn same_list(a: Seg, b: Seg) -> Option<(usize, usize)> {
+    match (a, b) {
+        (Seg::Child(i), Seg::Child(j)) => Some((i, j)),
+        (Seg::Cell(r, c, i), Seg::Cell(r2, c2, j)) if (r, c) == (r2, c2) => Some((i, j)),
+        _ => None,
+    }
+}
+
 pub fn container_mut<'a>(blocks: &'a mut Vec<Block>, path: &[Seg]) -> Option<(&'a mut Vec<Block>, usize)> {
     if path.len() == 1 {
         let Seg::Child(i) = path[0] else { return None };
@@ -233,8 +304,28 @@ fn with_index(s: Seg, i: usize) -> Seg {
 
 pub fn units(doc: &Document) -> Vec<Unit> {
     let mut out = vec![Unit { id: TITLE, text: true, scope: None }];
-    fn walk(blocks: &[Block], scope: Option<BlockId>, out: &mut Vec<Unit>) {
-        let mut hide_below: Option<u8> = None;
+    units_walk(&doc.blocks, None, &mut out, None);
+    out
+}
+
+/// Whether the top-level blocks after `before` are hidden under a folded heading, and up to which
+/// level: the headings before, back to one of the first level.
+fn folded_over(before: &[Block]) -> Option<u8> {
+    let (mut hide, mut stop) = (None, u8::MAX);
+    for b in before.iter().rev() {
+        if let BlockKind::Heading { level, .. } = b.kind && level < stop {
+            if b.folded { hide = Some(level) }
+            stop = level;
+            if stop <= 1 { break }
+        }
+    }
+    hide
+}
+
+/// `units` of `blocks`, `hide`: hidden under a folded heading of that level to start with.
+fn units_walk(blocks: &[Block], scope: Option<BlockId>, out: &mut Vec<Unit>, hide: Option<u8>) {
+    fn walk(blocks: &[Block], scope: Option<BlockId>, out: &mut Vec<Unit>, hide: Option<u8>) {
+        let mut hide_below: Option<u8> = hide;
         for b in blocks {
             // Folded headings hide following siblings until a heading of the
             // same or higher level.
@@ -252,14 +343,14 @@ pub fn units(doc: &Document) -> Vec<Unit> {
                     hide_below = Some(level);
                 }
                 if !b.folded {
-                    walk(&b.children, scope, out);
+                    walk(&b.children, scope, out, None);
                 }
             } else if b.kind.is_container() {
-                walk(&b.children, scope, out);
+                walk(&b.children, scope, out, None);
             } else if let BlockKind::Table(t) = &b.kind {
                 for row in &t.rows {
                     for cell in row {
-                        walk(&cell.blocks, Some(b.id), out);
+                        walk(&cell.blocks, Some(b.id), out, None);
                     }
                 }
             } else {
@@ -267,8 +358,7 @@ pub fn units(doc: &Document) -> Vec<Unit> {
             }
         }
     }
-    walk(&doc.blocks, None, &mut out);
-    out
+    walk(blocks, scope, out, hide)
 }
 
 pub fn prev_grapheme(s: &str, offset: usize) -> usize {
@@ -368,22 +458,63 @@ fn cjk(c: char) -> bool {
 
 #[derive(Clone)]
 struct Snapshot {
-    doc: Document,
+    doc: Kept,
     sel: Selection,
-    /// Rough heap size of `doc`, for the undo budget.
+    /// Rough heap size of what `doc` doesn't share with the step before it, for the undo budget.
     bytes: usize,
+    /// The `generation` the document was `doc` at, when known: `copy` starts from it.
+    generation: Option<u64>,
 }
+
+/// A step of the history to change in place: no longer the document as it was at its generation.
+fn unshared(s: &mut std::sync::Arc<Snapshot>) -> &mut Snapshot {
+    let s = std::sync::Arc::make_mut(s);
+    s.generation = None;
+    s
+}
+
+/// `Core::copy`: what a copy of the document starts from, and the text typed in since.
+pub struct DocCopy { base: CopyBase, texts: Vec<(Option<Path>, BlockId, RichText)> }
+
+enum CopyBase { Own(Document), Shared(std::sync::Arc<Snapshot>) }
+
+impl DocCopy {
+    /// The document as it was when `Core::copy` was called. None if what it started from is not
+    /// as `copy` found it (never so: then the document is saved from itself).
+    pub fn make(self) -> Option<Document> {
+        let mut doc = match self.base { CopyBase::Own(d) => d, CopyBase::Shared(s) => s.doc.to_doc() };
+        for (p, id, text) in self.texts {
+            match p {
+                None => doc.title = text,
+                Some(p) => { let b = block_at_mut(&mut doc.blocks, &p).filter(|b| b.id == id)?; b.text = text; }
+            }
+        }
+        Some(doc)
+    }
+}
+
+/// `Core::start_copy`: the document as of `generation`, its top-level blocks copied up to `next`.
+pub struct SlowCopy { generation: u64, next: usize, doc: Document }
+
+impl SlowCopy {
+    /// What was copied so far, to be freed where the caller says.
+    pub fn into_doc(self) -> Document { self.doc }
+}
+
+/// What `Core::copy_some` came to.
+pub enum Copying { Done(DocCopy), More(SlowCopy), Changed(Document) }
 
 /// The undo history keeps at most this many steps …
 const UNDO_STEPS: usize = 500;
-/// … and roughly this much memory (every step is a whole document), but
+/// … and roughly this much memory (what each step doesn't share with the one before it), but
 /// never fewer than `UNDO_MIN_STEPS` steps however long the document.
 const UNDO_BYTES: usize = 256 << 20;
 const UNDO_MIN_STEPS: usize = 20;
 
-fn doc_bytes(doc: &Document) -> usize {
-    let mut n = doc.title.text.len();
-    doc.for_each_block(|b| {
+/// Rough heap size of a top-level block and what it holds.
+fn block_bytes(b: &Block) -> usize {
+    let mut n = 0;
+    each_block(std::slice::from_ref(b), &mut |b| {
         n += std::mem::size_of::<Block>() + b.text.text.len() + b.text.runs.len() * std::mem::size_of::<crate::model::Run>();
         if let BlockKind::Raw { xml, .. } = &b.kind {
             n += xml.len();
@@ -391,21 +522,139 @@ fn doc_bytes(doc: &Document) -> usize {
         // A board is shared between snapshots until it changes; counted once
         // per snapshot all the same (a rough budget).
         if let BlockKind::Board(bd) = &b.kind {
-            n += bd.elements.len() * std::mem::size_of::<crate::board::types::Element>();
+            n += bd.elements.len() * std::mem::size_of::<crate::board_model::types::Element>();
         }
     });
     n
 }
 
-impl Snapshot {
-    fn new(doc: Document, sel: Selection) -> Self {
-        let bytes = doc_bytes(&doc);
-        Snapshot { doc, sel, bytes }
+/// A document without its blocks.
+fn head_of(d: &Document) -> Document {
+    Document { title: d.title.clone(), icon: d.icon.clone(), cover: d.cover.clone(), props: d.props.clone(), comments: d.comments.clone(), blocks: vec![] }
+}
+
+/// A document as a step of the history keeps it: its top-level blocks shared with the steps around
+/// it that have them as they are, so recording a step of a long document copies only the blocks
+/// changed since the step before (Enter in a million characters copied them all, 13–30 ms).
+#[derive(Clone, Default)]
+struct Kept { head: Document, blocks: Vec<std::sync::Arc<Block>> }
+
+/// Where `was` has `now`'s top-level blocks as they are: the first `a` of each and the last from
+/// `n` of `now` and from `w` of `was` (an edit is mostly in one place), and between those, for each
+/// of `now`'s, the one of `was` with its id if it is as it was (a move).
+struct Same { a: usize, n: usize, w: usize, mid: Vec<Option<usize>> }
+
+/// `only` (`Core::hinted`): the blocks of `was` that may differ from those of `now` with their ids,
+/// and how many of `was` come before the first of them and after the last, which are as they were
+/// (not looked at: reading each of a million characters' 14,000 blocks took a frame ~2 ms, their
+/// memory cold).
+fn same_blocks(now: &[Block], was: &[std::sync::Arc<Block>], only: Option<(&[BlockId], usize, usize)>) -> Same {
+    let same = |i: usize, j: usize| now[i].id == was[j].id && (only.is_some_and(|o| !o.0.contains(&was[j].id)) || now[i] == *was[j]);
+    let (mut a, mut n, mut w) = (0, now.len(), was.len());
+    // the blocks either side where they are said to be: those next to the edit in their places
+    if let Some((_, before, after)) = only && before + after <= w && before + after <= n
+        && (before == 0 || now[before - 1].id == was[before - 1].id)
+        && (after == 0 || now[n - after].id == was[w - after].id)
+    {
+        (a, n, w) = (before, n - after, w - after);
+    }
+    while a < n && a < w && same(a, a) { a += 1 }
+    while n > a && w > a && same(n - 1, w - 1) { n -= 1; w -= 1 }
+    let mut mid = vec![None; n - a];
+    if n > a && w > a {
+        let ids: HashMap<BlockId, usize> = (a..w).map(|j| (was[j].id, j)).collect();
+        for (i, o) in (a..n).zip(mid.iter_mut()) {
+            if let Some(&j) = ids.get(&now[i].id) && (only.is_some_and(|o| !o.0.contains(&now[i].id)) || now[i] == *was[j]) { *o = Some(j) }
+        }
+    }
+    Same { a, n, w, mid }
+}
+
+impl Kept {
+    /// `doc` kept, sharing with `like` the top-level blocks it has as they are; with the bytes copied.
+    fn of(doc: &Document, like: Option<&Kept>, same: Option<&Same>) -> (Kept, usize) {
+        let mut bytes = doc.title.text.len() + doc.blocks.len() * std::mem::size_of::<usize>();
+        let mut copy = |b: &Block| { bytes += block_bytes(b); std::sync::Arc::new(b.clone()) };
+        let blocks = match like {
+            None => doc.blocks.iter().map(copy).collect(),
+            Some(k) => {
+                let found;
+                let Same { a, n, w, mid } = match same { Some(s) => s, None => { found = same_blocks(&doc.blocks, &k.blocks, None); &found } };
+                let mut out = Vec::with_capacity(doc.blocks.len());
+                out.extend_from_slice(&k.blocks[..*a]);
+                out.extend(doc.blocks[*a..*n].iter().zip(mid).map(|(b, j)| j.map_or_else(|| copy(b), |j| k.blocks[j].clone())));
+                out.extend_from_slice(&k.blocks[*w..]);
+                out
+            }
+        };
+        (Kept { head: head_of(doc), blocks }, bytes)
+    }
+
+    /// A copy of the document kept.
+    fn to_doc(&self) -> Document {
+        Document { blocks: self.blocks.iter().map(|b| (**b).clone()).collect(), ..head_of(&self.head) }
+    }
+
+    /// Undo and redo: `now` traded for the document kept here, its blocks `now` has as they are
+    /// staying rather than copied; and `now` kept, sharing those with this step, with the bytes it
+    /// adds. The icon, the threads and folding stay as `now` has them: they aren't undone.
+    fn trade(&self, mut now: Document) -> (Document, Kept, usize) {
+        let Same { a, n, w, mid } = same_blocks(&now.blocks, &self.blocks, None);
+        let middle: Vec<Block> = now.blocks.drain(a..n).collect();
+        // A block's id is in one top-level block of each document: those copied over take their
+        // folding from the ones not staying.
+        let mut folded = HashMap::default();
+        for (b, j) in middle.iter().zip(&mid) {
+            if j.is_none() { each_block(std::slice::from_ref(b), &mut |b| { folded.insert(b.id, b.folded); }) }
+        }
+        let mut bytes = now.title.text.len() + (now.blocks.len() + middle.len()) * std::mem::size_of::<usize>();
+        let mut staying: Vec<Option<Block>> = vec![None; w - a];
+        let mut kept = Vec::with_capacity(now.blocks.len() + middle.len());
+        kept.extend_from_slice(&self.blocks[..a]);
+        for (b, j) in middle.into_iter().zip(mid) {
+            kept.push(match j {
+                Some(j) => { staying[j - a] = Some(b); self.blocks[j].clone() }
+                None => { bytes += block_bytes(&b); std::sync::Arc::new(b) }
+            });
+        }
+        kept.extend_from_slice(&self.blocks[w..]);
+        let back = self.blocks[a..w].iter().zip(staying).map(|(k, b)| b.unwrap_or_else(|| {
+            let mut b = (**k).clone();
+            each_block_mut(std::slice::from_mut(&mut b), &mut |b| if let Some(f) = folded.get(&b.id) { b.folded = *f });
+            b
+        }));
+        now.blocks.splice(a..a, back);
+        let h = &self.head;
+        let doc = Document { title: h.title.clone(), icon: now.icon.clone(), cover: h.cover.clone(), props: h.props.clone(), comments: now.comments.clone(), blocks: std::mem::take(&mut now.blocks) };
+        (doc, Kept { head: now, blocks: kept }, bytes)
+    }
+
+    /// Every block, as `Document::for_each_block`.
+    fn each(&self, f: &mut dyn FnMut(&Block)) {
+        for b in &self.blocks { each_block(std::slice::from_ref(&**b), f) }
     }
 }
 
-/// The object replacement character standing for an equation.
-pub const EQUATION: &str = "\u{fffc}";
+/// `f` on the top-level blocks of `steps` that `touches` says it changes (outside the history: a
+/// relinked picture, a thread's anchors), each once however many steps share it (`done`, by
+/// the block shared: what it was, what it is now). Whether any changed.
+type Done = HashMap<usize, (std::sync::Arc<Block>, Option<std::sync::Arc<Block>>)>;
+fn edit_steps<'a>(steps: impl Iterator<Item = &'a mut std::sync::Arc<Snapshot>>, done: &mut Done, touches: &dyn Fn(&Block) -> bool, f: &mut dyn FnMut(&mut Block)) -> bool {
+    let mut hit = false;
+    for s in steps {
+        let new: Vec<(usize, std::sync::Arc<Block>)> = s.doc.blocks.iter().enumerate().filter_map(|(i, b)| {
+            let (_, n) = done.entry(std::sync::Arc::as_ptr(b) as usize).or_insert_with(|| {
+                (b.clone(), touches(b).then(|| { let mut n = (**b).clone(); f(&mut n); std::sync::Arc::new(n) }))
+            });
+            n.clone().map(|n| (i, n))
+        }).collect();
+        if new.is_empty() { continue }
+        hit = true;
+        let k = &mut unshared(s).doc;
+        for (i, n) in new { k.blocks[i] = n }
+    }
+    hit
+}
 
 /// A plain paragraph's first-line indent: two full-width spaces kept as body
 /// text, so Markdown, reading mode and export all show the same thing.
@@ -420,39 +669,13 @@ pub enum EditKind {
     Other,
 }
 
-/// Block-selection mode: blocks from `anchor` to `head` in visible order.
-/// The icon is file-level meta, and folding is not undoable:
-/// undo and redo keep both as they are now instead of the snapshot's.
-fn keep_outside_history(now: &Document, restored: &mut Document) {
-    restored.icon = now.icon.clone();
-    // 评论: threads aren't undone (their anchors are text, and are).
-    restored.comments = now.comments.clone();
-    let mut folded = HashMap::default();
-    now.for_each_block(|b| {
-        folded.insert(b.id, b.folded);
-    });
-    // Of the blocks in table cells only code blocks fold.
-    fn walk(blocks: &mut [Block], folded: &HashMap<BlockId, bool>) {
-        for b in blocks {
-            if let Some(f) = folded.get(&b.id) {
-                b.folded = *f;
-            }
-            walk(&mut b.children, folded);
-            if let BlockKind::Table(t) = &mut b.kind {
-                t.rows.iter_mut().flatten().for_each(|cell| walk(&mut cell.blocks, folded));
-            }
-        }
-    }
-    walk(&mut restored.blocks, &folded);
-}
-
 /// Puts thread `id`'s anchor on `anchors` (block, range, the words there when
 /// it was made) in `doc`: an undo step's version of a block whose words moved
 /// gets the nearest place they are now, one without them gets nothing.
 /// A deleted thread kept for 撤销 (`Core::comment_snapshot`).
 #[derive(Clone, Debug)]
 pub struct RemovedComment {
-    pub thread: crate::comments::Thread,
+    pub thread: crate::model::Thread,
     at: usize,
     anchors: Vec<(BlockId, Option<Range<usize>>, String)>,
     /// Each undo then redo step's anchors, for a history still `depth` deep.
@@ -461,17 +684,19 @@ pub struct RemovedComment {
 }
 
 /// Where thread `id` is anchored in `doc`, as `mark_comment` takes it.
-fn comment_anchors(doc: &Document, id: &str) -> Vec<(BlockId, Option<Range<usize>>, String)> {
+fn comment_anchors(each: &mut dyn FnMut(&mut dyn FnMut(&Block)), id: &str) -> Vec<(BlockId, Option<Range<usize>>, String)> {
+    let spans: Vec<_> = crate::comments::spans_of(each).into_iter().filter(|s| s.id == id).collect();
+    let want: HashSet<BlockId> = spans.iter().map(|s| s.block).collect();
     let mut words: HashMap<BlockId, String> = HashMap::default();
-    doc.for_each_block(|b| { words.insert(b.id, b.text.text.clone()); });
-    crate::comments::spans(doc).into_iter().filter(|s| s.id == id).map(|s| {
+    if !want.is_empty() { each(&mut |b| if want.contains(&b.id) { words.insert(b.id, b.text.text.clone()); }) }
+    spans.into_iter().map(|s| {
         let w = s.range.as_ref().and_then(|r| words.get(&s.block).and_then(|t| t.get(r.clone()))).unwrap_or_default().to_string();
         (s.block, s.range, w)
     }).collect()
 }
 
-fn mark_comment(doc: &mut Document, id: &str, anchors: &[(BlockId, Option<Range<usize>>, String)]) {
-    doc.for_each_block_mut(|b| {
+fn mark_comment(blocks: &mut [Block], id: &str, anchors: &[(BlockId, Option<Range<usize>>, String)]) {
+    each_block_mut(blocks, &mut |b| {
         for (bid, r, words) in anchors {
             if *bid != b.id { continue }
             match r {
@@ -486,6 +711,13 @@ fn mark_comment(doc: &mut Document, id: &str, anchors: &[(BlockId, Option<Range<
             }
         }
     });
+}
+
+/// Whether `b` or a block in it is one of `ids`.
+fn holds(b: &Block, ids: &[BlockId]) -> bool {
+    let mut n = false;
+    each_block(std::slice::from_ref(b), &mut |b| n |= ids.contains(&b.id));
+    n
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -525,7 +757,7 @@ pub struct Core {
     pub generation: u64,
     /// `find_path` memo. Entries are checked against the tree on use, so
     /// edits never need to invalidate it; a stale entry triggers a rebuild.
-    paths: RefCell<HashMap<BlockId, Path>>,
+    paths: RefCell<Places>,
     /// Memo hits since the last rebuild.
     path_hits: Cell<u32>,
     /// [`Core::reminders`] as of a `generation`.
@@ -547,6 +779,45 @@ pub struct Core {
     typed_in_equation: Option<Pos>,
     /// An open edit group (`begin_group`): its edits are one undo step.
     group: EditGroup,
+    /// The blocks whose text alone changed since some generation (`text_edits_since`).
+    text_edits: TextEdits,
+    diff: DiffMemo,
+    /// `hinted`: the edit at a generation (the history's newest step) and the one it made, and the only
+    /// top-level blocks there it may have changed (others it may have added, removed or moved).
+    /// With how many top-level blocks came before the first of those and after the last.
+    hint: Option<(u64, u64, Vec<BlockId>, usize, usize)>,
+    /// In a `hinted` edit, the top-level blocks it named (`normalize` looks only around them).
+    /// With where the first of them was and how many top-level blocks there were (`path` looks for
+    /// the blocks the edit makes around them).
+    scope: Option<(Vec<BlockId>, usize, usize)>,
+}
+
+/// Typing's trail: from generation `.0` to `.1`, nothing changed but the text of these blocks
+/// (the title as `TITLE`) — none added, removed, moved, refolded or turned into another kind. Any
+/// other change moves the generation past `.1` without extending it, which ends the trail; a
+/// copy of the `Core` starts without one (its generations are its own from then on).
+#[derive(Default)]
+struct TextEdits(Option<(u64, u64, Vec<BlockId>)>);
+
+impl Clone for TextEdits {
+    fn clone(&self) -> Self { TextEdits(None) }
+}
+
+/// What changed in the document since a generation (`Core::changes_since`): `ids`, the blocks added or
+/// changed, at any level (with all they hold; a block whose children changed among them; the title as
+/// `TITLE`), and `gone`, the blocks removed — nothing else. Only the text of `ids` unless `shape`; the
+/// other blocks in the order they were but `moved`, blocks as they were that may have changed places
+/// (with all they hold); `headings` when `shape` and a heading is among `ids` or `gone`, as it is now or
+/// was, or the headings are in another order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes { pub ids: Vec<BlockId>, pub gone: Vec<BlockId>, pub shape: bool, pub moved: Vec<BlockId>, pub headings: bool }
+
+/// `Core::diff` as of a generation and the history step it compared with (a copy of the Core keeps none).
+#[derive(Default)]
+struct DiffMemo(RefCell<Option<((u64, usize), Option<std::sync::Arc<(Same, Changes)>>)>>);
+
+impl Clone for DiffMemo {
+    fn clone(&self) -> Self { DiffMemo::default() }
 }
 
 /// 设置 › 编辑: how typing behaves, set by the view from the preferences.
@@ -616,6 +887,10 @@ impl Core {
             typing: Typing::default(),
             typed_in_equation: None,
             group: EditGroup(None),
+            text_edits: TextEdits::default(),
+            diff: DiffMemo::default(),
+            hint: None,
+            scope: None,
         }
     }
 
@@ -644,11 +919,20 @@ impl Core {
     /// Path of block `id` (cf. `find_path`), answered from the memo when
     /// its entry still points at the block.
     pub fn path(&self, id: BlockId) -> Option<Path> {
-        if let Some(p) = self.paths.borrow().get(&id)
-            && block_at(&self.doc.blocks, p).is_some_and(|b| b.id == id)
-        {
+        if let Some(p) = self.paths.borrow().find(&self.doc.blocks, id) {
             self.path_hits.set(self.path_hits.get().saturating_add(1));
-            return Some(p.clone());
+            return Some(p);
+        }
+        // In an edit that says where it acts (`hinted`): a block it made, among the top-level blocks
+        // from a little before where it acts to a little after, those it added included (the page
+        // searched, or indexed again, took a paste ~2 ms in a million characters)
+        if let Some((_, lo, len)) = &self.scope {
+            let n = self.doc.blocks.len();
+            let (a, b) = (lo.saturating_sub(2), (lo + 4 + (n.max(*len) - len) + self.scope.as_ref().map_or(0, |s| s.0.len())).min(n));
+            if let Some(mut p) = find_path(&self.doc.blocks[a..b], id) {
+                if let Some(Seg::Child(k)) = p.first_mut() { *k += a }
+                return Some(p);
+            }
         }
         // A rebuild costs many searches. When the last one went stale before
         // it paid off (a loop restructuring the tree at every step), search
@@ -658,14 +942,17 @@ impl Core {
             self.path_misses.set((misses + 1, need));
             return find_path(&self.doc.blocks, id);
         }
-        let need = if self.path_hits.get() < 64 { (need * 2).min(1 << 16) } else { 1 };
+        // (a few searches, ~0.15 ms each in a million characters, before a rebuild, ~0.35 ms: the
+        // block an Enter made is looked up once or twice)
+        let need = if self.path_hits.get() < 64 { (need * 2).min(1 << 16) } else { 4 };
         self.path_misses.set((0, need));
-        *self.paths.borrow_mut() = path_index(&self.doc.blocks);
+        self.paths.borrow_mut().fill(&self.doc.blocks);
         self.path_hits.set(0);
-        self.paths.borrow().get(&id).cloned()
+        self.paths.borrow().get(id).map(|(p, _)| p)
     }
 
     pub fn text_mut(&mut self, id: BlockId) -> Option<&mut RichText> {
+        self.generation += 1;
         if id == TITLE {
             return Some(&mut self.doc.title);
         }
@@ -722,6 +1009,32 @@ impl Core {
         }
     }
 
+    /// The units of the top-level blocks around the one holding `id`, as `units` has them: at least
+    /// one before that block's and one after, where there are (listing the page's took a ↑ / ↓ ~3 ms
+    /// in a million characters).
+    pub fn units_near(&self, id: BlockId) -> Vec<Unit> {
+        let (n, blocks) = (self.doc.blocks.len(), &self.doc.blocks);
+        let k = match id {
+            _ if n == 0 => return self.units(),
+            TITLE => 0,
+            _ => match self.path(id).and_then(|p| p.first().copied()) { Some(Seg::Child(k)) if k < n => k, _ => return self.units() },
+        };
+        let mut here = vec![];
+        units_walk(&blocks[k..=k], None, &mut here, folded_over(&blocks[..k]));
+        let mut w = 2;
+        loop {
+            let (a, b) = (k.saturating_sub(w), (k + w + 1).min(n));
+            let mut out = if a == 0 { vec![Unit { id: TITLE, text: true, scope: None }] } else { vec![] };
+            units_walk(&blocks[a..k], None, &mut out, folded_over(&blocks[..a]));
+            let before = out.len();
+            out.extend_from_slice(&here);
+            let mid = out.len();
+            units_walk(&blocks[k + 1..b], None, &mut out, folded_over(&blocks[..=k]));
+            if before > 0 && (mid < out.len() || b == n) || a == 0 && b == n { return out }
+            w *= 4;
+        }
+    }
+
     /// `ordered` with the units already at hand.
     pub fn ordered_in(&self, us: &[Unit]) -> (Pos, Pos) {
         let s = self.sel;
@@ -753,6 +1066,7 @@ impl Core {
 
     /// Atomic blocks fully covered by the selection (rendered as selected).
     pub fn atomic_selected(&self, id: BlockId, units: &[Unit]) -> bool {
+        if self.sel.anchor.block == self.sel.head.block { return self.sel.anchor.block == id }
         let (s, e) = self.ordered_in(units);
         if s.block == id && e.block == id {
             return true;
@@ -763,6 +1077,11 @@ impl Core {
             return false;
         };
         si != ei && i >= si && i <= ei
+    }
+
+    /// `atomic_selected`, the units listed only when the selection spans blocks.
+    pub fn atomic_selected_by<'a>(&self, id: BlockId, units: impl FnOnce() -> &'a [Unit]) -> bool {
+        if self.sel.anchor.block == self.sel.head.block { self.sel.anchor.block == id } else { self.atomic_selected(id, units()) }
     }
 
     /// Whether a click at `pos` lands inside what is already selected.
@@ -933,6 +1252,22 @@ impl Core {
     /// coalesces into one undo step while each keystroke follows the previous
     /// one within 700 ms (the window slides).
     pub fn checkpoint(&mut self, kind: EditKind) {
+        // where the document is as the history's newest step, if the view asked already (`diff`)
+        let known = self.undo.back().and_then(|s| match &*self.diff.0.borrow() {
+            Some((k, d)) if *k == (self.generation, std::sync::Arc::as_ptr(s) as usize) => d.clone(),
+            _ => None,
+        });
+        // or only typed in since then (`text_edits_since`): the top-level blocks typed in are all
+        // that may differ (comparing every block took an Enter after typing ~6 ms in a million characters)
+        let typed = self.undo.back().filter(|_| known.is_none()).and_then(|s| {
+            let at = s.generation?;
+            let (from, to, ids) = self.text_edits.0.as_ref()?;
+            if !(*from <= at && *to == self.generation) || self.doc.blocks.len() != s.doc.blocks.len() { return None }
+            let ks: Vec<usize> = ids.iter().filter(|id| **id != TITLE).filter_map(|id| match self.path(*id)?.first() { Some(Seg::Child(k)) => Some(*k), _ => None }).collect();
+            let tops: Vec<BlockId> = ks.iter().map(|k| self.doc.blocks[*k].id).collect();
+            let (lo, hi) = (ks.iter().min().copied().unwrap_or(0), ks.iter().max().map_or(0, |k| k + 1));
+            Some(same_blocks(&self.doc.blocks, &s.doc.blocks, Some((&tops, lo, self.doc.blocks.len() - hi))))
+        });
         self.generation += 1;
         let now = Instant::now();
         let block = self.sel.head.block;
@@ -942,7 +1277,9 @@ impl Core {
                 && (kind == EditKind::Equation || now.duration_since(t) < Duration::from_millis(700))
         );
         if !coalesce && self.group.0 != Some(true) {
-            self.push_undo(Snapshot::new(self.doc.clone(), self.sel));
+            // (the document as it was before this call's bump)
+            let (doc, bytes) = Kept::of(&self.doc, self.undo.back().map(|s| &s.doc), known.as_ref().map(|d| &d.0).or(typed.as_ref()));
+            self.push_undo(Snapshot { doc, sel: self.sel, bytes, generation: Some(self.generation - 1) });
         }
         if self.group.0.is_some() { self.group.0 = Some(true); }
         self.last_edit = Some((kind, now, block));
@@ -979,10 +1316,8 @@ impl Core {
             }
             hit
         }
-        let has = |doc: &Document| { let mut n = false; doc.for_each_block(|b| n |= matches!(&b.kind, BlockKind::Image { src, .. } if src == from)); n };
-        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            if has(&s.doc) { walk(&mut std::sync::Arc::make_mut(s).doc.blocks, from, to); }
-        }
+        let has = |b: &Block| { let mut n = false; each_block(std::slice::from_ref(b), &mut |b| n |= matches!(&b.kind, BlockKind::Image { src, .. } if src == from)); n };
+        edit_steps(self.undo.iter_mut().chain(self.redo.iter_mut()), &mut Done::default(), &has, &mut |b| { walk(std::slice::from_mut(b), from, to); });
         let hit = walk(&mut self.doc.blocks, from, to);
         if hit { self.generation += 1; }
         hit
@@ -993,10 +1328,8 @@ impl Core {
     /// the undo / redo history, outside the edit history, so neither writes the
     /// old path back. Whether the document changed.
     pub fn relink_files(&mut self, to: &dyn Fn(&str) -> Option<String>) -> bool {
-        let has = |doc: &Document| doc.links().iter().any(|l| to(l).is_some());
-        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            if has(&s.doc) { std::sync::Arc::make_mut(s).doc.map_links(&mut |l| to(l)); }
-        }
+        let has = |b: &Block| { let mut n = false; each_block(std::slice::from_ref(b), &mut |b| n |= b.text.runs.iter().any(|r| r.marks.link.as_deref().is_some_and(|l| to(l).is_some()))); n };
+        edit_steps(self.undo.iter_mut().chain(self.redo.iter_mut()), &mut Done::default(), &has, &mut |b| { map_links_in(std::slice::from_mut(b), &mut |l| to(l)); });
         let hit = self.doc.map_links(&mut |l| to(l));
         if hit { self.generation += 1; }
         hit
@@ -1008,9 +1341,8 @@ impl Core {
     /// the disk, so without these a picture deleted a moment ago — still one
     /// Undo away — would be taken as unused (#237).
     pub fn asset_refs(&self) -> Vec<String> {
-        fn take(doc: &Document, out: &mut Vec<String>) {
-            out.extend(doc.cover.as_ref().map(|c| c.src.clone()));
-            doc.for_each_block(|b| {
+        fn take(b: &Block, out: &mut Vec<String>) {
+            each_block(std::slice::from_ref(b), &mut |b| {
                 match &b.kind {
                     BlockKind::Image { src, .. } | BlockKind::File(FileBlock { src, .. }) => out.push(src.clone()),
                     BlockKind::DataTable(t) => out.push(t.src.clone()),
@@ -1019,9 +1351,14 @@ impl Core {
                 out.extend(b.text.runs.iter().filter_map(|r| r.marks.inline.as_ref().and_then(Inline::file)).map(|f| f.src.clone()));
             });
         }
-        let mut out = vec![];
-        take(&self.doc, &mut out);
-        for s in self.undo.iter().chain(self.redo.iter()) { take(&s.doc, &mut out); }
+        let mut out: Vec<String> = self.doc.cover.iter().map(|c| c.src.clone()).collect();
+        for b in &self.doc.blocks { take(b, &mut out) }
+        // a block shared by steps once
+        let mut seen = HashSet::default();
+        for s in self.undo.iter().chain(self.redo.iter()) {
+            out.extend(s.doc.head.cover.as_ref().map(|c| c.src.clone()));
+            for b in &s.doc.blocks { if seen.insert(std::sync::Arc::as_ptr(b) as usize) { take(b, &mut out) } }
+        }
         out
     }
 
@@ -1063,9 +1400,8 @@ impl Core {
         };
         rename(&mut self.doc, &mut self.sel);
         for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            let snapshot = std::sync::Arc::make_mut(snapshot);
-            rename(&mut snapshot.doc, &mut snapshot.sel);
-            snapshot.bytes = doc_bytes(&snapshot.doc);
+            let snapshot = unshared(snapshot);
+            rename(&mut snapshot.doc.head, &mut snapshot.sel);
         }
         self.last_edit = None; self.generation += 1;
     }
@@ -1076,9 +1412,9 @@ impl Core {
         // An open group's step is gone (or redone): what it edits next records its own.
         if self.group.0.is_some() { self.group.0 = Some(false); }
         self.generation += 1;
-        let mut doc = s.doc.clone();
-        keep_outside_history(&self.doc, &mut doc);
-        self.redo.push(std::sync::Arc::new(Snapshot::new(std::mem::replace(&mut self.doc, doc), self.sel)));
+        let (doc, kept, bytes) = s.doc.trade(std::mem::take(&mut self.doc));
+        self.doc = doc;
+        self.redo.push(std::sync::Arc::new(Snapshot { doc: kept, sel: self.sel, bytes, generation: None }));
         self.sel = s.sel;
         self.block_sel = None;
         self.cell_sel = None;
@@ -1094,10 +1430,9 @@ impl Core {
         let Some(s) = self.redo.pop() else { return false };
         if self.group.0.is_some() { self.group.0 = Some(false); }
         self.generation += 1;
-        let mut doc = s.doc.clone();
-        keep_outside_history(&self.doc, &mut doc);
-        let back = Snapshot::new(std::mem::replace(&mut self.doc, doc), self.sel);
-        self.push_undo(back);
+        let (doc, kept, bytes) = s.doc.trade(std::mem::take(&mut self.doc));
+        self.doc = doc;
+        self.push_undo(Snapshot { doc: kept, sel: self.sel, bytes, generation: None });
         self.sel = s.sel;
         self.block_sel = None;
         self.cell_sel = None;
@@ -1110,7 +1445,7 @@ impl Core {
 
     /// Clamp the selection to existing blocks / valid char boundaries.
     /// A selection put back by undo / redo was taken with the folds of its time, but folds stay
-    /// outside the history (`keep_outside_history`): an end a fold now hides goes, as a caret, to
+    /// outside the history (`Kept::trade`): an end a fold now hides goes, as a caret, to
     /// the end of the shown block just before it (the fold's own block), as `fix_selection_after_fold`
     /// does. Left alone, `fix_selection` would send it to the page's first block, out of its table.
     fn unhide_selection(&mut self) {
@@ -1125,7 +1460,9 @@ impl Core {
     }
 
     pub fn fix_selection(&mut self) {
-        let us = self.units();
+        // listed only when asked (~1 ms in a million characters, at every move of a block)
+        let us = std::cell::OnceCell::new();
+        let us = || us.get_or_init(|| self.units());
         let fix = |core: &Core, p: Pos| -> Pos {
             match core.text_of(p.block) {
                 Some(t) => {
@@ -1135,19 +1472,18 @@ impl Core {
                     }
                     Pos::new(p.block, o)
                 }
-                None if us.iter().any(|u| u.id == p.block) => Pos::new(p.block, 0),
+                None if us().iter().any(|u| u.id == p.block) => Pos::new(p.block, 0),
                 // A picture or other atomic block a fold hides is still there (`reveal_caret` shows it).
                 None if core.block(p.block).is_some_and(|b| !b.kind.is_container() && !matches!(b.kind, BlockKind::Table(_))) => Pos::new(p.block, 0),
-                None => Pos::new(us.get(1).map(|u| u.id).unwrap_or(TITLE), 0),
+                None => Pos::new(us().get(1).map(|u| u.id).unwrap_or(TITLE), 0),
             }
         };
-        self.sel = Selection { anchor: fix(self, self.sel.anchor), head: fix(self, self.sel.head) };
+        let sel = Selection { anchor: fix(self, self.sel.anchor), head: fix(self, self.sel.head) };
         // A text selection stays inside one table cell or outside tables (an undo can bring back
         // one that crossed: its blocks have moved since); then it is the caret where its head is.
-        let scope = |id: BlockId| us.iter().find(|u| u.id == id).map(|u| u.scope);
-        if self.cell_sel.is_none() && scope(self.sel.anchor.block) != scope(self.sel.head.block) {
-            self.sel = Selection::caret(self.sel.head);
-        }
+        let scope = |id: BlockId| us().iter().find(|u| u.id == id).map(|u| u.scope);
+        let crossed = self.cell_sel.is_none() && sel.anchor.block != sel.head.block && scope(sel.anchor.block) != scope(sel.head.block);
+        self.sel = if crossed { Selection::caret(sel.head) } else { sel };
     }
 
     // ---- primitive mutations (no checkpoint)
@@ -1203,8 +1539,44 @@ impl Core {
         }
     }
 
-    /// Drop empty containers left behind after deletions/moves.
+    /// Drop empty containers left behind after deletions/moves. In an edit that says where it acts
+    /// (`hinted`), only the top-level blocks from the first of those it named to the last, and one
+    /// more on each side: the whole page took 1–11 ms in a million characters at each move of a block.
     fn normalize(&mut self) {
+        if let Some((tops, at, len)) = self.scope.clone() && !self.doc.blocks.is_empty() {
+            // where they are now, and where they were with the blocks the edit added
+            let n = self.doc.blocks.len();
+            let ks: Vec<usize> = tops.iter().filter_map(|id| match self.path(*id)?.first() { Some(Seg::Child(k)) => Some(*k), _ => None }).collect();
+            let lo = ks.iter().copied().min().unwrap_or(at).min(at);
+            let hi = ks.iter().copied().max().unwrap_or(at).max(at + tops.len() + n.saturating_sub(len));
+            {
+                let hi = (hi + 1).min(n - 1);
+                for i in (lo.saturating_sub(1).min(hi)..=hi).rev() {
+                    let mut one = vec![std::mem::replace(&mut self.doc.blocks[i], Block::text(""))];
+                    normalize_list(&mut one, false);
+                    self.doc.blocks.splice(i..i + 1, one);
+                }
+                self.ensure_non_empty();
+                return;
+            }
+        }
+        normalize_list(&mut self.doc.blocks, false);
+        self.ensure_non_empty();
+    }
+}
+
+impl Core {
+    /// Whether `normalize` would leave the page as it is (`random_edits`).
+    #[cfg(test)]
+    pub(crate) fn is_normal(&self) -> bool {
+        let mut b = self.doc.blocks.clone();
+        normalize_list(&mut b, false);
+        !b.is_empty() && b == self.doc.blocks
+    }
+}
+
+fn normalize_list(list: &mut Vec<Block>, in_cell: bool) {
+    {
         fn walk(list: &mut Vec<Block>, in_cell: bool) {
             for b in list.iter_mut() {
                 walk(&mut b.children, false);
@@ -1238,9 +1610,11 @@ impl Core {
             }
             let _ = in_cell;
         }
-        walk(&mut self.doc.blocks, false);
-        self.ensure_non_empty();
+        walk(list, in_cell);
     }
+}
+
+impl Core {
 
     /// Delete the current selection (if any). Returns the collapsed caret.
     fn delete_selection_inner(&mut self) -> Pos {
@@ -1343,7 +1717,9 @@ impl Core {
 
     // ---- public editing commands
 
-    pub fn delete_selection(&mut self) {
+    pub fn delete_selection(&mut self) { self.hinted(&self.sel_ends(), Some(1), Self::delete_selection_here) }
+
+    fn delete_selection_here(&mut self) {
         if !self.sel.is_collapsed() {
             self.checkpoint(EditKind::Other);
             self.delete_selection_inner();
@@ -1352,6 +1728,8 @@ impl Core {
 
     /// Insert text at the selection. `\n` in a text block is a soft break.
     pub fn insert_text(&mut self, s: &str) {
+        let from = self.generation;
+        let caret = self.sel.is_collapsed() && self.block_sel.is_none() && self.text_of(self.sel.head.block).is_some();
         self.checkpoint(EditKind::Typing);
         let mut p = self.delete_selection_inner();
         if self.text_of(p.block).is_none() {
@@ -1370,10 +1748,204 @@ impl Core {
             t.insert_plain(p.offset, s, marks);
         }
         self.sel = Selection::caret(Pos::new(p.block, p.offset + s.len()));
+        if caret { self.note_text(from, p.block) }
+    }
+
+    /// The blocks whose text alone changed between generation `since` and now (empty when it is
+    /// now), or None when anything else may have changed too, or `since` is too long ago. A
+    /// view keeping something worked out from the whole document at `since` need only look at
+    /// these blocks again: typing in a long document doesn't walk it on every key.
+    pub fn text_edits_since(&self, since: u64) -> Option<&[BlockId]> {
+        if since == self.generation { return Some(&[]) }
+        match &self.text_edits.0 {
+            Some((from, to, ids)) if *to == self.generation && *from <= since && since < *to => Some(ids),
+            _ => None,
+        }
+    }
+
+    /// The ends of the selection, the block selection's too.
+    fn sel_ends(&self) -> Vec<BlockId> {
+        let mut out = vec![self.sel.anchor.block, self.sel.head.block];
+        out.extend(self.block_sel.iter().flat_map(|b| [b.anchor, b.head]));
+        out
+    }
+
+    /// `op`, an edit that changes no top-level block but those holding `ids` (each, or with `span`
+    /// all from the first to the last of them and `span` more on either side; the title stands for
+    /// the first) and blocks it adds, removes or moves: `diff` compares only those with the history's step.
+    pub(super) fn hinted<R>(&mut self, ids: &[BlockId], span: Option<usize>, op: impl FnOnce(&mut Self) -> R) -> R {
+        let from = self.generation;
+        let ks: Vec<usize> = ids.iter().filter_map(|id| match *id {
+            TITLE => Some(0),
+            id => match self.path(id)?.first() { Some(Seg::Child(k)) => Some(*k), _ => None },
+        }).collect();
+        let len = self.doc.blocks.len();
+        let ks: Vec<usize> = ks.into_iter().filter(|k| *k < len).collect();
+        let (lo, hi) = match (ks.iter().min(), ks.iter().max()) {
+            (Some(a), Some(b)) => (a.saturating_sub(span.unwrap_or(0)), (b + span.unwrap_or(0) + 1).min(len)),
+            _ => (0, len),
+        };
+        let tops: Vec<BlockId> = match span {
+            None => ks.iter().map(|k| self.doc.blocks[*k].id).collect(),
+            Some(_) => self.doc.blocks[lo..hi].iter().map(|b| b.id).collect(),
+        };
+        let outer = self.scope.replace((tops.clone(), lo, len));
+        let r = op(self);
+        self.scope = outer;
+        let now = self.doc.blocks.len();
+        if len - hi <= now && lo <= now - (len - hi) { self.paths.borrow_mut().refresh(&self.doc.blocks, lo..now - (len - hi)) }
+        self.hint = Some((from, self.generation, tops, lo, len - hi));
+        r
+    }
+
+    /// What changed since generation `since` (`Changes`), or None when that isn't known: after
+    /// typing, the blocks typed in (`text_edits_since`); after an edit recorded in the undo history at
+    /// `since` (or typing since then), what differs from it there (`diff`): after Enter in a long
+    /// document a view need look again only at the blocks split, not walk it all.
+    pub fn changes_since(&self, since: u64) -> Option<Changes> {
+        if let Some(ids) = self.text_edits_since(since) { return Some(Changes { ids: ids.to_vec(), ..Default::default() }) }
+        let at = self.undo.back()?.generation?;
+        let typed: &[BlockId] = match &self.text_edits.0 {
+            _ if at == since => &[],
+            Some((from, to, ids)) if at > since && *to == at && *from <= since => ids,
+            _ => return None,
+        };
+        let d = self.diff()?;
+        let mut c = d.1.clone();
+        for id in typed {
+            if !c.ids.contains(id) { c.ids.push(*id) }
+            c.headings |= self.block(*id).is_some_and(|b| matches!(b.kind, BlockKind::Heading { .. }));
+        }
+        Some(c)
+    }
+
+    /// The document against the history's newest step (once a generation): where they have the same
+    /// top-level blocks, and what differs. None when more than the blocks and the title differ.
+    fn diff(&self) -> Option<std::sync::Arc<(Same, Changes)>> {
+        let s = self.undo.back()?;
+        let key = (self.generation, std::sync::Arc::as_ptr(s) as usize);
+        if let Some((k, d)) = &*self.diff.0.borrow() && *k == key { return d.clone() }
+        let (h, d) = (&s.doc.head, &self.doc);
+        let r = (h.icon == d.icon && h.cover == d.cover && h.props == d.props && h.comments == d.comments).then(|| {
+            let hint = self.hint.as_ref().filter(|h| Some(h.0) == s.generation && h.1 == self.generation);
+            let same = same_blocks(&d.blocks, &s.doc.blocks, hint.map(|h| (&h.2[..], h.3, h.4)));
+            let mut c = Changes { shape: true, ..Default::default() };
+            if h.title != d.title { c.ids.push(TITLE) }
+            let mut here = HashSet::default();
+            let mut last = None;
+            let mut moved = false;
+            for (b, j) in d.blocks[same.a..same.n].iter().zip(&same.mid) {
+                match j {
+                    None => each_block(std::slice::from_ref(b), &mut |b| {
+                        c.ids.push(b.id);
+                        here.insert(b.id);
+                        c.headings |= matches!(b.kind, BlockKind::Heading { .. });
+                    }),
+                    Some(j) => { moved |= last.is_some_and(|l| l > *j); last = Some(*j) }
+                }
+            }
+            // kept, out of their order: the ones between those kept in place before and after
+            if moved {
+                // (a paragraph moved past a heading leaves the headings in their order)
+                let mut order = vec![];
+                for (b, _) in d.blocks[same.a..same.n].iter().zip(&same.mid).filter(|(_, j)| j.is_some()) {
+                    each_block(std::slice::from_ref(b), &mut |b| {
+                        c.moved.push(b.id);
+                        if matches!(b.kind, BlockKind::Heading { .. }) { order.push(b.id) }
+                    });
+                }
+                let kept: HashSet<usize> = same.mid.iter().flatten().copied().collect();
+                let mut was = vec![];
+                for j in (same.a..same.w).filter(|j| kept.contains(j)) {
+                    each_block(std::slice::from_ref(&*s.doc.blocks[j]), &mut |b| if matches!(b.kind, BlockKind::Heading { .. }) { was.push(b.id) });
+                }
+                c.headings |= order != was;
+            }
+            let kept: HashSet<usize> = same.mid.iter().flatten().copied().collect();
+            for j in (same.a..same.w).filter(|j| !kept.contains(j)) {
+                each_block(std::slice::from_ref(&*s.doc.blocks[j]), &mut |b| {
+                    if !here.contains(&b.id) { c.gone.push(b.id) }
+                    c.headings |= matches!(b.kind, BlockKind::Heading { .. });
+                });
+            }
+            std::sync::Arc::new((same, c))
+        });
+        *self.diff.0.borrow_mut() = Some((key, r.clone()));
+        r
+    }
+
+    /// A copy of the document, to be made on another thread (`DocCopy::make`): `own`, a copy of
+    /// it as it was at a generation (an earlier save's), or else the newest step of the undo history
+    /// (shared, made when it was recorded), with the text typed in since (`text_edits_since`). When
+    /// the document changed otherwise since both (a block split, a paste, with no typing since):
+    /// copied here, whole, if `whole`, else None. `own` is taken only when used (a document is
+    /// freed in as long as it took to copy: where, the caller says).
+    pub fn copy(&self, own: &mut Option<(u64, Document)>, whole: bool) -> Option<DocCopy> {
+        if let Some((g, _)) = own && let Some(texts) = self.texts_since(*g) && let Some((_, d)) = own.take() { return Some(DocCopy { base: CopyBase::Own(d), texts }) }
+        if let Some(s) = self.undo.back() && let Some(g) = s.generation && let Some(texts) = self.texts_since(g) {
+            return Some(DocCopy { base: CopyBase::Shared(s.clone()), texts })
+        }
+        whole.then(|| DocCopy { base: CopyBase::Own(self.doc.clone()), texts: vec![] })
+    }
+
+    /// A copy of the document to make a slice at a time (`copy_some`): one of a million characters
+    /// took 30 ms at once on a window's thread.
+    pub fn start_copy(&self) -> SlowCopy {
+        let d = &self.doc;
+        SlowCopy { generation: self.generation, next: 0, doc: Document {
+            title: d.title.clone(), icon: d.icon.clone(), cover: d.cover.clone(), props: d.props.clone(), comments: d.comments.clone(), blocks: Vec::with_capacity(d.blocks.len()),
+        } }
+    }
+
+    /// `c` taken on by top-level blocks for about `budget`, then: more to copy, the copy (with the
+    /// text typed in meanwhile), or the document changed otherwise meanwhile (what was copied, to
+    /// be freed where the caller says).
+    pub fn copy_some(&self, mut c: SlowCopy, budget: std::time::Duration) -> Copying {
+        if self.text_edits_since(c.generation).is_none() || self.doc.blocks.len() < c.next { return Copying::Changed(c.doc) }
+        let start = Instant::now();
+        while let Some(b) = self.doc.blocks.get(c.next) {
+            c.doc.blocks.push(b.clone());
+            c.next += 1;
+            if start.elapsed() >= budget { break }
+        }
+        if c.next < self.doc.blocks.len() { return Copying::More(c) }
+        let mut own = Some((c.generation, c.doc));
+        match self.copy(&mut own, false) {
+            Some(copy) if own.is_none() => Copying::Done(copy),
+            _ => Copying::Changed(own.map(|o| o.1).unwrap_or_default()),
+        }
+    }
+
+    /// The text of each block typed in since generation `since`, where it is: None when the
+    /// document changed otherwise too.
+    fn texts_since(&self, since: u64) -> Option<Vec<(Option<Path>, BlockId, RichText)>> {
+        self.text_edits_since(since)?.iter().map(|&id| {
+            if id == TITLE { return Some((None, id, self.doc.title.clone())) }
+            let p = self.path(id)?;
+            let t = block_at(&self.doc.blocks, &p)?.text.clone();
+            Some((Some(p), id, t))
+        }).collect()
+    }
+
+    /// Typing changed only the text of `id` since generation `from`: the trail goes on if it
+    /// reached `from`, else starts there.
+    fn note_text(&mut self, from: u64, id: BlockId) {
+        const MOST: usize = 64;
+        let to = self.generation;
+        self.text_edits.0 = match self.text_edits.0.take() {
+            Some((start, end, mut ids)) if end == from && (ids.contains(&id) || ids.len() < MOST) => {
+                if !ids.contains(&id) { ids.push(id) }
+                Some((start, to, ids))
+            }
+            _ => Some((from, to, vec![id])),
+        };
     }
 
     /// Replace `range` in the caret block (IME / input handler path).
-    pub fn replace_in_block(&mut self, id: BlockId, range: Range<usize>, s: &str) {
+    pub fn replace_in_block(&mut self, id: BlockId, range: Range<usize>, s: &str) { self.hinted(&[id], Some(1), |c| c.replace_in_block_here(id, range, s)) }
+
+    fn replace_in_block_here(&mut self, id: BlockId, range: Range<usize>, s: &str) {
+        let from = self.generation;
         self.checkpoint(EditKind::Typing);
         let marks = self.text_of(id).map(|t| t.marks_at(range.start)).unwrap_or_default();
         let marks = self.pending_marks.take().unwrap_or(marks);
@@ -1382,6 +1954,7 @@ impl Core {
             let mut ins = RichText::default();
             ins.push(s, marks);
             t.replace(range.start..range.end.min(t.len()), &ins);
+            self.note_text(from, id);
         }
         self.sel = Selection::caret(Pos::new(id, range.start + s.len()));
     }
@@ -1565,7 +2138,7 @@ impl Core {
     /// changes), as one undo step. False when nothing changed.
     /// `join`: the open board saving as it's edited — every change after
     /// the session's first joins its undo step.
-    pub fn set_board(&mut self, id: BlockId, bd: crate::whiteboard::Board, join: bool) -> bool {
+    pub fn set_board(&mut self, id: BlockId, bd: crate::board_model::Board, join: bool) -> bool {
         if !matches!(self.kind_of(id), Some(BlockKind::Board(b)) if **b != bd) {
             return false;
         }
@@ -1584,7 +2157,7 @@ impl Core {
     }
 
     /// 数据表: which table and view block `id` shows, and its height. False when nothing changed.
-    pub fn set_table_ref(&mut self, id: BlockId, t: crate::table::TableRef) -> bool {
+    pub fn set_table_ref(&mut self, id: BlockId, t: crate::table_model::TableRef) -> bool {
         if !matches!(self.kind_of(id), Some(BlockKind::DataTable(old)) if *old != t) { return false; }
         self.checkpoint(EditKind::Other);
         self.break_coalescing();
@@ -1659,7 +2232,9 @@ impl Core {
     }
 
     /// Enter.
-    pub fn enter(&mut self) {
+    pub fn enter(&mut self) { self.hinted(&self.sel_ends(), Some(1), Self::enter_here) }
+
+    fn enter_here(&mut self) {
         self.checkpoint(EditKind::Other);
         self.break_coalescing();
         let p = self.delete_selection_inner();
@@ -1789,7 +2364,9 @@ impl Core {
     }
 
     /// Backspace.
-    pub fn backspace(&mut self) {
+    pub fn backspace(&mut self) { self.hinted(&self.sel_ends(), Some(1), Self::backspace_here) }
+
+    fn backspace_here(&mut self) {
         if !self.sel.is_collapsed() {
             self.checkpoint(EditKind::Delete);
             self.delete_selection_inner();
@@ -1797,11 +2374,21 @@ impl Core {
         }
         let p = self.sel.head;
         if p.offset > 0 {
+            let start = prev_grapheme(&self.text_of(p.block).unwrap().text, p.offset);
+            // An inline equation right before the caret (#765): the first Backspace selects it so
+            // it isn't wiped out in one keystroke; the second Backspace deletes the selection.
+            if self.equation_source(Pos::new(p.block, start)).is_some() {
+                self.sel = Selection { anchor: p, head: Pos::new(p.block, start) };
+                self.pending_marks = None;
+                self.break_coalescing();
+                return;
+            }
+            let from = self.generation;
             self.checkpoint(EditKind::Delete);
             let t = self.text_mut(p.block).unwrap();
-            let start = prev_grapheme(&t.text, p.offset);
             t.replace(start..p.offset, &RichText::default());
             self.sel = Selection::caret(Pos::new(p.block, start));
+            if self.block_sel.is_none() { self.note_text(from, p.block) }
             return;
         }
         if p.block == TITLE {
@@ -1961,7 +2548,9 @@ impl Core {
     }
 
     /// Forward delete.
-    pub fn delete_forward(&mut self) {
+    pub fn delete_forward(&mut self) { self.hinted(&self.sel_ends(), Some(1), Self::delete_forward_here) }
+
+    fn delete_forward_here(&mut self) {
         if !self.sel.is_collapsed() {
             self.checkpoint(EditKind::Delete);
             self.delete_selection_inner();
@@ -1974,10 +2563,12 @@ impl Core {
             return;
         };
         if p.offset < len {
+            let from = self.generation;
             self.checkpoint(EditKind::Delete);
             let t = self.text_mut(p.block).unwrap();
             let end = next_grapheme(&t.text, p.offset);
             t.replace(p.offset..end, &RichText::default());
+            if self.block_sel.is_none() { self.note_text(from, p.block) }
             return;
         }
         let us = self.units();
@@ -2045,15 +2636,30 @@ impl Core {
         if self.cell_sel.is_some() {
             return self.cell_blocks();
         }
+        // in one block, a shown one with text: that block (listing the page's units took ~6 ms at
+        // each 上移块 in a million characters)
+        let id = self.sel.head.block;
+        if self.sel.anchor.block == id && id != TITLE && self.block(id).is_some_and(|b| b.kind.has_text()) && !self.is_hidden(id) {
+            return vec![id];
+        }
+        self.selected_blocks_listed()
+    }
+
+    /// `selected_blocks` from the page's units.
+    pub(crate) fn selected_blocks_listed(&self) -> Vec<BlockId> {
         let us = self.units();
         let (s, e) = self.ordered_in(&us);
         let si = self.unit_index(&us, s.block).unwrap_or(0);
         let ei = self.unit_index(&us, e.block).unwrap_or(0);
         let ids: Vec<BlockId> = us[si..=ei].iter().map(|u| u.id).filter(|id| *id != TITLE).collect();
-        self.topmost_in(&ids, &path_index(&self.doc.blocks))
+        // their paths only: the whole page's took ~3 ms at each 上移块 in a million characters
+        let paths = ids.iter().filter_map(|id| Some((*id, self.path(*id)?))).collect();
+        self.topmost_in(&ids, &paths)
     }
 
-    pub fn indent(&mut self) {
+    pub fn indent(&mut self) { self.hinted(&self.sel_ends(), Some(1), Self::indent_here) }
+
+    fn indent_here(&mut self) {
         let ids = self.selected_blocks();
         if ids.is_empty() {
             return;
@@ -2115,7 +2721,9 @@ impl Core {
         true
     }
 
-    pub fn outdent(&mut self) {
+    pub fn outdent(&mut self) { self.hinted(&self.sel_ends(), Some(1), Self::outdent_here) }
+
+    fn outdent_here(&mut self) {
         let ids = self.selected_blocks();
         if ids.is_empty() {
             return;
@@ -2235,7 +2843,9 @@ impl Core {
 
     // ---- block kind changes
 
-    pub fn turn_into(&mut self, ids: &[BlockId], kind: BlockKind) {
+    pub fn turn_into(&mut self, ids: &[BlockId], kind: BlockKind) { self.hinted(ids, Some(1), |c| c.turn_into_here(ids, kind)) }
+
+    fn turn_into_here(&mut self, ids: &[BlockId], kind: BlockKind) {
         let ids: Vec<BlockId> = ids.iter().copied().filter(|id| *id != TITLE).collect();
         if ids.is_empty() {
             return;
@@ -2280,7 +2890,9 @@ impl Core {
     }
 
     /// Move a container's children out in place of it.
-    pub fn unwrap_container(&mut self, children: &[BlockId]) {
+    pub fn unwrap_container(&mut self, children: &[BlockId]) { self.hinted(children, Some(1), |c| c.unwrap_container_here(children)) }
+
+    fn unwrap_container_here(&mut self, children: &[BlockId]) {
         self.checkpoint(EditKind::Other);
         for c in children {
             self.lift_out_of_container(*c);
@@ -2407,7 +3019,9 @@ impl Core {
         }
     }
 
-    pub fn set_block_bg(&mut self, ids: &[BlockId], bg: Option<ColorName>) {
+    pub fn set_block_bg(&mut self, ids: &[BlockId], bg: Option<ColorName>) { self.hinted(ids, Some(1), |c| c.set_block_bg_here(ids, bg)) }
+
+    fn set_block_bg_here(&mut self, ids: &[BlockId], bg: Option<ColorName>) {
         self.checkpoint(EditKind::Other);
         for id in ids {
             if let Some(b) = self.block_mut(*id)
@@ -2418,7 +3032,9 @@ impl Core {
         }
     }
 
-    pub fn toggle_todo(&mut self, id: BlockId) {
+    pub fn toggle_todo(&mut self, id: BlockId) { self.hinted(&[id], Some(1), |c| c.toggle_todo_here(id)) }
+
+    fn toggle_todo_here(&mut self, id: BlockId) {
         self.checkpoint(EditKind::Other);
         if let Some(b) = self.block_mut(id)
             && let BlockKind::Todo { done } = &mut b.kind
@@ -2598,7 +3214,9 @@ impl Core {
 
     /// Insert a new block after the caret block (or replace it when it's an
     /// empty paragraph), returning its id.
-    pub fn insert_block(&mut self, b: Block) -> BlockId {
+    pub fn insert_block(&mut self, b: Block) -> BlockId { self.hinted(&self.sel_ends(), Some(1), |c| c.insert_block_here(b)) }
+
+    fn insert_block_here(&mut self, b: Block) -> BlockId {
         self.checkpoint(EditKind::Other);
         let id = b.id;
         let at = self.sel.head.block;
@@ -2634,7 +3252,9 @@ impl Core {
     }
 
     /// A new empty paragraph right after `id` (undoable), returning its id.
-    pub fn insert_paragraph_after(&mut self, id: BlockId) -> BlockId {
+    pub fn insert_paragraph_after(&mut self, id: BlockId) -> BlockId { self.hinted(&[id], Some(1), |c| c.insert_paragraph_after_here(id)) }
+
+    fn insert_paragraph_after_here(&mut self, id: BlockId) -> BlockId {
         self.checkpoint(EditKind::Other);
         let b = Block::text("");
         let nid = b.id;
@@ -2642,7 +3262,9 @@ impl Core {
         nid
     }
 
-    pub fn delete_block(&mut self, id: BlockId) {
+    pub fn delete_block(&mut self, id: BlockId) { self.hinted(&[id], Some(1), |c| c.delete_block_here(id)) }
+
+    fn delete_block_here(&mut self, id: BlockId) {
         self.checkpoint(EditKind::Other);
         let us = self.units();
         let i = self.unit_index(&us, id).unwrap_or(0);
@@ -2654,7 +3276,9 @@ impl Core {
     }
 
     /// Move block `id` before/after `target` (drag and drop).
-    pub fn move_block(&mut self, id: BlockId, target: BlockId, after: bool) {
+    pub fn move_block(&mut self, id: BlockId, target: BlockId, after: bool) { self.hinted(&[id, target], None, |c| c.move_block_here(id, target, after)) }
+
+    fn move_block_here(&mut self, id: BlockId, target: BlockId, after: bool) {
         if id == target {
             return;
         }
@@ -2665,8 +3289,19 @@ impl Core {
             return;
         }
         self.checkpoint(EditKind::Other);
-        let Some(b) = self.remove_subtree(id) else { return };
-        if after { self.insert_after(target, b) } else { self.insert_before(target, b) }
+        // in the same list: the blocks between turned round in place (taken out and put back, the
+        // blocks after both moved twice: ~1 ms each in a million characters)
+        if let (Some(p), Some(t)) = (self.path(id), self.path(target))
+            && p.len() == t.len() && p[..p.len() - 1] == t[..t.len() - 1]
+            && let Some((i, j)) = same_list(*p.last().unwrap(), *t.last().unwrap())
+            && let Some((list, _)) = container_mut(&mut self.doc.blocks, &p)
+        {
+            let j = if after { j + 1 } else { j };
+            if i < j { list[i..j].rotate_left(1) } else { list[j..=i].rotate_right(1) }
+        } else {
+            let Some(b) = self.remove_subtree(id) else { return };
+            if after { self.insert_after(target, b) } else { self.insert_before(target, b) }
+        }
         self.normalize();
         self.fix_selection();
     }
@@ -2674,6 +3309,10 @@ impl Core {
     /// Drag and drop: move `ids` (top-most blocks, document order) next to
     /// `target` or in as its first children. False when nothing would change.
     pub fn move_blocks(&mut self, ids: &[BlockId], target: BlockId, place: DropPlace) -> bool {
+        self.hinted(&[ids, &[target]].concat(), None, |c| c.move_blocks_here(ids, target, place))
+    }
+
+    fn move_blocks_here(&mut self, ids: &[BlockId], target: BlockId, place: DropPlace) -> bool {
         let Some(tp) = self.path(target) else { return false };
         if ids.iter().any(|id| self.path(*id).is_none_or(|p| tp.starts_with(&p))) {
             return false;
@@ -2862,6 +3501,10 @@ impl Core {
     /// Drag and drop beside a block (see `can_move_beside`): `ids` move into a new column
     /// before or after `target`'s, made into a row first when it has none, as one edit.
     pub fn move_beside(&mut self, ids: &[BlockId], target: BlockId, before: bool) -> bool {
+        self.hinted(&[ids, &[target]].concat(), None, |c| c.move_beside_here(ids, target, before))
+    }
+
+    fn move_beside_here(&mut self, ids: &[BlockId], target: BlockId, before: bool) -> bool {
         if !self.can_move_beside(ids, target) { return false; }
         self.checkpoint(EditKind::Other);
         let blocks: Vec<Block> = ids.iter().filter_map(|id| self.remove_subtree(*id)).collect();
@@ -2925,7 +3568,9 @@ impl Core {
 
     /// New blocks (dropped files) placed relative to `target`, as one edit; into one
     /// that holds no children (a picture, code), after it.
-    pub fn insert_blocks_at(&mut self, mut blocks: Vec<Block>, target: BlockId, place: DropPlace) {
+    pub fn insert_blocks_at(&mut self, blocks: Vec<Block>, target: BlockId, place: DropPlace) { self.hinted(&[target], Some(1), |c| c.insert_blocks_at_here(blocks, target, place)) }
+
+    fn insert_blocks_at_here(&mut self, mut blocks: Vec<Block>, target: BlockId, place: DropPlace) {
         if blocks.is_empty() || self.path(target).is_none() {
             return;
         }
@@ -3019,7 +3664,9 @@ impl Core {
 
     // ---- marks
 
-    pub fn toggle_mark(&mut self, get: fn(&Marks) -> bool, set: fn(&mut Marks, bool)) {
+    pub fn toggle_mark(&mut self, get: fn(&Marks) -> bool, set: fn(&mut Marks, bool)) { self.hinted(&self.sel_ends(), Some(1), |c| c.toggle_mark_here(get, set)) }
+
+    fn toggle_mark_here(&mut self, get: fn(&Marks) -> bool, set: fn(&mut Marks, bool)) {
         if self.sel.is_collapsed() {
             let p = self.sel.head;
             let mut m = self.pending_marks.clone().unwrap_or_else(|| self.text_of(p.block).map(|t| t.marks_at(p.offset)).unwrap_or_default());
@@ -3046,7 +3693,9 @@ impl Core {
     }
 
     /// Apply a mark mutation to the selection (colors, links).
-    pub fn apply_marks(&mut self, f: impl Fn(&mut Marks) + Copy) {
+    pub fn apply_marks(&mut self, f: impl Fn(&mut Marks) + Copy) { self.hinted(&self.sel_ends(), Some(1), |c| c.apply_marks_here(f)) }
+
+    fn apply_marks_here(&mut self, f: impl Fn(&mut Marks) + Copy) {
         let us = self.units();
         let targets: Vec<(BlockId, Range<usize>)> = us
             .iter()
@@ -3102,7 +3751,7 @@ impl Core {
 
     /// Starts a thread on the selection (`comment_targets`) with `text` as its
     /// first reply; None when there is nothing to anchor. A comment is not an
-    /// edit to undo: it stays outside the history (`keep_outside_history`), and
+    /// edit to undo: it stays outside the history (`Kept::trade`), and
     /// its anchor also goes into every undo / redo step where its words are, so
     /// undoing another edit doesn't drop it.
     pub fn add_comment(&mut self, author: &str, text: RichText) -> Option<String> {
@@ -3112,16 +3761,15 @@ impl Core {
             let b = self.block(*id)?;
             Some(match r { Some(r) => b.text.slice(r.clone()).plain_text(), None => crate::comments::block_label(b) })
         }).collect();
-        let thread = crate::comments::Thread::new(quote.join("\n"), false, author, text);
+        let thread = crate::model::Thread::new(quote.join("\n"), false, author, text);
         let id = thread.id.clone();
         let anchors: Vec<(BlockId, Option<Range<usize>>, String)> = targets.iter().filter_map(|(b, r)| {
             let block = self.block(*b)?;
             Some((*b, r.clone(), r.as_ref().map(|r| block.text.text[r.clone()].to_string()).unwrap_or_default()))
         }).collect();
-        mark_comment(&mut self.doc, &id, &anchors);
-        for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            mark_comment(&mut std::sync::Arc::make_mut(snapshot).doc, &id, &anchors);
-        }
+        mark_comment(&mut self.doc.blocks, &id, &anchors);
+        let ids: Vec<BlockId> = anchors.iter().map(|a| a.0).collect();
+        edit_steps(self.undo.iter_mut().chain(self.redo.iter_mut()), &mut Done::default(), &|b| holds(b, &ids), &mut |b| mark_comment(std::slice::from_mut(b), &id, &anchors));
         self.doc.comments.push(thread);
         self.comments_changed();
         Some(id)
@@ -3129,18 +3777,18 @@ impl Core {
 
     /// A 全文评论: a thread about the whole page, with no anchor.
     pub fn add_page_comment(&mut self, author: &str, text: RichText) -> String {
-        let t = crate::comments::Thread::new(String::new(), true, author, text);
+        let t = crate::model::Thread::new(String::new(), true, author, text);
         let id = t.id.clone();
         self.doc.comments.push(t);
         self.comments_changed();
         id
     }
 
-    fn thread_mut(&mut self, id: &str) -> Option<&mut crate::comments::Thread> { self.doc.comments.iter_mut().find(|t| t.id == id) }
+    fn thread_mut(&mut self, id: &str) -> Option<&mut crate::model::Thread> { self.doc.comments.iter_mut().find(|t| t.id == id) }
 
     /// Adds a reply; its id, or None when the thread is gone.
     pub fn reply_comment(&mut self, id: &str, author: &str, text: RichText) -> Option<String> {
-        let r = crate::comments::Reply::new(author, text);
+        let r = crate::model::Reply::new(author, text);
         let rid = r.id.clone();
         self.thread_mut(id)?.replies.push(r);
         self.comments_changed();
@@ -3184,7 +3832,7 @@ impl Core {
     /// 解决 (Some) or 重新打开 (None).
     pub fn solve_comment(&mut self, id: &str, by: Option<&str>) -> bool {
         let Some(t) = self.thread_mut(id) else { return false };
-        let solved = by.map(|by| crate::comments::Solved { by: by.to_string(), at: crate::time::now_ms() });
+        let solved = by.map(|by| crate::model::Solved { by: by.to_string(), at: crate::time::now_ms() });
         if t.solved.is_some() == solved.is_some() { return true }
         t.solved = solved;
         self.comments_changed();
@@ -3198,9 +3846,10 @@ impl Core {
         crate::comments::strip(&mut self.doc, |x| x == id);
         if let Some(m) = &mut self.pending_marks { m.comments.retain(|x| x != id); }
         for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            let snapshot = std::sync::Arc::make_mut(snapshot);
-            crate::comments::strip(&mut snapshot.doc, |x| x == id);
+            if snapshot.doc.head.title.runs.iter().any(|r| r.marks.comments.iter().any(|x| x == id)) { crate::comments::strip(&mut unshared(snapshot).doc.head, |x| x == id) }
         }
+        let has = |b: &Block| { let mut n = false; each_block(std::slice::from_ref(b), &mut |b| n |= b.comments.iter().any(|x| x == id) || b.text.runs.iter().any(|r| r.marks.comments.iter().any(|x| x == id))); n };
+        edit_steps(self.undo.iter_mut().chain(self.redo.iter_mut()), &mut Done::default(), &has, &mut |b| crate::comments::strip_blocks(std::slice::from_mut(b), &|x: &str| x == id));
         self.comments_changed();
         true
     }
@@ -3209,8 +3858,8 @@ impl Core {
     /// it, or one of its replies, was deleted (删除's 撤销).
     pub fn comment_snapshot(&self, id: &str) -> Option<RemovedComment> {
         let at = self.doc.comments.iter().position(|t| t.id == id)?;
-        let history = self.undo.iter().chain(self.redo.iter()).map(|s| comment_anchors(&s.doc, id)).collect();
-        Some(RemovedComment { thread: self.doc.comments[at].clone(), at, anchors: comment_anchors(&self.doc, id), history, depth: (self.undo.len(), self.redo.len()) })
+        let history = self.undo.iter().chain(self.redo.iter()).map(|s| comment_anchors(&mut |f| s.doc.each(f), id)).collect();
+        Some(RemovedComment { thread: self.doc.comments[at].clone(), at, anchors: comment_anchors(&mut |f| self.doc.for_each_block(f), id), history, depth: (self.undo.len(), self.redo.len()) })
     }
 
     /// Puts a thread back as `comment_snapshot` saw it: its replies, its place in the list and its
@@ -3222,11 +3871,14 @@ impl Core {
             *t = thread;
         } else {
             let id = thread.id.clone();
-            mark_comment(&mut self.doc, &id, &anchors);
+            mark_comment(&mut self.doc.blocks, &id, &anchors);
             let same = depth == (self.undo.len(), self.redo.len());
+            // each step its own anchors (a block shared is copied for each), or all the same ones
+            let mut done = Done::default();
             for (i, snapshot) in self.undo.iter_mut().chain(self.redo.iter_mut()).enumerate() {
-                let a = if same { &history[i] } else { &anchors };
-                mark_comment(&mut std::sync::Arc::make_mut(snapshot).doc, &id, a);
+                let a = if same { done.clear(); &history[i] } else { &anchors };
+                let ids: Vec<BlockId> = a.iter().map(|a| a.0).collect();
+                edit_steps(std::iter::once(snapshot), &mut done, &|b| holds(b, &ids), &mut |b| mark_comment(std::slice::from_mut(b), &id, a));
             }
             let at = at.min(self.doc.comments.len());
             self.doc.comments.insert(at, thread);
@@ -3245,6 +3897,10 @@ impl Core {
     /// is anchored elsewhere still: copying commented words copies no comment
     /// (Feishu), cutting and pasting them moves it.
     pub fn pasted_comments(&self, blocks: &mut [Block]) {
+        // nothing to look up without a comment pasted (the page's took ~1 ms in a million characters)
+        let mut any = false;
+        each_block(blocks, &mut |b| any |= !b.comments.is_empty() || b.text.runs.iter().any(|r| !r.marks.comments.is_empty()));
+        if !any { return }
         let known: std::collections::HashSet<&str> = self.doc.comments.iter().map(|t| t.id.as_str()).collect();
         let here = crate::comments::anchored(&self.doc);
         crate::comments::strip_blocks(blocks, &|id: &str| !known.contains(id) || here.contains(id));
@@ -3428,6 +4084,24 @@ impl Core {
     /// The selected blocks in document order, top-most only. Passing over a
     /// folded heading also takes the blocks it hides.
     pub fn block_sel_ids(&self) -> Vec<BlockId> {
+        // blocks of one list (the page's blocks listed took a frame ~2 ms in a million characters)
+        if let Some(bs) = self.block_sel && let (Some(pa), Some(ph)) = (self.path(bs.anchor), self.path(bs.head))
+            && pa.len() == ph.len() && pa[..pa.len() - 1] == ph[..ph.len() - 1]
+            && let Some((i, j)) = same_list(*pa.last().unwrap(), *ph.last().unwrap())
+            && let Some((list, _)) = siblings_at(&self.doc.blocks, &pa)
+            && !self.is_hidden(bs.anchor) && (i == j || !self.is_hidden(bs.head))
+        {
+            // those from one to the other of the same list, shown, the last folding nothing after it
+            let (lo, hi) = (i.min(j), i.max(j));
+            if list.get(hi).is_some_and(|b| !(b.folded && matches!(b.kind, BlockKind::Heading { .. }))) {
+                return list[lo..=hi].iter().map(|b| b.id).collect();
+            }
+        }
+        self.block_sel_ids_listed()
+    }
+
+    /// `block_sel_ids` from the page's blocks in order.
+    pub(crate) fn block_sel_ids_listed(&self) -> Vec<BlockId> {
         let Some(bs) = self.block_sel else { return vec![] };
         let vis = self.block_order(true);
         let (Some(a), Some(h)) = (vis.iter().position(|x| *x == bs.anchor), vis.iter().position(|x| *x == bs.head))
@@ -3456,7 +4130,9 @@ impl Core {
     /// ↑ / ↓ (and ⌃P / ⌃N) in block mode. `extend` is Shift.
     /// ↓ past the last block focuses the trailing empty line, adding one if
     /// needed (the only way out of a final code block or table).
-    pub fn trailing_line(&mut self) -> BlockId {
+    pub fn trailing_line(&mut self) -> BlockId { self.hinted(&self.doc.blocks.last().map(|b| b.id).into_iter().collect::<Vec<_>>(), Some(1), |c| c.trailing_line_here()) }
+
+    fn trailing_line_here(&mut self) -> BlockId {
         if let Some(last) = self.doc.blocks.last()
             && matches!(last.kind, BlockKind::Text)
             && last.text.is_empty()
@@ -3591,7 +4267,9 @@ impl Core {
     /// Paste over a block selection (#632, as Feishu does): the blocks go and an empty
     /// paragraph takes their place, the caret in it, so what is pasted next replaces them.
     /// Run it with the paste in one edit group, so they undo as one step.
-    pub fn paste_over_block_sel(&mut self) {
+    pub fn paste_over_block_sel(&mut self) { self.hinted(&self.sel_ends(), Some(1), |c| c.paste_over_block_sel_here()) }
+
+    fn paste_over_block_sel_here(&mut self) {
         let ids = self.block_sel_ids();
         let Some(&last) = ids.last() else { return };
         self.checkpoint(EditKind::Other);
@@ -3609,7 +4287,9 @@ impl Core {
     }
 
     /// Backspace / Delete in block mode.
-    pub fn delete_selected_blocks(&mut self) {
+    pub fn delete_selected_blocks(&mut self) { self.hinted(&self.sel_ends(), Some(1), Self::delete_selected_blocks_here) }
+
+    fn delete_selected_blocks_here(&mut self) {
         let ids = self.block_sel_ids();
         if ids.is_empty() {
             return;
@@ -3828,9 +4508,42 @@ impl Core {
         self.typing.md_shortcuts && self.markdown_block_trigger(false)
     }
 
-    /// Called on Enter before splitting ("```lang" + Enter makes a code block).
+    /// Called on Enter before splitting ("```lang" + Enter makes a code block,
+    /// "$$" + Enter makes a display equation).
     pub fn markdown_enter_shortcut(&mut self) -> bool {
-        self.typing.md_shortcuts && (self.markdown_divider() || self.markdown_block_trigger(true))
+        self.typing.md_shortcuts
+            && (self.markdown_divider() || self.markdown_display_equation().is_some() || self.markdown_block_trigger(true))
+    }
+
+    /// A paragraph of only `$$` + Enter becomes a centred display equation
+    /// (one undo step, so ⌘Z restores `$$`); returns the equation's position.
+    pub fn markdown_display_equation(&mut self) -> Option<Pos> {
+        let p = self.sel.head;
+        if !self.typing.md_shortcuts
+            || !self.sel.is_collapsed()
+            || !self.markdown_enabled(p.block)
+            || self.is_in_table(p.block)
+            || self.parent_kind_is(p.block, |k| matches!(k, BlockKind::Callout { .. }))
+        {
+            return None;
+        }
+        let text = &self.text_of(p.block)?.text;
+        if text != "$$" || p.offset != text.len() {
+            return None;
+        }
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        self.turn_one(p.block, BlockKind::Text);
+        let mut ins = RichText::default();
+        ins.push(EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(String::new()))), ..Marks::default() });
+        if let Some(b) = self.block_mut(p.block) {
+            b.text = ins;
+            b.align = Align::Center;
+        }
+        self.normalize();
+        let eq = Pos::new(p.block, 0);
+        self.sel = Selection::caret(Pos::new(p.block, EQUATION.len()));
+        Some(eq)
     }
 
     fn markdown_block_trigger(&mut self, enter: bool) -> bool {
@@ -4225,7 +4938,9 @@ impl Core {
 
     /// Paste blocks at the caret. The first pasted paragraph joins the text
     /// before the caret and the text after the caret joins the last one.
-    pub fn paste_blocks(&mut self, blocks: Vec<Block>) {
+    pub fn paste_blocks(&mut self, blocks: Vec<Block>) { self.hinted(&self.sel_ends(), Some(1), |c| c.paste_blocks_here(blocks)) }
+
+    fn paste_blocks_here(&mut self, blocks: Vec<Block>) {
         if blocks.is_empty() {
             return;
         }
@@ -4371,7 +5086,9 @@ impl Core {
     }
 
     /// Paste plain text: newlines create paragraphs (or stay literal in code).
-    pub fn paste_text(&mut self, s: &str) {
+    pub fn paste_text(&mut self, s: &str) { self.hinted(&self.sel_ends(), Some(1), |c| c.paste_text_here(s)) }
+
+    fn paste_text_here(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         if !s.contains('\n') || self.is_code(self.sel.head.block) {
             self.break_coalescing();
@@ -4705,6 +5422,62 @@ mod tests {
         crate::docxml::serialize(&c.doc)
     }
 
+    /// Times the steps of the history in a long document: FDL_BIG_DOC=<a DocxXML file>.
+    #[test]
+    #[ignore]
+    fn big_doc_steps() {
+        let Ok(p) = std::env::var("FDL_BIG_DOC") else { return };
+        let mut c = Core::new(crate::docxml::parse(&std::fs::read_to_string(p).unwrap()).unwrap());
+        let mut n = 0;
+        c.doc.for_each_block(|_| n += 1);
+        let t = Instant::now();
+        let d = c.doc.clone();
+        eprintln!("{n} blocks; a copy {:?}", t.elapsed());
+        let t = Instant::now();
+        assert!(d == c.doc);
+        eprintln!("compared {:?}", t.elapsed());
+        c.sel = Selection::caret(Pos::new(c.doc.blocks[c.doc.blocks.len() / 2].id, 0));
+        for _ in 0..3 {
+            let (g, t) = (c.generation, Instant::now());
+            c.enter();
+            let e = t.elapsed();
+            let t = Instant::now();
+            let ch = c.changes_since(g).unwrap();
+            eprintln!("enter {e:?}, then what changed {:?} ({} blocks)", t.elapsed(), ch.ids.len());
+        }
+        let mid = c.doc.blocks.len() / 2;
+        let last = c.doc.blocks.last().unwrap().id;
+        let t = Instant::now();
+        for _ in 0..10 { assert!(find_path(&c.doc.blocks, last).is_some()) }
+        eprintln!("find_path of the last block {:?}", t.elapsed() / 10);
+        let t = Instant::now();
+        c.paths.borrow_mut().fill(&c.doc.blocks);
+        eprintln!("the path index {:?}", t.elapsed());
+        let step = |c: &mut Core, what: &str, f: &dyn Fn(&mut Core)| {
+            let (g, t) = (c.generation, Instant::now());
+            f(c);
+            let e = t.elapsed();
+            let t = Instant::now();
+            let ch = c.changes_since(g);
+            eprintln!("{what} {e:?}, then what changed {:?} ({:?} blocks)", t.elapsed(), ch.map(|c| c.ids.len()));
+        };
+        for k in 0..3 {
+            let (a, b) = (c.doc.blocks[mid + 4 * k].id, c.doc.blocks[mid + 4 * k + 2].id);
+            c.sel = Selection { anchor: Pos::new(b, 0), head: Pos::new(a, 0) };
+            step(&mut c, "delete across", &|c| c.backspace());
+            let (a, b) = (c.doc.blocks[mid + 10].id, c.doc.blocks[mid + 11].id);
+            step(&mut c, "move", &|c| c.move_block(a, b, true));
+            c.sel = Selection::caret(Pos::new(c.doc.blocks[mid].id, 0));
+            step(&mut c, "paste", &|c| c.paste_markdown("一\n\n二\n\n三"));
+        }
+        let t = Instant::now();
+        c.undo();
+        eprintln!("undo {:?}", t.elapsed());
+        let t = Instant::now();
+        c.redo();
+        eprintln!("redo {:?}", t.elapsed());
+    }
+
     #[test]
     fn word_at_finds_chinese_and_japanese_words() {
         let w = |s: &str, at: &str| { let r = word_at(s, s.find(at).unwrap()); s[r].to_string() };
@@ -4729,6 +5502,37 @@ mod tests {
 
     fn id(c: &Core, n: usize) -> BlockId {
         c.units()[n].id
+    }
+
+    #[test]
+    fn typing_leaves_a_trail_of_the_blocks_it_changed() {
+        let mut c = doc("<title>T</title><p>one</p><p>two</p>");
+        let (one, two) = (id(&c, 1), id(&c, 2));
+        let g0 = c.generation;
+        assert_eq!(c.text_edits_since(g0), Some(&[][..]));
+        c.sel = Selection::caret(Pos::new(one, 3));
+        c.insert_text("x");
+        c.backspace();
+        c.sel = Selection::caret(Pos::new(two, 0));
+        c.delete_forward();
+        assert_eq!(c.text_edits_since(g0), Some(&[one, two][..]));
+        let g1 = c.generation;
+        c.replace_in_block(two, 0..0, "W");
+        assert_eq!(c.text_edits_since(g1), Some(&[one, two][..]), "a later start is covered by the same trail");
+        // Anything else ends it: here a block split off.
+        c.enter();
+        assert_eq!(c.text_edits_since(g0), None);
+        assert_eq!(c.text_edits_since(g1), None);
+        // A copy keeps no trail, its generations being its own from then on.
+        let g2 = c.generation;
+        c.insert_text("y");
+        assert!(c.text_edits_since(g2).is_some());
+        assert_eq!(c.clone().text_edits_since(g2), None);
+        // Typing over a selection that spans blocks is no text-only edit.
+        c.sel = Selection { anchor: Pos::new(one, 0), head: Pos::new(two, 1) };
+        let g3 = c.generation;
+        c.insert_text("z");
+        assert_eq!(c.text_edits_since(g3), None);
     }
 
     #[test]
@@ -5295,7 +6099,7 @@ mod tests {
         assert_eq!(c.undo.len(), UNDO_STEPS);
         // Huge steps: memory wins, down to the minimum.
         for _ in 0..UNDO_MIN_STEPS + 5 {
-            c.push_undo(Snapshot { doc: Document::default(), sel: c.sel, bytes: UNDO_BYTES / 4 });
+            c.push_undo(Snapshot { doc: Kept::default(), sel: c.sel, bytes: UNDO_BYTES / 4, generation: None });
         }
         assert_eq!(c.undo.len(), UNDO_MIN_STEPS);
         assert!(c.undo());
@@ -6230,6 +7034,71 @@ mod tests {
     }
 
     #[test]
+    fn markdown_display_equation_trigger() {
+        // `$$` + Enter on an empty paragraph becomes a centred display equation.
+        let mut c = doc("<title>T</title><p></p>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "$$");
+        let p = c.markdown_display_equation().expect("triggers on $$");
+        assert_eq!(p, Pos::new(b, 0));
+        assert_eq!(c.sel, Selection::caret(Pos::new(b, EQUATION.len())));
+        assert_eq!(c.equation_source(p).as_deref(), Some(""));
+        assert_eq!(c.block(b).unwrap().align, Align::Center);
+        assert_eq!(c.block(b).unwrap().kind, BlockKind::Text);
+        // Undo restores the literal `$$` paragraph and its alignment.
+        assert!(c.undo());
+        assert_eq!(xml(&c), "<title>T</title>\n<p>$$</p>\n");
+        assert_eq!(c.block(b).unwrap().align, Align::Left);
+        // Also triggered via `markdown_enter_shortcut`, then edited and round-tripped.
+        assert!(c.markdown_enter_shortcut());
+        c.set_equation_source(Pos::new(b, 0), "E = mc^2");
+        let out_xml = xml(&c);
+        assert_eq!(out_xml, "<title>T</title>\n<p align=\"center\"><latex>E = mc^2</latex></p>\n");
+        let reparsed_xml = crate::docxml::parse(&out_xml).unwrap();
+        assert_eq!(crate::docxml::serialize(&reparsed_xml), out_xml);
+        let md = crate::markdown::write_file(&c.doc, "", None);
+        assert_eq!(md, "$$\nE = mc^2\n$$\n");
+        let from_md = crate::markdown::parse_file(&md, "T", None);
+        assert_eq!(crate::markdown::write_file(&from_md, "", None), md);
+        assert_eq!(crate::docxml::serialize(&from_md), out_xml);
+    }
+
+    #[test]
+    fn markdown_display_equation_guards() {
+        // Code block: `$$` + Enter must not trigger.
+        let mut c = doc("<title>T</title><pre lang=\"rust\">$$</pre>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 2));
+        assert_eq!(c.markdown_display_equation(), None);
+        assert!(!c.markdown_enter_shortcut());
+        assert_eq!(c.text_of(b).unwrap().text, "$$");
+        // Table cell: must not trigger.
+        let mut c = doc("<title>T</title><table><tr><td><p>$$</p></td></tr></table>");
+        let cell = c.units().into_iter().find(|u| u.id != TITLE).unwrap().id;
+        c.sel = Selection::caret(Pos::new(cell, 2));
+        assert_eq!(c.markdown_display_equation(), None);
+        assert!(!c.markdown_enter_shortcut());
+        // Callout: must not trigger.
+        let mut c = doc("<title>T</title><callout><p>$$</p></callout>");
+        let inside = c.units().into_iter().find(|u| u.id != TITLE).unwrap().id;
+        c.sel = Selection::caret(Pos::new(inside, 2));
+        assert_eq!(c.markdown_display_equation(), None);
+        assert!(!c.markdown_enter_shortcut());
+        // Non-empty paragraph (extra text before or after `$$`): must not trigger.
+        for (src, off) in [("<title>T</title><p>$$x</p>", 2), ("<title>T</title><p>x$$</p>", 3)] {
+            let mut c = doc(src);
+            c.sel = Selection::caret(Pos::new(id(&c, 1), off));
+            assert_eq!(c.markdown_display_equation(), None, "{src}");
+        }
+        // Disabled when md_shortcuts is off.
+        let mut c = doc("<title>T</title><p>$$</p>");
+        c.typing.md_shortcuts = false;
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 2));
+        assert_eq!(c.markdown_display_equation(), None);
+    }
+
+    #[test]
     fn markdown_full_width_markers() {
         // Typed in front of existing text: the text stays, ⌘Z brings back the marker as typed.
         let mut c = doc("<title>T</title><p>a<b>bc</b></p>");
@@ -6470,6 +7339,35 @@ mod tests {
         assert_eq!(xml(&c), after);
         c.undo();
         assert_eq!(xml(&c), before);
+    }
+
+    #[test]
+    fn backspace_after_inline_equation_selects_before_deleting() {
+        let mut c = doc("<title>T</title><p>a<latex>E=mc^2</latex>b</p>");
+        let b = id(&c, 1);
+        let before = xml(&c);
+        let undo_len = c.undo.len();
+        // Caret right after the equation (`a` + U+FFFC = 1 + 3 = 4).
+        c.sel = Selection::caret(Pos::new(b, 1 + EQUATION.len()));
+        c.backspace();
+        // First Backspace selects the equation without changing the document or pushing an undo step.
+        assert_eq!(xml(&c), before);
+        assert_eq!(c.undo.len(), undo_len);
+        assert_eq!(c.sel, Selection { anchor: Pos::new(b, 1 + EQUATION.len()), head: Pos::new(b, 1) });
+        // Second Backspace deletes the selected equation; one undo brings it back.
+        c.backspace();
+        assert_eq!(xml(&c), "<title>T</title>\n<p>ab</p>\n");
+        assert_eq!(c.sel, Selection::caret(Pos::new(b, 1)));
+        assert!(c.undo());
+        assert_eq!(xml(&c), before);
+        // Other inline objects (e.g. a doc mention) still delete in one Backspace as before.
+        let mut c2 = doc("<title>T</title><p>a</p>");
+        let b2 = id(&c2, 1);
+        c2.sel = Selection::caret(Pos::new(b2, 1));
+        c2.insert_doc_link(&InlineDocLink { id: "d1".into(), title: "Note".into() });
+        assert_eq!(c2.sel.head.offset, 1 + EQUATION.len());
+        c2.backspace();
+        assert_eq!(xml(&c2), "<title>T</title>\n<p>a</p>\n");
     }
 
     #[test]

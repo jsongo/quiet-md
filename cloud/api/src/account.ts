@@ -282,6 +282,25 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
+   * `verify` of each of `commits` in turn, each the next's parent, the first `expect`, in one call: an
+   * encrypted library's history copied in the clear (cloud-e2ee-removal.md). Each commit's changes,
+   * size and files come back for the log and the index of versions.
+   */
+  async verifyChain(commits: string[], expect: string | null, user?: string): Promise<{ ok: true; checked: Extract<Verified, { ok: true }>[] } | Extract<Verified, { ok: false }>> {
+    if (user) this.remember(user);
+    const checked: Extract<Verified, { ok: true }>[] = [];
+    let prev = expect;
+    for (const c of commits) {
+      const v = await this.verify(c, prev, user);
+      if (!v.ok) return v;
+      if (v.sealed) return { ok: false, code: "bad_object", message: "a plaintext library's commits are plaintext" };
+      checked.push(v);
+      prev = c;
+    }
+    return { ok: true, checked };
+  }
+
+  /**
    * `verify` of each of `commits` in turn, each the next's parent, the first's `expect` (an encrypted
    * library's copied history, cloud-e2ee.md §8), in one call: one call a commit took about 90 ms
    * between the two Durable Objects, so a library of 700 commits went past the app's 60 s.

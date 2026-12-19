@@ -2,7 +2,7 @@ use crate::input::InputSnapshot;
 use anyhow::{Result, anyhow, bail};
 use futures::channel::oneshot;
 use gpui::*;
-use gpui_wgpu::{CosmicTextSystem, GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_renderer_wgpu::{CosmicTextSystem, GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JObject, JValue},
@@ -280,7 +280,7 @@ impl AndroidPlatform {
     fn new(host: Arc<Host>, native: NativeWindow, width: i32, height: i32, scale: f32) -> Self {
         let (dispatcher, main) = Dispatcher::new(host.clone());
         let locale = || host.string("languageTag").unwrap_or_else(|| "en-US".into());
-        // quiet.md: system fonts memory-mapped, with Android's own fallback order (gpui_wgpu patch 0064).
+        // quiet.md: system fonts memory-mapped, with Android's own fallback order (gpui_renderer_wgpu patch 0064).
         let text = Arc::new(CosmicTextSystem::new_android("Roboto", &locale()));
         Self {
             host,

@@ -20,8 +20,8 @@ wrangler=${WRANGLER:-npx -y wrangler@4}
 key=${MINISIGN_KEY:-$HOME/.minisign/quiet-md.key}
 pub=packaging/update-key.pub
 api=$(sed -n 's/^pub const API: u32 = \([0-9]*\);.*/\1/p' crates/cli/src/panel/mod.rs)
-format=$(sed -n 's/^pub const FORMAT: u32 = \([0-9]*\);.*/\1/p' crates/core/src/store.rs)
-[ -n "$api" ] && [ -n "$format" ] || { echo "could not read API (crates/cli/src/panel/mod.rs) or FORMAT (crates/core/src/store.rs)" >&2; exit 1; }
+format=$(sed -n 's/^pub const FORMAT: u32 = \([0-9]*\);.*/\1/p' crates/core/src/library_paths.rs)
+[ -n "$api" ] && [ -n "$format" ] || { echo "could not read API (crates/cli/src/panel/mod.rs) or FORMAT (crates/core/src/library_paths.rs)" >&2; exit 1; }
 channel="a$api-f$format"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 commit=$(git rev-parse HEAD)

@@ -7,7 +7,7 @@
 //
 //   QUIET_BIN=target/release/quiet QUIET_MD_HOME=$(mktemp -d) node integrations/codex/dev/mock-host.mjs --web <web build> [--port 8790]
 //
-// http://127.0.0.1:<port>/            the host page (?open=<doc path> shows one; ?theme=dark; ?lang=en)
+// http://127.0.0.1:<port>/            the host page (?open=<doc path> shows one; ?theme=dark; ?lang=en; ?host=claude)
 // GET  /log                           what happened, JSON: [{ t, kind, data }] (ui/message, context, tools/call …)
 // POST /rpc  {method, params}         a request to the MCP server, answered as it answers (open_in_quiet,
 //                                     which starts the desktop app, is answered by the mock unless --forward-open)
@@ -55,7 +55,9 @@ const HOST = `<!doctype html><meta charset="utf-8"><title>Quiet panel · mock ho
   .box { background: #fff; border: 1px solid #e4e4e7; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; min-height: 36px; font: 12px/1.5 ui-monospace, Menlo, monospace; }
   #composer { min-height: 120px; } .sent { border-top: 1px dashed #e4e4e7; margin-top: 6px; padding-top: 6px; color: #52525b; }
   #thread .sent:first-child { border: 0; margin: 0; padding: 0; }
-  .chip { display: inline-block; font: 12px system-ui, sans-serif; background: #f4f4f5; border: 1px solid #d4d4d8; border-radius: 6px; padding: 1px 7px; margin: 0 4px 4px 0; white-space: nowrap; }
+  .chip { display: inline-block; font: 12px system-ui, sans-serif; background: #f4f4f5; border: 1px solid #d4d4d8; border-radius: 6px; padding: 1px 7px; margin: 0 4px 4px 0; white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  body.dark { background: #18181b; color: #fafafa; } body.dark .box { background: #27272a; border-color: #3f3f46; } body.dark .chip { background: #3f3f46; border-color: #52525b; }
+  body.dark iframe { border-color: #3f3f46; background: #18181b; }
   iframe { flex: 1; border: 0; border-left: 1px solid #e4e4e7; background: #fff; }
 </style>
 <div id="side">
@@ -67,7 +69,8 @@ const HOST = `<!doctype html><meta charset="utf-8"><title>Quiet panel · mock ho
 <iframe id="f" sandbox="allow-scripts allow-same-origin"></iframe>
 <script>
 const q = new URLSearchParams(location.search), f = document.getElementById('f')
-const theme = q.get('theme') || 'light', open = q.get('open')
+const theme = q.get('theme') || 'light', open = q.get('open'), claude = q.get('host') === 'claude'
+document.body.classList.toggle('dark', theme === 'dark')
 const $ = (id) => document.getElementById(id)
 const record = (kind, data) => fetch('/event', { method: 'POST', body: JSON.stringify({ kind, data }) })
 const toApp = (m) => f.contentWindow.postMessage({ jsonrpc: '2.0', ...m }, '*')
@@ -87,8 +90,9 @@ window.addEventListener('message', async (ev) => {
   switch (m.method) {
     case 'ui/initialize':
       record('ui/initialize', p)
-      return reply({ result: { protocolVersion: '2026-01-26', hostInfo: { name: 'mock-host', version: '0' },
-        hostCapabilities: { serverTools: {}, openLinks: {}, logging: {}, updateModelContext: { text: {} }, message: { text: {} }, experimental: { 'openai/message': {}, 'openai/modelContext': {} } },
+      // ?host=claude: answers as Claude does (no drafts; the panel shows what is attached itself)
+      return reply({ result: { protocolVersion: '2026-01-26', hostInfo: { name: claude ? 'claude-mock' : 'mock-host', version: '0' },
+        hostCapabilities: { serverTools: {}, openLinks: {}, logging: {}, updateModelContext: { text: {} }, message: { text: {} }, ...(claude ? {} : { experimental: { 'openai/message': {}, 'openai/modelContext': {} } }) },
         hostContext: { theme, locale: q.get('lang') || navigator.language, displayMode: 'fullscreen', availableDisplayModes: ['inline', 'fullscreen'], platform: 'desktop' } } })
     case 'ui/notifications/initialized':
       record('initialized', {}); initialized = true

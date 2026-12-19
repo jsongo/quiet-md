@@ -6,7 +6,7 @@
 //! `<library>/themes/*.css`, and one named after a built-in replaces it.
 
 use fdl_core::vfs::PathExt as _;
-use crate::editor_theme::TOKENS;
+use tokens::TOKENS;
 use gpui::Hsla;
 use std::collections::HashMap;
 #[cfg(test)]
@@ -289,7 +289,7 @@ impl Style {
     }
     pub fn token(&self, name: &str) -> Hsla {
         let i = TOKENS.iter().position(|t| *t == name).unwrap_or(0);
-        self.tokens[i].map(crate::theme::adapt).unwrap_or_else(|| crate::editor_theme::base_color(i, self.feishu))
+        self.tokens[i].map(crate::theme::adapt).unwrap_or_else(|| tokens::base_color(i, self.feishu))
     }
     /// A named colour the theme sets (`kind` is color / background / callout / highlight / border).
     pub fn palette(&self, kind: &str, name: &str) -> Option<Hsla> {
@@ -326,7 +326,7 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn name(&self) -> &str { if crate::settings::english() { self.name_en.as_deref().unwrap_or(&self.name) } else { &self.name } }
+    pub fn name(&self) -> &str { if crate::l10n::english() { self.name_en.as_deref().unwrap_or(&self.name) } else { &self.name } }
     /// A built-in theme the user has edited (their copy replaces it).
     pub fn customized(&self) -> bool { self.edited }
 }
@@ -353,16 +353,16 @@ pub fn active() -> &'static Style {
 }
 #[cfg(test)]
 thread_local! { static TEST_STYLE: std::cell::Cell<Option<&'static Style>> = const { std::cell::Cell::new(None) }; }
-/// Tests: draw with `st` on this thread only (its base too, `settings::feishu`), leaving the app's theme alone.
+/// Tests: draw with `st` on this thread only (its base too, `crate::prefs::feishu`), leaving the app's theme alone.
 #[cfg(test)]
 pub fn with_style<R>(st: &'static Style, f: impl FnOnce() -> R) -> R {
     let was = TEST_STYLE.with(|t| t.replace(Some(st)));
+    let base = crate::prefs::TEST_BASE.with(|b| b.replace(Some(st.feishu)));
     let r = f();
     TEST_STYLE.with(|t| t.set(was));
+    crate::prefs::TEST_BASE.with(|b| b.set(base));
     r
 }
-#[cfg(test)]
-pub fn test_base() -> Option<bool> { TEST_STYLE.with(|t| t.get()).map(|st| st.feishu) }
 pub fn color(i: usize) -> Option<Hsla> {
     let c = active().tokens.get(i).copied().flatten().map(crate::theme::adapt)?;
     // a link is coloured text on the page: lifted until it reads in the dark, like `a.color`
@@ -380,6 +380,13 @@ pub fn set_doc_font(family: &str) { crate::fonts::store(&DOC_FONT, family) }
 /// 外观 › 代码字体 (#495): code's family when the reader picked one.
 static CODE_FONT: RwLock<Option<&'static str>> = RwLock::new(None);
 pub fn set_code_font(family: &str) { crate::fonts::store(&CODE_FONT, family) }
+
+/// 外观 › 第二字体: the family a character the document or code font lacks is drawn in, ahead of
+/// the platform's fallbacks (`fallback_font`).
+static FALLBACK_FONT: RwLock<Option<&'static str>> = RwLock::new(None);
+pub fn set_fallback_font(family: &str) { crate::fonts::store(&FALLBACK_FONT, family) }
+/// The 第二字体 picked, if any (and installed).
+pub fn fallback_font() -> Option<&'static str> { *FALLBACK_FONT.read().unwrap() }
 
 /// The family `key` (`page.font`, `title.font`, `h1.font` …) is drawn in: the
 /// reader's choice for the document's text, else the theme's.
@@ -527,7 +534,7 @@ pub fn doc_len_in(st: &Style, n: f32) -> f32 {
     // a custom size is absolute: its step is from this theme's body, so every theme lands on it
     let abs = f32::from_bits(DOC_ABS.load(Ordering::Relaxed));
     let step = if abs > 0. { (abs - body).round() as i32 } else { DOC_STEP.load(Ordering::Relaxed) };
-    crate::phone::text(scale_len(n, body, step))
+    crate::platform::text(scale_len(n, body, step))
 }
 
 /// Whole pixels keep baselines crisp; step 0 returns `n` untouched.
@@ -536,7 +543,7 @@ fn scale_len(n: f32, body: f32, step: i32) -> f32 {
     (n * (body + step as f32).max(1.) / body).round()
 }
 /// Bumped whenever what is drawn may change (the editor re-measures its rows).
-pub fn generation() -> u64 { GENERATION.load(Ordering::Relaxed) }
+pub fn generation() -> u64 { GENERATION.load(Ordering::Relaxed) + crate::platform::changes() }
 /// Something every theme draws changed (light / dark).
 pub fn touch() { GENERATION.fetch_add(1, Ordering::Relaxed); }
 pub fn themes() -> std::sync::RwLockReadGuard<'static, Vec<Theme>> { THEMES.read().unwrap() }
@@ -544,8 +551,8 @@ pub fn themes() -> std::sync::RwLockReadGuard<'static, Vec<Theme>> { THEMES.read
 pub fn errors() -> Vec<String> { ERRORS.read().unwrap().clone() }
 /// The themes folder: the top-level folder in front's (W21), else this computer's.
 pub fn dir() -> PathBuf {
-    let root = crate::store::Store::active_dir();
-    if root.join(crate::store::INTERNAL).exists() { crate::store::Store::themes_dir_of(&root) } else { crate::store::Store::settings_dir().join("themes") }
+    let root = fdl_core::app_settings::active_dir();
+    if root.join(fdl_core::library_paths::INTERNAL).exists() { fdl_core::app_settings::themes_dir_of(&root) } else { fdl_core::app_settings::settings_dir().join("themes") }
 }
 
 // ---- CSS
@@ -752,7 +759,7 @@ fn parse_with_fonts<'a>(css: &str, fonts: &mut dyn FnMut() -> &'a [String]) -> R
     // At-rules are skipped whole; a `@media (prefers-color-scheme: dark)` block is the one people
     // write, and it never applies: the dark look is worked out from the light colours. Say so.
     if css.contains("@media") {
-        warn.push(format!("@media … — {}", crate::settings::tr("深色效果由浅色配色推算，主题不能单独写深色值", "the dark look is worked out from the light colours; a theme can't set its own")));
+        warn.push(format!("@media … — {}", crate::l10n::tr("深色效果由浅色配色推算，主题不能单独写深色值", "the dark look is worked out from the light colours; a theme can't set its own")));
     }
     for (n, v) in &vars {
         let v = subst(v, &vars, 0);
@@ -846,7 +853,7 @@ fn parse_with_fonts<'a>(css: &str, fonts: &mut dyn FnMut() -> &'a [String]) -> R
         // A full copy of the older feishu.css carries these values, which that base never drew.
         if feishu && FEISHU_UNDRAWN.iter().any(|(k, old)| *k == p.key && v.trim().eq_ignore_ascii_case(old)) { continue }
         if matches!(def, Def::Unused) {
-            warn.push(format!("{} {{ {} }} — {}", p.sel, p.prop, crate::settings::tr("飞书基础样式不使用", "unused by the feishu base")));
+            warn.push(format!("{} {{ {} }} — {}", p.sel, p.prop, crate::l10n::tr("飞书基础样式不使用", "unused by the feishu base")));
             continue;
         }
         // A colour property backed by a token sets the token too.
@@ -935,7 +942,7 @@ pub fn select(id: &str) -> String {
     let Some(t) = list.iter().find(|t| t.id == id).or_else(|| list.first()) else { return "craft".into() };
     ACTIVE.store(t.style as *const Style as *mut Style, Ordering::Relaxed);
     GENERATION.fetch_add(1, Ordering::Relaxed);
-    crate::settings::set_base(t.style.feishu);
+    crate::prefs::set_base(t.style.feishu);
     t.id.clone()
 }
 
@@ -969,7 +976,7 @@ pub fn duplicate(id: &str) -> std::io::Result<(String, PathBuf)> {
     fdl_core::vfs::create_dir_all(&d)?;
     let (new_id, p) = (1..).map(|n| { let s = if n == 1 { format!("{id}-copy") } else { format!("{id}-copy-{n}") }; let p = d.join(format!("{s}.css")); (s, p) })
         .find(|(s, p)| !p.fs_exists() && !BUNDLED.iter().any(|(b, _)| b == s)).unwrap();
-    let name = format!("{} {}", t.name, crate::settings::tr("副本", "copy"));
+    let name = format!("{} {}", t.name, crate::l10n::tr("副本", "copy"));
     let mut out = String::with_capacity(src.len());
     for line in src.lines() {
         let l = line.trim_start();
@@ -1038,7 +1045,7 @@ fn base_css(feishu: bool, name: &str, name_en: &str, description: &str) -> Strin
     out += "\n  /* Other document UI details (selection, hover, table tools, etc.) */\n";
     for (i, t) in TOKENS.iter().enumerate() {
         // Window material depends on the running OS, not the document theme.
-        if *t != "window" && !RULE_TOKENS.contains(t) { out += &format!("  --token-{}: {};\n", t.replace('_', "-"), css_color(crate::editor_theme::base_color(i, feishu))); }
+        if *t != "window" && !RULE_TOKENS.contains(t) { out += &format!("  --token-{}: {};\n", t.replace('_', "-"), css_color(tokens::base_color(i, feishu))); }
     }
     out += "}\n";
     let mut sel = "";
@@ -1073,6 +1080,46 @@ fn base_css(feishu: bool, name: &str, name_en: &str, description: &str) -> Strin
 const CRAFT_DESCRIPTION: &str = "Craft for macOS 的文档样式：SF Pro 15 / 22，虚点分隔线，蓝色强调。";
 #[cfg(test)]
 const FEISHU_DESCRIPTION: &str = "飞书文档的正文样式：16 / 26，标题 Medium，蓝色链接。";
+
+
+/// The document's colour tokens by name (`editor_theme::Theme`): the active theme's value, else the
+/// base style's. Not every token is read in every build.
+#[allow(dead_code)]
+pub mod tokens {
+    /// Document colour tokens: a theme file may override any of them by name
+    /// (docs/THEMES.md); otherwise they come from the base style.
+    macro_rules! tokens {
+        ($($n:ident),* $(,)?) => {
+            #[allow(non_camel_case_types)]
+            #[derive(Clone, Copy)]
+            enum Tok { $($n),* }
+            /// Names a theme file uses for the colour tokens, in index order.
+            pub const TOKENS: &[&str] = &[$(stringify!($n)),*];
+            /// The base style's value of token `i`.
+            pub fn base_color(i: usize, feishu: bool) -> gpui::Hsla {
+                const ALL: &[(fn() -> gpui::Hsla, fn() -> gpui::Hsla)] = &[$((crate::feishu_theme::Theme::$n, crate::theme::Theme::$n)),*];
+                if feishu { (ALL[i].0)() } else { (ALL[i].1)() }
+            }
+            pub struct Theme;
+            impl Theme {
+                $(pub fn $n() -> gpui::Hsla { crate::themes::color(Tok::$n as usize).unwrap_or_else(|| base_color(Tok::$n as usize, crate::prefs::feishu())) })*
+            }
+        };
+    }
+    tokens!(
+        text, text_caption, text_placeholder, block_placeholder, text_disabled, text_code,
+        link, link_hover, primary, primary_500, primary_fill_1, bg_body,
+        bg_overlay, line_divider, line_border, fill_hover, fill_hover_strong, fill_pressed,
+        fill_turninto_active, selection, block_hover, block_selected, handle_active, size_cell,
+        size_cell_border, size_cell_active, size_cell_disabled, swatch_border, block_bg_area, todo_done,
+        shadow, code_hover_ring, quote_bar, caret, pinned,
+        table_header, table_line, table_bar_hover, table_bar_selected, danger_bar, danger_cell,
+        danger, window, sidebar_text, sidebar_hover, sidebar_selected, sidebar_section,
+        button_border, code_chip, code_chip_border, code_bg, code_gutter, code_gutter_line,
+        code_border, code_line_number, caption, menu_highlight, popover_bg, separator_dots,
+        todo_box, code_text, spelling, grammar, comment_bg, comment_bg_active, comment_line,
+    );
+}
 
 #[cfg(test)]
 mod tests {

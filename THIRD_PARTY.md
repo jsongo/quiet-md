@@ -4,11 +4,11 @@ Quiet is distributed under the [MIT license](LICENSE). The following third-party
 
 ## Rust dependencies
 
-This table lists 899 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
+This table lists 869 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
 
 Run `scripts/licences.sh` to regenerate the table from the full dependency list.
 
-GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive_refineable`, `sum_tree`, `scheduler`, `http_client`, `ztracing` and `ztracing_macro` packages at versions 0.1.0 / 0.2.2 in the table) come from [Zed](https://github.com/zed-industries/zed) under Apache-2.0. The pinned snapshot lives in `vendor/zed/crates`, with the full license in `vendor/zed/LICENSE-APACHE`. Local patches in `vendor/zed/patches` mark changes with `quiet.md:` comments. See [Vendored patches](vendor/PATCHES.md).
+GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among them `gpui_refineable`, `gpui_derive_refineable`, `gpui_sum_tree`, `gpui_scheduler` and `gpui_http_client`) come from [GPUI](https://github.com/zed-industries/gpui) under Apache-2.0. The pinned release lives in `vendor/gpui/crates`, with the full license in `vendor/gpui/LICENSE-APACHE`. Local patches in `vendor/gpui/patches` mark changes with `quiet.md:` comments. See [Vendored patches](vendor/PATCHES.md).
 
 `xim-ctext` is vendored in `vendor/xim-ctext` with a rewritten decoder. It comes from [xim-rs](https://github.com/Riey/xim-rs) under MIT, and the license is in `vendor/xim-ctext/LICENSE`.
 
@@ -27,7 +27,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | addr2line | 0.27.1 | Apache-2.0 OR MIT |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | aead | 0.5.2 | MIT OR Apache-2.0 |
-| aes | 0.8.4 | MIT OR Apache-2.0 |
 | aes | 0.9.4 | MIT OR Apache-2.0 |
 | ahash | 0.8.12 | MIT OR Apache-2.0 |
 | aho-corasick | 1.1.5 | Unlicense OR MIT |
@@ -45,13 +44,13 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | arbitrary | 1.5.0 | MIT OR Apache-2.0 |
 | arc-swap | 1.9.5 | MIT OR Apache-2.0 |
 | arg_enum_proc_macro | 0.3.4 | MIT |
-| argon2 | 0.5.3 | MIT OR Apache-2.0 |
 | arrayref | 0.3.9 | BSD-2-Clause |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 |
 | as-raw-xcb-connection | 1.0.1 | MIT OR Apache-2.0 |
 | as-slice | 0.2.1 | MIT OR Apache-2.0 |
 | ash | 0.38.0+1.3.281 | MIT OR Apache-2.0 |
 | ashpd | 0.13.13 | MIT |
+| ashpd | 0.14.3 | MIT |
 | async-broadcast | 0.7.2 | MIT OR Apache-2.0 |
 | async-channel | 2.5.0 | Apache-2.0 OR MIT |
 | async-executor | 1.14.0 | Apache-2.0 OR MIT |
@@ -62,7 +61,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | async-process | 2.5.0 | Apache-2.0 OR MIT |
 | async-recursion | 1.2.0 | MIT OR Apache-2.0 |
 | async-signal | 0.2.14 | Apache-2.0 OR MIT |
-| async-task | 4.7.1 | Apache-2.0 OR MIT |
+| async-task | 4.8.0 | Apache-2.0 OR MIT |
 | async-trait | 0.1.92 | MIT OR Apache-2.0 |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT |
 | atspi | 0.29.0 | Apache-2.0 OR MIT |
@@ -77,20 +76,15 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | base64 | 0.23.1 | MIT OR Apache-2.0 |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT |
 | bip39 | 2.2.2 | CC0-1.0 |
-| bit-set | 0.8.0 | Apache-2.0 OR MIT |
-| bit-set | 0.10.0 | Apache-2.0 OR MIT |
-| bit-vec | 0.8.0 | Apache-2.0 OR MIT |
-| bit-vec | 0.9.1 | Apache-2.0 OR MIT |
+| bit-set | 0.11.1 | Apache-2.0 OR MIT |
+| bit-vec | 0.10.2 | Apache-2.0 OR MIT |
 | bit_field | 0.10.3 | Apache-2.0/MIT |
 | bitcoin_hashes | 0.14.101 | CC0-1.0 |
 | bitflags | 1.3.2 | MIT/Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | bitstream-io | 4.10.0 | MIT/Apache-2.0 |
-| blake2 | 0.10.6 | MIT OR Apache-2.0 |
-| block | 0.1.6 | MIT |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 |
-| block-padding | 0.3.3 | MIT OR Apache-2.0 |
 | block-padding | 0.4.2 | MIT OR Apache-2.0 |
 | block2 | 0.5.1 | MIT |
 | block2 | 0.6.2 | MIT |
@@ -108,7 +102,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | bytes | 1.12.1 | MIT |
 | calloop | 0.14.5 | MIT |
 | calloop-wayland-source | 0.4.1 | MIT |
-| cbc | 0.1.2 | MIT OR Apache-2.0 |
 | cbc | 0.2.1 | MIT OR Apache-2.0 |
 | cbindgen | 0.28.0 | MPL-2.0 |
 | cc | 1.9.0 | MIT OR Apache-2.0 |
@@ -117,15 +110,11 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | cfg_aliases | 0.2.2 | MIT |
 | chacha20 | 0.9.1 | Apache-2.0 OR MIT |
 | chacha20poly1305 | 0.10.1 | Apache-2.0 OR MIT |
-| chrono | 0.4.45 | MIT OR Apache-2.0 |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
 | cipher | 0.5.2 | MIT OR Apache-2.0 |
 | clru | 0.6.3 | MIT |
 | cmov | 0.5.4 | Apache-2.0 OR MIT |
-| cocoa | 0.25.0 | MIT OR Apache-2.0 |
-| cocoa-foundation | 0.1.2 | MIT OR Apache-2.0 |
 | codespan-reporting | 0.13.1 | Apache-2.0 |
-| collections | 0.1.0 | Apache-2.0 |
 | color | 0.3.3 | Apache-2.0 OR MIT |
 | color_quant | 1.1.0 | MIT |
 | combine | 4.6.9 | MIT |
@@ -136,13 +125,9 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | const-random | 0.1.18 | MIT OR Apache-2.0 |
 | const-random-macro | 0.1.16 | MIT OR Apache-2.0 |
 | convert_case | 0.10.0 | MIT |
-| core-foundation | 0.9.4 | MIT OR Apache-2.0 |
 | core-foundation | 0.10.0 | MIT OR Apache-2.0 |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 |
-| core-graphics | 0.23.2 | MIT OR Apache-2.0 |
 | core-graphics | 0.24.0 | MIT OR Apache-2.0 |
-| core-graphics-helmer-fork | 0.24.0 | MIT OR Apache-2.0 |
-| core-graphics-types | 0.1.3 | MIT OR Apache-2.0 |
 | core-graphics-types | 0.2.0 | MIT OR Apache-2.0 |
 | core-text | 21.0.0 | MIT OR Apache-2.0 |
 | core_detect | 1.0.0 | MIT/Apache-2.0 |
@@ -177,14 +162,11 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | deranged | 0.5.9 | MIT OR Apache-2.0 |
 | derive_more | 2.1.1 | MIT |
 | derive_more-impl | 2.1.1 | MIT |
-| derive_refineable | 0.1.0 | Apache-2.0 |
 | digest | 0.10.7 | MIT OR Apache-2.0 |
 | digest | 0.11.3 | MIT OR Apache-2.0 |
-| dirs | 5.0.1 | MIT OR Apache-2.0 |
+| dirs | 6.0.0 | MIT OR Apache-2.0 |
 | dirs | 7.0.0 | MIT OR Apache-2.0 |
-| dirs-sys | 0.4.1 | MIT OR Apache-2.0 |
 | dirs-sys | 0.5.0 | MIT OR Apache-2.0 |
-| dispatch | 0.2.0 | MIT |
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 |
 | dlib | 0.5.3 | MIT |
@@ -214,7 +196,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | exr | 1.74.2 | BSD-3-Clause |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 |
-| fancy-regex | 0.20.2 | MIT |
 | faster-hex | 2.1.0 | MIT |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | fax | 0.2.7 | MIT |
@@ -235,6 +216,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | font-types | 0.12.7 | MIT OR Apache-2.0 |
 | fontconfig-parser | 0.5.8 | MIT |
 | fontdb | 0.23.0 | MIT |
+| fontdb | 0.24.0 | MIT |
 | foreign-types | 0.5.0 | MIT/Apache-2.0 |
 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 |
@@ -306,25 +288,32 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | gix-zlib | 0.4.1 | MIT OR Apache-2.0 |
 | gl_generator | 0.14.0 | Apache-2.0 |
 | glifo | 0.4.0 | Apache-2.0 OR MIT |
-| glow | 0.17.0 | MIT OR Apache-2.0 OR Zlib |
+| glow | 0.18.0 | MIT OR Apache-2.0 OR Zlib |
 | glutin_wgl_sys | 0.6.1 | Apache-2.0 |
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 |
-| gpui | 0.2.2 | Apache-2.0 |
+| gpui | 0.3.0 | Apache-2.0 |
+| gpui-macros | 0.3.0 | Apache-2.0 |
 | gpui_android | 0.1.0 | Apache-2.0 |
-| gpui_apple | 0.1.0 | Apache-2.0 |
-| gpui_ios | 0.1.0 | Apache-2.0 |
-| gpui_linux | 0.1.0 | Apache-2.0 |
-| gpui_macos | 0.1.0 | Apache-2.0 |
-| gpui_macros | 0.1.0 | Apache-2.0 |
-| gpui_platform | 0.1.0 | Apache-2.0 |
-| gpui_shared_string | 0.1.0 | Apache-2.0 |
-| gpui_util | 0.1.0 | Apache-2.0 |
-| gpui_web | 0.1.0 | Apache-2.0 |
-| gpui_wgpu | 0.1.0 | Apache-2.0 |
-| gpui_windows | 0.1.0 | Apache-2.0 |
+| gpui_derive_refineable | 0.3.0 | Apache-2.0 |
+| gpui_http_client | 0.3.0 | Apache-2.0 |
+| gpui_platform | 0.3.0 | Apache-2.0 |
+| gpui_platform_apple | 0.3.0 | Apache-2.0 |
+| gpui_platform_ios | 0.3.0 | Apache-2.0 |
+| gpui_platform_linux | 0.3.0 | Apache-2.0 |
+| gpui_platform_macos | 0.3.0 | Apache-2.0 |
+| gpui_platform_web | 0.3.0 | Apache-2.0 |
+| gpui_platform_windows | 0.3.0 | Apache-2.0 |
+| gpui_refineable | 0.3.0 | Apache-2.0 |
+| gpui_renderer_d3d11 | 0.3.0 | Apache-2.0 |
+| gpui_renderer_wgpu | 0.3.0 | Apache-2.0 |
+| gpui_scheduler | 0.3.0 | Apache-2.0 |
+| gpui_shared_string | 0.3.0 | Apache-2.0 |
+| gpui_sum_tree | 0.3.0 | Apache-2.0 |
+| gpui_util | 0.3.0 | Apache-2.0 |
 | guillotiere | 0.7.0 | MIT/Apache-2.0 |
 | half | 2.7.1 | MIT OR Apache-2.0 |
 | harfrust | 0.5.2 | MIT |
+| harfrust | 0.12.0 | MIT |
 | hash32 | 0.3.1 | MIT OR Apache-2.0 |
 | hashbrown | 0.14.5 | MIT OR Apache-2.0 |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 |
@@ -343,12 +332,9 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | html5ever | 0.27.0 | MIT OR Apache-2.0 |
 | http | 1.5.0 | MIT OR Apache-2.0 |
 | http-body | 1.1.0 | MIT |
-| http_client | 0.1.0 | Apache-2.0 |
 | httparse | 1.10.1 | MIT OR Apache-2.0 |
 | hybrid-array | 0.2.3 | MIT OR Apache-2.0 |
 | hybrid-array | 0.4.15 | MIT OR Apache-2.0 |
-| iana-time-zone | 0.1.65 | MIT OR Apache-2.0 |
-| iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 |
 | icu_collections | 2.4.0 | Unicode-3.0 |
 | icu_locale_core | 2.4.0 | Unicode-3.0 |
 | icu_locale_fallback | 2.4.0 | Unicode-3.0 |
@@ -367,7 +353,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT |
 | image | 0.25.10 | MIT OR Apache-2.0 |
 | image-webp | 0.2.4 | MIT OR Apache-2.0 |
-| imagesize | 0.14.0 | MIT |
+| imagesize | 0.15.0 | MIT |
 | imgref | 1.12.3 | CC0-1.0 OR Apache-2.0 |
 | indexmap | 2.14.2 | Apache-2.0 OR MIT |
 | inotify | 0.11.5 | ISC |
@@ -379,12 +365,16 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | is-docker | 0.2.0 | MIT |
 | is-wsl | 0.4.0 | MIT |
 | itertools | 0.14.0 | MIT OR Apache-2.0 |
-| itertools | 0.15.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.18 | MIT OR Apache-2.0 |
+| jiff | 0.2.46 | Unlicense OR MIT |
 | jiff | 1.1.0 | Unlicense OR MIT |
+| jiff-core | 0.1.8 | Unlicense OR MIT |
 | jiff-core | 1.1.0 | Unlicense OR MIT |
+| jiff-static | 0.2.46 | Unlicense OR MIT |
 | jiff-static | 1.1.0 | Unlicense OR MIT |
+| jiff-tzdb | 0.1.10 | Unlicense OR MIT |
 | jiff-tzdb | 1.0.0 | Unlicense OR MIT |
+| jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT |
 | jiff-tzdb-platform | 1.0.0 | Unlicense OR MIT |
 | jni | 0.21.1 | MIT/Apache-2.0 |
 | jni-sys | 0.3.1 | MIT OR Apache-2.0 |
@@ -427,11 +417,13 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | mac | 0.1.1 | MIT/Apache-2.0 |
 | mac-notification-sys | 0.6.15 | MIT/Apache-2.0 |
 | mach2 | 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 |
+| macro_rules_attribute | 0.2.3 | Apache-2.0 OR MIT OR Zlib |
+| macro_rules_attribute-proc_macro | 0.2.3 | Apache-2.0 OR MIT OR Zlib |
 | malloc_buf | 0.0.6 | MIT |
 | markup5ever | 0.12.1 | MIT OR Apache-2.0 |
 | markup5ever_rcdom | 0.3.0 | MIT OR Apache-2.0 |
 | maybe-rayon | 0.1.1 | MIT |
-| md-5 | 0.10.6 | MIT OR Apache-2.0 |
+| md-5 | 0.11.0 | MIT OR Apache-2.0 |
 | memchr | 2.8.3 | Unlicense OR MIT |
 | memmap2 | 0.9.11 | MIT OR Apache-2.0 |
 | memoffset | 0.9.1 | MIT |
@@ -442,8 +434,8 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | ml-kem | 0.2.3 | Apache-2.0 OR MIT |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
-| naga | 30.0.2 | MIT OR Apache-2.0 |
-| naga-types | 30.0.2 | MIT OR Apache-2.0 |
+| naga | 31.0.1 | MIT OR Apache-2.0 |
+| naga-types | 31.0.1 | MIT OR Apache-2.0 |
 | ndk | 0.9.0 | MIT OR Apache-2.0 |
 | ndk-context | 0.1.1 | MIT OR Apache-2.0 |
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
@@ -470,7 +462,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | objc | 0.2.7 | MIT |
-| objc-foundation | 0.1.1 | MIT |
 | objc-sys | 0.3.5 | MIT |
 | objc2 | 0.5.3 | MIT |
 | objc2 | 0.6.5 | MIT |
@@ -484,6 +475,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | objc2-core-text | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-video | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-encode | 4.1.0 | MIT |
+| objc2-exception-helper | 0.1.1 | Zlib OR Apache-2.0 OR MIT |
 | objc2-foundation | 0.2.2 | MIT |
 | objc2-foundation | 0.3.2 | MIT |
 | objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
@@ -495,11 +487,9 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
-| objc_exception | 0.1.2 | MIT |
-| objc_id | 0.1.1 | MIT |
 | object | 0.40.0 | Apache-2.0 OR MIT |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
-| oo7 | 0.6.0 | MIT |
+| oo7 | 0.7.3 | MIT |
 | opaque-debug | 0.3.1 | MIT OR Apache-2.0 |
 | open | 5.4.4 | MIT |
 | option-ext | 0.2.0 | MPL-2.0 |
@@ -511,13 +501,12 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | parking_lot | 0.13.0 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.10.0 | MIT OR Apache-2.0 |
-| password-hash | 0.5.0 | MIT OR Apache-2.0 |
 | paste | 1.0.15 | MIT OR Apache-2.0 |
 | pastey | 0.1.1 | MIT OR Apache-2.0 |
 | pastey | 0.2.3 | MIT OR Apache-2.0 |
 | pathfinder_geometry | 0.5.1 | MIT/Apache-2.0 |
 | pathfinder_simd | 0.5.6 | MIT OR Apache-2.0 |
-| pbkdf2 | 0.12.2 | MIT OR Apache-2.0 |
+| pbkdf2 | 0.13.0 | MIT OR Apache-2.0 |
 | pele-rs | 0.6.0 | MIT OR Apache-2.0 OR BSD-3-Clause OR 0BSD |
 | peniko | 0.6.1 | Apache-2.0 OR MIT |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
@@ -542,7 +531,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | piper | 0.2.5 | MIT OR Apache-2.0 |
 | pkcs8 | 0.10.2 | Apache-2.0 OR MIT |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
-| png | 0.17.16 | MIT OR Apache-2.0 |
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | polling | 3.11.0 | Apache-2.0 OR MIT |
 | pollster | 0.4.0 | Apache-2.0/MIT |
@@ -592,17 +580,15 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | reborrow | 0.5.5 | MIT |
 | redox_syscall | 0.5.18 | MIT |
 | redox_syscall | 0.9.5 | MIT |
-| redox_users | 0.4.6 | MIT |
 | redox_users | 0.5.3 | MIT |
 | ref-cast | 1.0.27 | MIT OR Apache-2.0 |
 | ref-cast-impl | 1.0.27 | MIT OR Apache-2.0 |
-| refineable | 0.1.0 | Apache-2.0 |
 | regex | 1.13.1 | MIT OR Apache-2.0 |
 | regex-automata | 0.4.18 | MIT OR Apache-2.0 |
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 |
 | relative-path | 2.0.3 | MIT OR Apache-2.0 |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 |
-| resvg | 0.46.0 | Apache-2.0 OR MIT |
+| resvg | 0.49.0 | Apache-2.0 OR MIT |
 | rgb | 0.8.53 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
@@ -621,16 +607,12 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 |
 | rustls-webpki | 0.103.17 | ISC |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
-| rustybuzz | 0.20.1 | MIT |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 |
 | same-file | 1.0.6 | Unlicense/MIT |
-| scheduler | 0.1.0 | Apache-2.0 |
 | schemars | 1.2.3 | MIT |
 | schemars_derive | 1.2.3 | MIT |
 | scoped-tls | 1.0.1 | MIT/Apache-2.0 |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
-| screencapturekit | 0.2.8 | MIT OR Apache-2.0 |
-| screencapturekit-sys | 0.2.8 | MIT OR Apache-2.0 |
 | seahash | 4.1.0 | MIT |
 | secret-service | 5.2.0 | MIT OR Apache-2.0 |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 |
@@ -669,7 +651,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | smol | 2.0.2 | Apache-2.0 OR MIT |
 | smol_str | 0.3.7 | MIT OR Apache-2.0 |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 |
-| spake2 | 0.4.0 | MIT OR Apache-2.0 |
 | spin | 0.9.9 | MIT |
 | spin | 0.10.1 | MIT |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 |
@@ -684,7 +665,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | strum | 0.28.0 | MIT |
 | strum_macros | 0.28.0 | MIT |
 | subtle | 2.6.1 | BSD-3-Clause |
-| sum_tree | 0.1.0 | Apache-2.0 |
 | svg_fmt | 0.4.5 | MIT/Apache-2.0 |
 | svgtypes | 0.16.2 | Apache-2.0 OR MIT |
 | swash | 0.2.10 | Apache-2.0 OR MIT |
@@ -693,8 +673,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | synstructure | 0.14.0 | MIT |
 | sys-locale | 0.3.2 | MIT OR Apache-2.0 |
 | sysinfo | 0.31.4 | MIT |
-| taffy | 0.15.0 | MIT |
-| tao-core-video-sys | 0.2.0 | MIT |
+| taffy | 0.16.1 | MIT |
 | task-local | 0.1.1 | MIT OR Apache-2.0 |
 | tauri-winrt-notification | 0.8.1 | MIT OR Apache-2.0 |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |
@@ -709,8 +688,8 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | time | 0.3.55 | MIT OR Apache-2.0 |
 | time-core | 0.1.9 | MIT OR Apache-2.0 |
 | tiny-keccak | 2.0.2 | CC0-1.0 |
-| tiny-skia | 0.11.4 | BSD-3-Clause |
-| tiny-skia-path | 0.11.4 | BSD-3-Clause |
+| tiny-skia | 0.12.0 | BSD-3-Clause |
+| tiny-skia-path | 0.12.0 | BSD-3-Clause |
 | tinystr | 0.8.5 | Unicode-3.0 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | tokio | 1.53.3 | MIT |
@@ -731,9 +710,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | uds_windows | 1.2.1 | MIT |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
-| unicode-bidi-mirroring | 0.4.0 | MIT/Apache-2.0 |
 | unicode-bom | 2.0.3 | Apache-2.0 |
-| unicode-ccc | 0.4.0 | MIT/Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-linebreak | 0.1.5 | Apache-2.0 |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
@@ -747,7 +724,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | ureq | 3.5.2 | MIT OR Apache-2.0 |
 | ureq-proto | 0.7.1 | MIT OR Apache-2.0 |
 | url | 2.5.8 | MIT OR Apache-2.0 |
-| usvg | 0.46.0 | Apache-2.0 OR MIT |
+| usvg | 0.49.0 | Apache-2.0 OR MIT |
 | utf-8 | 0.7.6 | MIT OR Apache-2.0 |
 | utf8-zero | 0.8.1 | MIT OR Apache-2.0 |
 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT |
@@ -785,15 +762,17 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | webview2-com-macros | 0.8.1 | MIT |
 | webview2-com-sys | 0.38.2 | MIT |
 | weezl | 0.1.12 | MIT OR Apache-2.0 |
-| wgpu | 30.0.2 | MIT OR Apache-2.0 |
-| wgpu-core | 30.0.2 | MIT OR Apache-2.0 |
-| wgpu-core-deps-apple | 30.0.2 | MIT OR Apache-2.0 |
-| wgpu-core-deps-emscripten | 30.0.2 | MIT OR Apache-2.0 |
-| wgpu-core-deps-wasm | 30.0.2 | MIT OR Apache-2.0 |
-| wgpu-core-deps-windows-linux-android | 30.0.2 | MIT OR Apache-2.0 |
-| wgpu-hal | 30.0.2 | MIT OR Apache-2.0 |
-| wgpu-naga-bridge | 30.0.2 | MIT OR Apache-2.0 |
-| wgpu-types | 30.0.2 | MIT OR Apache-2.0 |
+| wgpu | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-core | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-apple | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-emscripten | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-linux-android-bsd | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-wasm | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-windows | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-hal | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-naga-bridge | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-sync | 31.0.1 | MIT OR Apache-2.0 |
+| wgpu-types | 31.0.1 | MIT OR Apache-2.0 |
 | which | 8.0.6 | MIT |
 | winapi | 0.3.9 | MIT/Apache-2.0 |
 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 |
@@ -827,36 +806,27 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | windows-strings | 0.4.2 | MIT OR Apache-2.0 |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 |
 | windows-sys | 0.45.0 | MIT OR Apache-2.0 |
-| windows-sys | 0.48.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 | windows-targets | 0.42.2 | MIT OR Apache-2.0 |
-| windows-targets | 0.48.5 | MIT OR Apache-2.0 |
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 |
 | windows-threading | 0.1.0 | MIT OR Apache-2.0 |
 | windows-threading | 0.2.1 | MIT OR Apache-2.0 |
 | windows-version | 0.1.7 | MIT OR Apache-2.0 |
 | windows_aarch64_gnullvm | 0.42.2 | MIT OR Apache-2.0 |
-| windows_aarch64_gnullvm | 0.48.5 | MIT OR Apache-2.0 |
 | windows_aarch64_gnullvm | 0.52.6 | MIT OR Apache-2.0 |
 | windows_aarch64_msvc | 0.42.2 | MIT OR Apache-2.0 |
-| windows_aarch64_msvc | 0.48.5 | MIT OR Apache-2.0 |
 | windows_aarch64_msvc | 0.52.6 | MIT OR Apache-2.0 |
 | windows_i686_gnu | 0.42.2 | MIT OR Apache-2.0 |
-| windows_i686_gnu | 0.48.5 | MIT OR Apache-2.0 |
 | windows_i686_gnu | 0.52.6 | MIT OR Apache-2.0 |
 | windows_i686_gnullvm | 0.52.6 | MIT OR Apache-2.0 |
 | windows_i686_msvc | 0.42.2 | MIT OR Apache-2.0 |
-| windows_i686_msvc | 0.48.5 | MIT OR Apache-2.0 |
 | windows_i686_msvc | 0.52.6 | MIT OR Apache-2.0 |
 | windows_x86_64_gnu | 0.42.2 | MIT OR Apache-2.0 |
-| windows_x86_64_gnu | 0.48.5 | MIT OR Apache-2.0 |
 | windows_x86_64_gnu | 0.52.6 | MIT OR Apache-2.0 |
 | windows_x86_64_gnullvm | 0.42.2 | MIT OR Apache-2.0 |
-| windows_x86_64_gnullvm | 0.48.5 | MIT OR Apache-2.0 |
 | windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 |
 | windows_x86_64_msvc | 0.42.2 | MIT OR Apache-2.0 |
-| windows_x86_64_msvc | 0.48.5 | MIT OR Apache-2.0 |
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 |
 | winnow | 0.7.15 | MIT |
 | winnow | 1.0.4 | MIT |
@@ -870,7 +840,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | x25519-dalek | 2.0.1 | BSD-3-Clause |
 | xcb | 1.7.1 | MIT |
 | xcursor | 0.3.11 | MIT |
-| xim-parser | 0.2.2 | MIT |
 | xkbcommon | 0.8.0 | MIT |
 | xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib |
 | xml-rs | 0.8.29 | MIT |
@@ -892,9 +861,11 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | zbus_utils | 6.1.0 | MIT |
 | zbus_xml | 5.2.1 | MIT |
 | zcheapstr | 1.1.0 | MIT |
-| zed-font-kit | 0.14.1-zed | MIT OR Apache-2.0 |
-| zed-scap | 0.0.8-zed | MIT |
-| zed-xim | 0.4.0-zed | MIT |
+| zed-font-kit | 0.3.0 | MIT OR Apache-2.0 |
+| zed-scap | 0.3.0 | MIT |
+| zed-xim | 0.3.0 | MIT |
+| zed-xim-ctext | 0.3.0 | MIT |
+| zed-xim-parser | 0.3.0 | MIT |
 | zeno | 0.3.3 | Apache-2.0 OR MIT |
 | zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zerocopy-derive | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT |
@@ -905,18 +876,17 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | zerotrie | 0.2.5 | Unicode-3.0 |
 | zerovec | 0.11.9 | Unicode-3.0 |
 | zerovec-derive | 0.11.7 | Unicode-3.0 |
+| zgvariant | 2.0.0 | MIT |
+| zgvariant_derive | 2.0.0 | MIT |
 | zlib-rs | 0.6.8 | Zlib |
 | zmij | 1.0.23 | MIT |
 | zruntime | 0.2.3 | MIT |
-| ztracing | 0.1.0 | Apache-2.0 |
-| ztracing_macro | 0.1.0 | Apache-2.0 |
 | zune-core | 0.5.3 | MIT OR Apache-2.0 OR Zlib |
 | zune-inflate | 0.2.54 | MIT OR Apache-2.0 OR Zlib |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib |
 | zvariant | 5.15.1 | MIT |
 | zvariant_derive | 5.15.1 | MIT |
 | zvariant_utils | 4.2.0 | MIT |
-| zxcvbn | 3.1.2 | MIT |
 
 ## Ported source
 
@@ -1006,10 +976,10 @@ Upstream distributes the Excalidraw board fonts as WOFF2 subsets by Unicode rang
 
 | Asset | License |
 |---|---|
-| `assets/editor-icons/` (177 editor and document icons) | 30 icons, the block types (block handle, slash menu, 转换为), the colour pickers' `palette`, 评论's `comment`, the agent panel's `ask-agent` and the table menu's four insert-row/column glyphs, are Nucleo UI Outline 18 (see the adjacent `LICENSE-nucleo`), under the same commercial Nucleo license as `assets/icons/` and **likewise excluded from the MIT license**; 20 of them are Nucleo icons not used elsewhere, which brings the project to 97 distinct Nucleo icons of the 100 the license allows. 60 are from Lucide (ISC, see the adjacent `LICENSE-lucide`): 54 unchanged, 6 adapted or from an earlier Lucide version. The other 88 were drawn by the project (MIT): `callout`, `divider`, `board` and `doc-table` to the Nucleo-matching rules in docs/ICONS.md, each opening with a comment saying so, the rest to Lucide's 24 px grid and 2 px stroke. Each icon’s source is listed in [docs/ICONS.md](docs/ICONS.md). |
+| `assets/editor-icons/` (176 editor and document icons) | 29 icons, the block types (block handle, slash menu, 转换为), the colour pickers' `palette`, 评论's `comment` and the table menu's four insert-row/column glyphs, are Nucleo UI Outline 18 (see the adjacent `LICENSE-nucleo`), under the same commercial Nucleo license as `assets/icons/` and **likewise excluded from the MIT license**; 19 of them are Nucleo icons not used elsewhere, which brings the project to 96 distinct Nucleo icons of the 100 the license allows. 58 are from Lucide (ISC, see the adjacent `LICENSE-lucide`): 52 unchanged, 6 adapted or from an earlier Lucide version. The other 89 were drawn by the project (MIT): `callout`, `divider`, `board` and `doc-table` to the Nucleo-matching rules in docs/ICONS.md, each opening with a comment saying so, the rest to Lucide's 24 px grid and 2 px stroke. Each icon’s source is listed in [docs/ICONS.md](docs/ICONS.md). |
 | `assets/icons/` (86 interface icons, including `doc-md.svg`, which adds MD lettering to a Nucleo icon, and the insert menu’s `whiteboard.svg` from Nucleo UI Essential Outline 18 under the same license) | Nucleo UI Outline / Fill 18; 86 files drawing on 77 distinct Nucleo icons, each listed with its Nucleo name in [docs/ICONS.md](docs/ICONS.md). The project holds a commercial license permitting up to 100 icons in an open-source project. **These icons are excluded from the MIT license.** If you fork the project, verify your own license coverage or replace the icons. You may not extract them to create an icon library or pack. See the [Nucleo license](https://nucleoapp.com/license). |
 | `packaging/ios/Assets.xcassets/shortcut-new.imageset/pen.svg`, `packaging/android/app/src/main/res/drawable/ic_shortcut_new_glyph.xml` | The Home Screen long press's 新建文档 icon on iOS and Android: Nucleo UI Outline 18's Pen, the same icon as `assets/icons/pen-line.svg` (so not counted again), redrawn at a quick action's 35pt and as an Android vector. Same commercial Nucleo license, **excluded from the MIT license**. |
-| `assets/icons/folder.svg`, `assets/icons/folder-open.svg`, `assets/icons/disclosure.svg`, `assets/icons/import.svg`, `assets/icons/globe.svg`, `assets/icons/doc-table.svg`, `assets/icons/board.svg`, `assets/icons/doc-blocks.svg`, `assets/icons/diamond.svg`, `assets/icons/view-masonry.svg`, and the ten data-table field-type icons `assets/icons/ft-*.svg` (`ft-attach`, `ft-check`, `ft-date`, `ft-link`, `ft-lock`, `ft-multi`, `ft-number`, `ft-person`, `ft-select`, `ft-text`), the sync status's spinning ring `assets/icons/sync-ring.svg`, the web account row's `assets/icons/chevrons-up-down.svg`, 用邮箱登录's envelope `assets/icons/mail.svg`, the header's Restart to update arrow `assets/icons/update-arrow.svg`, 从模板新建's `assets/icons/template.svg`, and 批量操作's 移到最前 / 移到最后 `assets/icons/move-top.svg`, `assets/icons/move-bottom.svg` | Drawn by the project and distributed under MIT; each SVG opens with a comment saying so. These 27 are counted separately from the 86 Nucleo icons. |
+| `assets/icons/folder.svg`, `assets/icons/folder-open.svg`, `assets/icons/disclosure.svg`, `assets/icons/import.svg`, `assets/icons/globe.svg`, `assets/icons/doc-table.svg`, `assets/icons/board.svg`, `assets/icons/doc-blocks.svg`, `assets/icons/diamond.svg`, `assets/icons/view-masonry.svg`, and the ten data-table field-type icons `assets/icons/ft-*.svg` (`ft-attach`, `ft-check`, `ft-date`, `ft-link`, `ft-lock`, `ft-multi`, `ft-number`, `ft-person`, `ft-select`, `ft-text`), the sync status's spinning ring `assets/icons/sync-ring.svg`, the web account row's `assets/icons/chevrons-up-down.svg` and a top-level folder menu's 全部折叠 `assets/icons/chevrons-down-up.svg`, 用邮箱登录's envelope `assets/icons/mail.svg`, the header's Restart to update arrow `assets/icons/update-arrow.svg`, 从模板新建's `assets/icons/template.svg`, and 批量操作's 移到最前 / 移到最后 `assets/icons/move-top.svg`, `assets/icons/move-bottom.svg` | Drawn by the project and distributed under MIT; each SVG opens with a comment saying so. These 28 are counted separately from the 86 Nucleo icons. |
 | `assets/icons/excalidraw/` (113 board icons; the property panel and its pickers draw with them, showing what each option draws on the canvas, the canvas's link icons and the link popup's 链接到对象 use three, the more-tools menu's 嵌入网页, 画出形状, 激光笔 and 油漆桶 four, its Mermaid 至 Excalidraw (and the command palette's) the Mermaid logo, the color picker's eye dropper one and the library sidebar two, its trigger (`sidebar-right`) and tab (`library`) (no Nucleo match); the rest of the toolbar, the menus and the footer use the Nucleo icons in `assets/icons/`, but for the main menu's theme row (`moon`, `sun`) and the stats panel's section arrows) | From Excalidraw `packages/excalidraw/components/icons.tsx` at 3a317b5 (MIT, © Excalidraw), mostly adapted from tabler-icons (MIT, © Paweł Kuna). SVG headers identify upstream icons. Rendering preserves the upstream SVG except for replacing `var(--icon-fill-color)` with `currentColor`, converting root CSS rotation to an SVG transform, and masking the white group/ungroup handles for monochrome drawing. These are separate from the Nucleo set. |
 | `assets/branding/app-icon.png`, `assets/branding/app-icon-dev.png` | Owned by the project. The preview icon has a dev ribbon generated by `tools/branding/dev_icon.py`. |
 | `assets/branding/google-g.svg` (the iOS app's 用 Google 登录 button) | Google's "G" logo, a trademark of Google LLC, used as its Sign in with Google branding guidelines ask for the button. Not covered by this project's license. |

@@ -1,0 +1,116 @@
+Windows 10: a window without a system title bar has no frame (client covers it, DWM shadow, edges hit-tested inside)
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index c41b803e146042e238b38e39058581c9a57e8139..1bf34e155daddbc80a06e53adae625a57caceb89 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -786,6 +786,12 @@ impl WindowsWindowInner {
+             return None;
+         }
+ 
++        // quiet.md: no frame at all on Windows 10 (`WindowsWindow::new`); maximized,
++        // the window still overhangs the screen by the frame, which the code below takes off.
++        if self.frameless && !self.state.is_maximized() {
++            return Some(0);
++        }
++
+         unsafe {
+             let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+             let saved_top = (*params).rgrc[0].top;
+@@ -1018,6 +1024,29 @@ impl WindowsWindowInner {
+         };
+ 
+         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
++        // quiet.md: a frameless window (Windows 10) has no resize border outside the client
++        // area: its edges are the frame-wide strips just inside it.
++        if self.frameless && !self.state.is_maximized() {
++            let mut rect = RECT::default();
++            unsafe { GetClientRect(handle, &mut rect) }.log_err();
++            let (x, y) = (cursor_point.x, cursor_point.y);
++            let left = x < frame_x;
++            let right = x >= rect.right - frame_x;
++            let top = y < frame_y;
++            let bottom = y >= rect.bottom - frame_y;
++            let edge = match (left, right, top, bottom) {
++                (true, _, true, _) => Some(HTTOPLEFT),
++                (_, true, true, _) => Some(HTTOPRIGHT),
++                (true, _, _, true) => Some(HTBOTTOMLEFT),
++                (_, true, _, true) => Some(HTBOTTOMRIGHT),
++                (true, ..) => Some(HTLEFT),
++                (_, true, ..) => Some(HTRIGHT),
++                (_, _, true, _) => Some(HTTOP),
++                (_, _, _, true) => Some(HTBOTTOM),
++                _ => None,
++            };
++            return edge.map(|edge| edge as _).or(drag_area);
++        }
+         if self.is_resizable
+             && !self.state.is_maximized()
+             && 0 <= cursor_point.y
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index d38fe50bfcf8426c129797163b7632e50997a295..eea991700e33ef720a000e3777f7ae4e0f3c8cad 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -103,6 +103,9 @@ pub(crate) struct WindowsWindowInner {
+     system_settings: WindowsSystemSettings,
+     pub(crate) handle: AnyWindowHandle,
+     pub(crate) hide_title_bar: bool,
++    /// quiet.md: Windows 10 window without a system title bar: the client area covers the
++    /// whole window (see `WindowsWindow::new`).
++    pub(crate) frameless: bool,
+     pub(crate) is_movable: bool,
+     pub(crate) is_resizable: bool,
+     pub(crate) is_minimizable: bool,
+@@ -297,6 +300,7 @@ impl WindowsWindowInner {
+             state,
+             handle: context.handle,
+             hide_title_bar: context.hide_title_bar,
++            frameless: context.frameless,
+             is_movable: context.is_movable,
+             is_resizable: context.is_resizable,
+             is_minimizable: context.is_minimizable,
+@@ -423,6 +427,7 @@ struct WindowCreateContext {
+     inner: Option<Result<Rc<WindowsWindowInner>>>,
+     handle: AnyWindowHandle,
+     hide_title_bar: bool,
++    frameless: bool,
+     display: WindowsDisplay,
+     is_movable: bool,
+     is_resizable: bool,
+@@ -532,10 +537,23 @@ impl WindowsWindow {
+         .or_else(WindowsDisplay::primary_monitor)
+         .context("failed to find any monitor")?;
+         let appearance = system_appearance().unwrap_or_default();
++        // quiet.md: Windows 10 draws its 1px window border only around the non-client frame. A
++        // window that takes back just the caption's room keeps the frame on the left, right and
++        // bottom, so the border shows on those three edges and not on top: dark lines on a dark
++        // system theme (tauri#16304, zed#63812). There the client area covers the whole window
++        // instead (as tao#1415 does): no border, the shadow kept by a DWM frame extended into it,
++        // and the resize edges hit-tested inside it. Windows 11 lays the border over the content
++        // on all four edges with rounded corners and keeps the frame as it was.
++        let frameless = hide_title_bar
++            && params.is_resizable
++            && params.kind != WindowKind::PopUp
++            && params.kind != WindowKind::Dialog
++            && windows_build_number < 22000;
+         let mut context = WindowCreateContext {
+             inner: None,
+             handle,
+             hide_title_bar,
++            frameless,
+             display,
+             is_movable: params.is_movable,
+             is_resizable: params.is_resizable,
+@@ -579,6 +597,12 @@ impl WindowsWindow {
+         let this = this.unwrap();
+ 
+         register_drag_drop(&this)?;
++        if frameless {
++            // quiet.md: a one-pixel glass ring under the content keeps the DWM shadow
++            // of a window whose client area covers it all; the content hides the ring's lines.
++            let margins = MARGINS { cxLeftWidth: 1, cxRightWidth: 1, cyTopHeight: 1, cyBottomHeight: 1 };
++            unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.log_err();
++        }
+         set_non_rude_hwnd(hwnd, true);
+         configure_dwm_dark_mode(hwnd, appearance);
+         if params.kind == WindowKind::PopUp {

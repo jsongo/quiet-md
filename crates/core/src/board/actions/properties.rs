@@ -28,7 +28,7 @@ use crate::board::shape::toggle_line_polygon_state;
 use crate::board::sticky::*;
 use crate::board::text::redraw_text_bounding_box;
 use crate::board::text_measure::{Measure, get_line_height};
-use crate::board::types::*;
+use crate::board_model::types::*;
 use crate::board::utils::{array_to_map, has_background, has_fill_style, has_stroke_color, is_transparent};
 use crate::board::binding::{ElbowOptions, ElbowUpdate};
 use rustc_hash::FxHashSet;
@@ -274,13 +274,13 @@ pub fn action_change_font_size(elements: &[Element], a: &AppState, value: f64, m
 /// `actionDecreaseFontSize` (Cmd+Shift+<).
 pub fn action_decrease_font_size(elements: &[Element], a: &AppState, m: &dyn Measure, hooks: &dyn BindingHooks) -> ActionResult {
     let map = array_to_map(elements);
-    change_font_size(elements, a, |e| crate::board::math::js_round(1. / (1. + FONT_SIZE_RELATIVE_INCREASE_STEP) * get_base_font_size(e, &map)), None, m, hooks)
+    change_font_size(elements, a, |e| crate::board_model::math::js_round(1. / (1. + FONT_SIZE_RELATIVE_INCREASE_STEP) * get_base_font_size(e, &map)), None, m, hooks)
 }
 
 /// `actionIncreaseFontSize` (Cmd+Shift+>).
 pub fn action_increase_font_size(elements: &[Element], a: &AppState, m: &dyn Measure, hooks: &dyn BindingHooks) -> ActionResult {
     let map = array_to_map(elements);
-    change_font_size(elements, a, |e| crate::board::math::js_round(get_base_font_size(e, &map) * (1. + FONT_SIZE_RELATIVE_INCREASE_STEP)), None, m, hooks)
+    change_font_size(elements, a, |e| crate::board_model::math::js_round(get_base_font_size(e, &map) * (1. + FONT_SIZE_RELATIVE_INCREASE_STEP)), None, m, hooks)
 }
 
 /// `actionChangeFontFamily`. `hover`: a preview while hovering a family in

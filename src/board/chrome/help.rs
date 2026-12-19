@@ -17,7 +17,7 @@
 use super::*;
 use crate::board::action::{BoardAction, Tool};
 use crate::design::{Button, Card, Dialog, DialogFocus, Item, Kbd, Separator};
-use crate::settings::tr;
+use crate::l10n::tr;
 
 /// A row: the label and its alternatives, each a `+`-joined key list
 /// (`getShortcutKey` already applied); `and` joins them without "or".
@@ -151,7 +151,7 @@ pub(super) fn modal(id: &'static str, dialog: Dialog, outside: bool, on_close: i
         .on_mouse_down(MouseButton::Left, cx.listener(move |me, _, _, cx| { if outside { on_close(me, cx) } else { cx.stop_propagation() } }))
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(dialog.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_scroll(|_, _, cx| cx.stop_propagation()))).with_priority(5)
+        .child(dialog.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_scroll(|_, _, cx| cx.stop_propagation()))).with_priority(crate::design::layer::PAGE)
 }
 
 pub(crate) fn render(focus: &DialogFocus, window: &mut Window, cx: &mut Context<BoardView>) -> impl IntoElement {

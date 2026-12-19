@@ -6,7 +6,7 @@
 //! What the engine would quietly adjust (a taken name, the primary field's
 //! type, the last view) is refused here instead, with the reason.
 
-use fdl_core::table::{BaseOp, DateFmt, Field, FieldId, FieldOpts, FieldType, Filter, NumberStyle, RecId, Rollup, SelectOption, Table, TableId, Value as Cell, ViewKind, csv, field, formula, query};
+use fdl_core::api::table::{BaseOp, DateFmt, Field, FieldId, FieldOpts, FieldType, Filter, NumberStyle, RecId, Rollup, SelectOption, Table, TableId, Value as Cell, ViewKind, csv, field, formula, query};
 use serde_json::{Value, json};
 
 use crate::fail::{R, fail};
@@ -27,7 +27,7 @@ fn titles(ty: FieldType) -> bool { ty.textual() || matches!(ty, FieldType::Numbe
 fn free(what: &str, name: &str, taken: bool) -> R<String> {
     let n = name.trim();
     if n.is_empty() { return Err(fail("bad_args", format!("a {what} needs a name"))); }
-    if what != "view" && !fdl_core::table::sqlite_name_ok(n) { return Err(fail("bad_args", format!("{n:?} cannot name a {what}: not empty, not starting with _ or sqlite_, not id"))); }
+    if what != "view" && !fdl_core::api::table::sqlite_name_ok(n) { return Err(fail("bad_args", format!("{n:?} cannot name a {what}: not empty, not starting with _ or sqlite_, not id"))); }
     if taken { return Err(fail("exists", format!("there is a {what} called {n:?} already"))); }
     Ok(n.to_string())
 }
@@ -308,7 +308,7 @@ impl Session {
         let v = view_of(t, need(a, "view")?)?;
         if t.views.len() <= 1 { return Err(fail("bad_args", format!("{} is the only view of {}: a table keeps one", v.name, t.name)).hint("add another view first, or change this one with `quiet table view set`")); }
         let (vid, name) = (v.id, v.name.clone());
-        self.tables[k].doc.run_in(tid, vec![fdl_core::table::Op::RemoveView(vid)]);
+        self.tables[k].doc.run_in(tid, vec![fdl_core::api::table::Op::RemoveView(vid)]);
         self.tables[k].log.push(format!("- view {name}"));
         Ok(json!({ "src": self.tables[k].src, "deleted": name }))
     }

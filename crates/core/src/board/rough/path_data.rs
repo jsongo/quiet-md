@@ -3,7 +3,7 @@
 //! Preet Shihn. Bad path data parses to no segments (upstream throws).
 
 use super::curve::{points_on_bezier_curves, simplify};
-use crate::board::math::Point;
+use crate::board_model::math::Point;
 
 /// A path command: its letter and parameters.
 #[derive(Clone, Debug, PartialEq)]

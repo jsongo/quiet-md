@@ -19,7 +19,7 @@
 //! `QUIET_CLOUD_TEST_EMAIL` instead (staging only).
 
 use super::super::{Error, Http, Request, Result};
-use super::local::query;
+use crate::app_url::query;
 use base64::Engine;
 use sha2::Digest;
 use std::io::{Read, Write};

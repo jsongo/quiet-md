@@ -20,7 +20,7 @@ else start();
 
 // The editor's two builds (web/build-cloud.sh): WebGPU only, 0.45 MB smaller, where the browser gives an
 // adapter (as gpui's own probe asks), else the one that can draw with WebGL2. A browser whose WebGPU
-// then won't start (gpui_web calls quietWebGpuFailed) takes the WebGL2 one from then on, loading again.
+// then won't start (gpui_platform_web calls quietWebGpuFailed) takes the WebGL2 one from then on, loading again.
 function editor() {
   // Here, not at the top level: start() runs above, before a top-level const is set.
   const GL = "quiet-webgl";

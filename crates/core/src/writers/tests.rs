@@ -2,6 +2,7 @@ use super::*;
 use crate::model::{Block, Document, RichText};
 use crate::provenance::{Actor, ActorKind, as_actor};
 use crate::store::Store;
+use crate::journal::{unrecorded, watch};
 
 fn ops(list: &[Op2]) -> Vec<(Op2, u64)> { list.iter().cloned().enumerate().map(|(i, o)| (o, i as u64 + 1)).collect() }
 fn w(p: &str) -> Op2 { Op2::Write(p.into()) }
@@ -99,7 +100,7 @@ fn writers_flush_cost() {
     for _ in 0..20 { let a: Notes = serde_json::from_slice(&std::fs::read(file(&lib)).unwrap()).unwrap(); let b = a.clone(); assert_eq!(a, b); }
     let old = t.elapsed() / 20;
     eprintln!("save with {MAX} notes: {with:?} (write alone {bare:?}); reading them each time took {old:?}");
-    ROOTS.lock().unwrap().retain(|r| r.dir != *dir);
+    crate::journal::forget(&dir);
     let _ = std::fs::remove_file(file(&lib));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -8,6 +8,11 @@
 //     cdn.download_requests  raw GET requests, for comparison  {platform, version, channel, status}
 //     update.checks          distinct IPs fetching an update manifest  {platform, country}
 //     update.check_requests  raw manifest requests     {platform}
+//     active.daily           copies that read the update policy for the first time that UTC day:
+//                            requests for /latest/a/<platform>/<flags>/policy.json with d in the
+//                            flags (src/update.rs active_ping; no id, the Brave way)  {platform}
+//     active.weekly          the same with w: first that ISO week; summed over a week, weekly active  {platform}
+//     active.monthly         the same with m: first that month; summed over a month, monthly active  {platform}
 //   site        quiet.md's home page (same analytics, same 31 days)
 //     site.visitors          distinct IPs that loaded the page, crawlers left out  {country}
 //     site.pageviews         page loads, crawlers left out  {}
@@ -80,9 +85,30 @@ export default {
       // only the date, as a same-day report's time would say when the app was used.
       : (r) => upsert.bind(r.day, body.id, body.version, body.os, body.arch, r.opens, at.slice(0, 10));
     if (rows.length) await env.DB.batch(rows.map(bind));
+    // `quiet` learns the newest release from its reply (crates/cli/src/usage.rs: a line on stderr
+    // when it is newer), so the command line asks nothing more of the network than it already does.
+    if (kind === 'cli') {
+      const latest = await latestFor(body.os, body.arch);
+      if (latest) return Response.json({ latest });
+    }
     return new Response(null, { status: 204 });
   },
 };
+
+// The release a computer would update to: its platform's update manifest (src/update.rs, BASE),
+// as Cloudflare's cache keeps it for an hour. None for a platform without packages.
+const UPDATE_PLATFORMS = { 'macos/aarch64': 'macos-arm64', 'macos/x86_64': 'macos-x86_64', 'windows/x86_64': 'windows-x64', 'linux/x86_64': 'linux-x86_64' };
+export function updatePlatform(os, arch) { return UPDATE_PLATFORMS[`${os}/${arch}`] ?? null; }
+async function latestFor(os, arch) {
+  const platform = updatePlatform(os, arch);
+  if (!platform) return null;
+  try {
+    const r = await fetch(`https://download.quiet.md/latest/update-${platform}.json`, { cf: { cacheTtl: 3600, cacheEverything: true } });
+    if (!r.ok) return null;
+    const v = (await r.json())?.version;
+    return typeof v === 'string' && /^\d+(\.\d+){1,3}(-[\w.]+)?$/.test(v) ? v : null;
+  } catch { return null; }
+}
 
 const CLI_OS = new Set(['macos', 'windows', 'linux', 'freebsd']);
 
@@ -290,7 +316,9 @@ async function run(env, source, day, f) {
 /// What a request to download.quiet.md is: a manifest, a package, or noise (null).
 /// A re-upload goes to v<x.y.z>-r<n>/ (published packages are cached as immutable), counted as x.y.z.
 export function classify(path, userAgent) {
-  let m = path.match(/^\/latest\/update-(.+)\.json$/);
+  let m = path.match(/^\/latest\/a\/(macos-arm64|macos-x86_64|windows-x64|linux-x86_64)\/((?=[dwm])d?w?m?)\/policy\.json$/);
+  if (m) return { kind: 'active', platform: m[1], flags: m[2] };
+  m = path.match(/^\/latest\/update-(.+)\.json$/);
   if (m) return { kind: 'check', platform: m[1] };
   m = path.match(/^\/latest\/quiet-md-(macos-arm64\.(?:dmg|zip)|macos-x86_64\.(?:dmg|zip)|windows-x64-setup\.exe|x86_64\.AppImage)$/);
   if (m) return { kind: 'download', platform: PLATFORMS[m[1]], version: 'latest', channel: 'cdn' };
@@ -327,14 +355,20 @@ async function cloudflare(env, day) {
   const from = new Date(`${day}T00:00:00Z`);
   const list = await groups(env, from, new Date(from.getTime() + 86400e3));
   const add = (map, key, n) => map.set(key, (map.get(key) || 0) + n);
-  const ips = new Map(), downloadReq = new Map(), checkIps = new Map(), checkReq = new Map();
+  const ips = new Map(), downloadReq = new Map(), checkIps = new Map(), checkReq = new Map(), active = new Map();
   const dailyDownloads = new Map(), dailyChecks = new Map(['all', 'Mac', 'Windows', 'Linux', 'Other'].map((p) => [p, new Set()]));
   const family = (p) => p.startsWith('macos-') ? 'Mac' : p.startsWith('windows-') ? 'Windows' : p.startsWith('linux-') ? 'Linux' : 'Other';
   for (const { count, dimensions: d } of list) {
     const c = classify(d.clientRequestPath, d.userAgent);
     if (!c) continue;
     const country = d.clientCountryName || 'XX';
-    if (c.kind === 'download') {
+    if (c.kind === 'active') {
+      // Every answer counts (policy.json may not exist: a 404 still means the copy was here); not an edge failure.
+      if (d.edgeResponseStatus >= 500) continue;
+      for (const [f, name] of [['d', 'active.daily'], ['w', 'active.weekly'], ['m', 'active.monthly']]) {
+        if (c.flags.includes(f)) add(active, `${name}\n${key({ platform: c.platform })}`, count);
+      }
+    } else if (c.kind === 'download') {
       if (![200, 206].includes(d.edgeResponseStatus)) continue;
       const dk = key({ platform: family(c.platform), channel: c.channel, path: d.clientRequestPath });
       if (!dailyDownloads.has(dk)) dailyDownloads.set(dk, new Set());
@@ -364,6 +398,7 @@ async function cloudflare(env, day) {
   for (const [k, n] of downloadReq) rows.push(['cdn.download_requests', k, n]);
   for (const [k, s] of checkIps) rows.push(['update.checks', k, s.size]);
   for (const [k, n] of checkReq) rows.push(['update.check_requests', k, n]);
+  for (const [k, n] of active) { const [metric, dims] = k.split('\n'); rows.push([metric, dims, n]); }
   return replace(env, day, 'cloudflare', rows);
 }
 

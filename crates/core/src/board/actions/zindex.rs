@@ -5,7 +5,7 @@
 use super::ActionResult;
 use crate::board::app_state::AppState;
 use crate::board::history::CaptureUpdateAction;
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 use crate::board::zindex::{move_all_left, move_all_right, move_one_left, move_one_right};
 
 fn done(next: Vec<Element>, a: &AppState) -> ActionResult { ActionResult::new(Some(next), Some(a.clone()), CaptureUpdateAction::Immediately) }

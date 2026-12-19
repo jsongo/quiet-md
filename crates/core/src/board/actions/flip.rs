@@ -14,7 +14,7 @@ use crate::board::resize::{MultiOpts, resize_multiple_elements};
 use crate::board::scene::Scene;
 use crate::board::selection::{SelectedOpts, get_selected_elements};
 use crate::board::text_measure::Measure;
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlipDirection { Horizontal, Vertical }

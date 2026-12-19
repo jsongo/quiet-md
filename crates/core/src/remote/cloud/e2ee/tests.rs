@@ -1,6 +1,5 @@
 use super::keys::*;
 use super::log::*;
-use super::pair::*;
 use super::recovery::*;
 use super::*;
 use crate::remote::cloud::Kind;
@@ -124,7 +123,7 @@ fn recovery_code_round_trips_typed_loosely() {
     assert!(same(&code.replace('1', "I")), "I for 1");
     assert_eq!(RecoveryKey::parse(&code).unwrap().code().unwrap(), code, "read back, shown the same");
     // A key made from a code stands for its HKDF, not the 16 bytes themselves; the escrow key has no code.
-    assert!(RecoveryKey::random().code().is_none());
+    assert!(RecoveryKey::from_bytes(*super::secret()).code().is_none());
     assert!(RecoveryKey::from_bytes(*r.bytes()).code().is_none());
     // Mistakes say what: a character dropped, one not in the code, one changed or two swapped (the
     // 12-bit check: one in 4096 slips past, and makes another key the account's log doesn't name).
@@ -152,7 +151,7 @@ fn recovery_code_round_trips_typed_loosely() {
 #[test]
 fn recovery_words_round_trip_in_either_list() {
     // An older code: 24 words of 256 random bits, still read.
-    let r = RecoveryKey::random();
+    let r = RecoveryKey::from_bytes(*super::secret());
     let en = r.words(false);
     assert_eq!(en.len(), 24);
     let back = RecoveryKey::parse(&en.join(" ").to_uppercase()).unwrap();
@@ -179,18 +178,6 @@ fn recovery_words_round_trip_in_either_list() {
     swapped.swap(0, 1);
     if swapped != en && let Ok(k) = RecoveryKey::parse(&swapped.join(" ")) { assert!(k.bytes() != r.bytes()) }
     assert!(RecoveryKey::parse(&en[..23].join(" ")).is_err());
-}
-
-#[test]
-fn a_password_stands_for_a_key() {
-    // Light parameters for the test; the real ones are PasswordParams::new().
-    let p = PasswordParams { m: 19 * 1024, t: 2, p: 1, salt: vec![9; 16] };
-    let a = password_recipient("correct horse battery", &p).unwrap();
-    assert!(password_recipient("correct horse battery", &p).unwrap().public() == a.public());
-    assert!(password_recipient("correct horse batterz", &p).unwrap().public() != a.public());
-    assert!(password_recipient("short", &p).is_err());
-    assert!(password_recipient("correct horse battery", &PasswordParams { m: 1024, ..p.clone() }).is_err());
-    assert_eq!(PasswordParams::new().m, 128 * 1024);
 }
 
 fn body(seq: u64, prev: &str, signer: &SigningKey, action: Action) -> Body {
@@ -307,109 +294,6 @@ fn a_held_key_comes_onto_the_log_only_by_its_own_signature() {
     let (_, add_c) = device("c");
     off.push(Record::sign(&body(4, &off[3].hash(), &esc.signer(), add_c), &esc.signer()));
     assert!(verify(&off, None, None).is_err());
-}
-
-fn finish_pairing(holder_base: Base, newcomer_base: Base) -> (Channel, Channel) {
-    let (msg, newcomer) = newcomer_base.newcomer();
-    let (hc, reply) = holder_base.holder(&msg).unwrap();
-    (hc, newcomer.finish(&reply).unwrap())
-}
-
-#[test]
-fn pairing_by_qr_code() {
-    let show = Show::new("p_1");
-    let scan = Scan::parse(&show.uri()).unwrap();
-    assert_eq!(scan.pairing, "p_1");
-    let (hello, scanner) = scan.hello();
-    let shower = show.accept(&hello).unwrap();
-    // Either side may hold the keys: here the scanner (a phone) sends them to the screen.
-    let (holder, newcomer) = finish_pairing(scanner, shower);
-    assert_eq!(holder.digits(), newcomer.digits());
-    let sealed = holder.seal(b"the root key");
-    assert_eq!(newcomer.open(&sealed).unwrap().as_slice(), b"the root key");
-}
-
-#[test]
-fn the_service_in_the_middle_of_a_qr_pairing_gets_nothing() {
-    let show = Show::new("p_1");
-    // The service never sees the code, only the mailbox: it answers with a key of its own.
-    let fake = Show::new("p_1");
-    let (hello, _) = Scan::parse(&fake.uri()).unwrap().hello();
-    assert!(show.accept(&hello).is_err(), "it doesn't know the code's secret");
-    // Swapping the scanner's key in an honest hello breaks its confirmation.
-    let show = Show::new("p_2");
-    let (mut hello, _) = Scan::parse(&show.uri()).unwrap().hello();
-    hello[..32].copy_from_slice(&random::<32>());
-    assert!(show.accept(&hello).is_err());
-}
-
-#[test]
-fn pairing_by_typed_code() {
-    let code = new_code(7);
-    assert_eq!(code.split('-').count(), 4);
-    let (a, ma) = Typed::start("p_9", &code);
-    let (b, mb) = Typed::start("p_9", &format!("  {} ", code.to_uppercase().replace('-', " ")));
-    let (ka, kb) = (a.finish(&mb).unwrap(), b.finish(&ma).unwrap());
-    let (holder, newcomer) = finish_pairing(ka, kb);
-    assert_eq!(holder.digits(), newcomer.digits());
-    assert_eq!(newcomer.open(&holder.seal(b"k")).unwrap().as_slice(), b"k");
-    // A wrong code (or the service guessing): the newcomer's key fails the holder's check.
-    let (a, ma) = Typed::start("p_9", &code);
-    let (b, mb) = Typed::start("p_9", "7-wrong-guess-here");
-    let (ka, kb) = (a.finish(&mb).unwrap(), b.finish(&ma).unwrap());
-    let (msg, _) = kb.newcomer();
-    assert!(ka.holder(&msg).is_err());
-}
-
-/// The service in the middle of a 允许 pairing (cloud-sec-review 2026-12-10, finding 1): it plays the
-/// newcomer to the holder H (so it learns H's digits) and the holder to the real newcomer N, and
-/// then re-encapsulates to N's ML-KEM key looking for a channel that shows N the same digits. The
-/// digits are the base key's, fixed once N reveals the key it committed to: grinding the ML-KEM
-/// step moves nothing, and the base keys are out of its hands (it commits before it sees H's key,
-/// and gives N its key before N reveals).
-#[test]
-fn the_service_in_the_middle_of_an_allow_pairing_cant_grind_the_digits() {
-    // The honest pairing first: both see the same digits.
-    let (req, commit) = Request::new("p_a");
-    let (ans, hkey) = Answer::new("p_a", &commit).unwrap();
-    let (revealed, nb) = req.reveal(&hkey).unwrap();
-    let hb = ans.finish(&revealed).unwrap();
-    assert_eq!(hb.digits(), nb.digits());
-    let (h, n) = finish_pairing(hb, nb);
-    assert_eq!(h.digits(), n.digits());
-
-    // To H the service is a newcomer: H's digits come out of a base key it can't steer.
-    let (sreq, scommit) = Request::new("p_h");
-    let (hans, hkey) = Answer::new("p_h", &scommit).unwrap();
-    let (srev, _) = sreq.reveal(&hkey).unwrap();
-    let shown_on_h = hans.finish(&srev).unwrap().digits();
-    // To N it is the holder: once N has revealed, N's digits are fixed whatever comes back.
-    let (nreq, ncommit) = Request::new("p_n");
-    let (sans, skey) = Answer::new("p_n", &ncommit).unwrap();
-    let (nrev, nbase) = nreq.reveal(&skey).unwrap();
-    let sbase = sans.finish(&nrev).unwrap();
-    let on_n = nbase.digits();
-    let (kem, _newcomer) = nbase.newcomer();
-    let mut sbase = Some(sbase);
-    let mut tried = std::collections::BTreeSet::new();
-    for _ in 0..3000 {
-        // The holder half consumes the base key; rebuild the same one each time from a clone of its parts.
-        let b = sbase.take().unwrap();
-        let again = b.clone_for_test();
-        let (ch, _) = b.holder(&kem).unwrap();
-        tried.insert(ch.digits());
-        sbase = Some(again);
-    }
-    assert_eq!(tried.len(), 1, "re-encapsulating changed the digits");
-    assert_eq!(tried.into_iter().next().unwrap(), on_n);
-    // The two are equal only by chance, one in ten thousand.
-    let _ = shown_on_h;
-    // A key that isn't the committed one is refused outright.
-    let (req, commit) = Request::new("p_c");
-    let (ans, hkey) = Answer::new("p_c", &commit).unwrap();
-    let _ = req.reveal(&hkey).unwrap();
-    let (other, _) = Request::new("p_c").0.reveal(&hkey).unwrap();
-    assert!(ans.finish(&other).is_err());
 }
 
 /// The draft's own vectors (draft-connolly-cfrg-xwing-kem, spec/test-vectors.json, as RustCrypto's x-wing ships them).

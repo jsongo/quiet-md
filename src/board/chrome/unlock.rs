@@ -13,7 +13,7 @@ use crate::board::actions::{action_unlock_popup, unlock_popup_elements};
 use crate::board::bounds::get_common_bounds;
 use crate::design::toolbar::TOOLBAR_H;
 use crate::design::{Button, ButtonSize};
-use crate::settings::tr;
+use crate::l10n::tr;
 
 pub(crate) fn render(me: &BoardView, cx: &mut Context<BoardView>) -> Option<Div> {
     let id = me.app.active_locked_id.clone()?;

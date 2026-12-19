@@ -1,6 +1,6 @@
 # Vietnamese (vi) glossary
 
-Reference for translating Quiet's interface into Vietnamese (`src/l10n/vi.rs`). New strings follow this table. Sources, in order of priority: the Vietnamese macOS system UI (menus *Tệp / Sửa / Xem / Cửa sổ / Trợ giúp*, *Sao chép / Dán*, Finder, *Thùng rác*, *Cài đặt*), then Obsidian and Lark in Vietnamese, then Microsoft Word / Windows for Windows-only strings (*Trình khám phá Tệp*). Board strings (Excalidraw-based) follow common Excalidraw / PowerPoint Vietnamese wording where it does not clash with the terms below.
+Reference for translating Quiet's interface into Vietnamese (the Tiếng Việt column of `src/l10n/strings/`). New strings follow this table. Sources, in order of priority: the Vietnamese macOS system UI (menus *Tệp / Sửa / Xem / Cửa sổ / Trợ giúp*, *Sao chép / Dán*, Finder, *Thùng rác*, *Cài đặt*), then Obsidian and Lark in Vietnamese, then Microsoft Word / Windows for Windows-only strings (*Trình khám phá Tệp*). Board strings (Excalidraw-based) follow common Excalidraw / PowerPoint Vietnamese wording where it does not clash with the terms below.
 
 ## Conventions
 

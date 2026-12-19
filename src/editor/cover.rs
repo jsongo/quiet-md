@@ -187,7 +187,7 @@ impl Editor {
     }
 
     fn upload_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(crate::settings::text("上传图片").into()), extensions: None });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(crate::l10n::text("上传图片").into()), extensions: None });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(p) = paths.into_iter().next()
@@ -261,10 +261,10 @@ impl Editor {
     /// caret (a hidden row over a phone's title took the taps meant for the title).
     pub(super) fn header_entries(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let doc = &self.core.doc;
-        let props = crate::settings::doc_props();
+        let props = crate::prefs::doc_props();
         // 文档属性 on: 添加属性 or 移除属性 is always there
         let nothing_to_add = (self.markdown || (doc.icon.is_some() && doc.cover.is_some())) && !props;
-        let info_hidden = self.info.hidden && crate::settings::doc_info();
+        let info_hidden = self.info.hidden && crate::prefs::doc_info();
         if self.read_only || (nothing_to_add && !info_hidden) {
             return None;
         }
@@ -281,15 +281,15 @@ impl Editor {
                 .flex()
                 // A Markdown file has neither.
                 .when(doc.icon.is_none() && !self.markdown, |d| {
-                    d.child(meta_entry("add-doc-icon", "smile-plus", crate::settings::text("添加图标")).on_click(cx.listener(|e, _, window, cx| e.add_doc_icon(window, cx))))
+                    d.child(meta_entry("add-doc-icon", "smile-plus", crate::l10n::text("添加图标")).on_click(cx.listener(|e, _, window, cx| e.add_doc_icon(window, cx))))
                 })
-                .when(doc.cover.is_none() && !self.markdown, |d| d.child(meta_entry("add-doc-cover", "image", crate::settings::text("添加封面")).relative()
+                .when(doc.cover.is_none() && !self.markdown, |d| d.child(meta_entry("add-doc-cover", "image", crate::l10n::text("添加封面")).relative()
                     .child({ let bounds = self.cover_ui.edit_bounds.clone(); canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0() })
                     .on_click(cx.listener(|e, _, _, cx| e.add_cover(cx)))))
-                .when(props && !self.has_props_panel(), |d| d.child(meta_entry("add-doc-props", "list", crate::settings::text("添加属性")).on_click(cx.listener(|e, _, window, cx| e.add_prop(window, cx)))))
+                .when(props && !self.has_props_panel(), |d| d.child(meta_entry("add-doc-props", "list", crate::l10n::text("添加属性")).on_click(cx.listener(|e, _, window, cx| e.add_prop(window, cx)))))
                 // in the same place once it has some: takes them all away (one undo step)
-                .when(props && self.has_props_panel() && !self.read_only, |d| d.child(meta_entry("remove-doc-props", "list", crate::settings::tr("移除属性", "Remove properties")).on_click(cx.listener(|e, _, window, cx| e.remove_props(window, cx)))))
-                .when(info_hidden, |d| d.child(meta_entry("show-doc-info", "doc-info", crate::settings::text("展示文档信息")).on_click(cx.listener(|e, _, _, cx| e.show_info(cx)))))
+                .when(props && self.has_props_panel() && !self.read_only, |d| d.child(meta_entry("remove-doc-props", "list", crate::l10n::tr("移除属性", "Remove properties")).on_click(cx.listener(|e, _, window, cx| e.remove_props(window, cx)))))
+                .when(info_hidden, |d| d.child(meta_entry("show-doc-info", "doc-info", crate::l10n::text("展示文档信息")).on_click(cx.listener(|e, _, _, cx| e.show_info(cx)))))
                 .into_any_element(),
         )
     }
@@ -321,7 +321,7 @@ impl Editor {
                     d.cursor_control()
                         .when(open, |d| d.bg(Theme::fill_hover()))
                         .hover(|s| s.bg(Theme::fill_hover()))
-                        .when(!open, |d| d.tip(crate::settings::text("更换图标"), None))
+                        .when(!open, |d| d.tip(crate::l10n::text("更换图标"), None))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|e, _, window, cx| {
@@ -359,10 +359,10 @@ impl Editor {
             .when(drag.is_none() && !menu_open, |d| d.opacity(0.).group_hover("doc-cover", |s| s.opacity(1.)))
             .map(|d| match drag {
                 Some(_) => d
-                    .child(toolbar_button("cover-cancel", crate::settings::text("取消"), false).on_click(cx.listener(|e, _, _, cx| e.finish_cover_drag(false, cx))))
-                    .child(toolbar_button("cover-confirm", crate::settings::text("确认"), true).on_click(cx.listener(|e, _, _, cx| e.finish_cover_drag(true, cx)))),
+                    .child(toolbar_button("cover-cancel", crate::l10n::text("取消"), false).on_click(cx.listener(|e, _, _, cx| e.finish_cover_drag(false, cx))))
+                    .child(toolbar_button("cover-confirm", crate::l10n::text("确认"), true).on_click(cx.listener(|e, _, _, cx| e.finish_cover_drag(true, cx)))),
                 None => d.child(
-                    toolbar_button("cover-edit", crate::settings::text("编辑封面"), false)
+                    toolbar_button("cover-edit", crate::l10n::text("编辑封面"), false)
                         .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                         .on_click(cx.listener(move |e, _, _, cx| e.open_cover_menu((!menu_open).then_some(Menu::CoverEdit), cx))),
                 ),
@@ -378,7 +378,7 @@ impl Editor {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(gpui::white())
-                    .child(crate::settings::text("拖拽以调整图片的位置")),
+                    .child(crate::l10n::text("拖拽以调整图片的位置")),
             )
         });
         Some(
@@ -434,9 +434,9 @@ impl Editor {
         let el = Popover::new("cover-menu")
             .menu().w(px(crate::design::menu_w::SM))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(item("cover-pick", "image", crate::settings::text("选择图片")).on_click(cx.listener(|e, _, _, cx| e.open_cover_menu(Some(Menu::CoverPick { upload: false }), cx))))
-            .when(loaded, |d| d.child(item("cover-move", "move", crate::settings::text("调整图片位置")).on_click(cx.listener(|e, _, _, cx| e.start_cover_drag(cx)))))
-            .child(item("cover-remove", "trash-2", crate::settings::text("移除封面")).on_click(cx.listener(|e, _, _, cx| {
+            .child(item("cover-pick", "image", crate::l10n::text("选择图片")).on_click(cx.listener(|e, _, _, cx| e.open_cover_menu(Some(Menu::CoverPick { upload: false }), cx))))
+            .when(loaded, |d| d.child(item("cover-move", "move", crate::l10n::text("调整图片位置")).on_click(cx.listener(|e, _, _, cx| e.start_cover_drag(cx)))))
+            .child(item("cover-remove", "trash-2", crate::l10n::text("移除封面")).on_click(cx.listener(|e, _, _, cx| {
                 e.menu = None;
                 e.set_cover(None, cx);
             })));
@@ -477,7 +477,7 @@ impl Editor {
             .border_color(Theme::line_divider())
             .text_size(px(13.))
             .text_color(Theme::text())
-            .child(div().h_full().flex().child(tab("cover-tab-gallery", crate::settings::text("官方图库"), !upload, false)).child(tab("cover-tab-upload", crate::settings::text("本地上传"), upload, true)))
+            .child(div().h_full().flex().child(tab("cover-tab-gallery", crate::l10n::text("官方图库"), !upload, false)).child(tab("cover-tab-upload", crate::l10n::text("本地上传"), upload, true)))
             .child(
                 div()
                     .h_full()
@@ -488,12 +488,12 @@ impl Editor {
                         d.child(
                             action("cover-random")
                                 .child(icon("shuffle", 16., color::muted_foreground()))
-                                .label(crate::settings::text("随机"))
+                                .label(crate::l10n::text("随机"))
                                 .on_click(cx.listener(|e, _, _, cx| e.random_cover(cx))),
                         )
                         .child(Separator::new().vertical().mx(px(10.)).h(px(16.)))
                     })
-                    .child(action("cover-panel-remove").label(crate::settings::text("移除")).on_click(cx.listener(|e, _, _, cx| {
+                    .child(action("cover-panel-remove").label(crate::l10n::text("移除")).on_click(cx.listener(|e, _, _, cx| {
                         e.menu = None;
                         e.set_cover(None, cx);
                     }))),
@@ -509,7 +509,7 @@ impl Editor {
                     Button::primary("cover-upload")
                         .sized(ButtonSize::Sm)
                         .min_w(px(270.))
-                        .label(crate::settings::text("上传图片"))
+                        .label(crate::l10n::text("上传图片"))
                         .on_click(cx.listener(|e, _, window, cx| {
                             e.menu = None;
                             e.upload_cover(window, cx);
@@ -522,7 +522,7 @@ impl Editor {
                         .text_size(px(12.))
                         .line_height(px(20.))
                         .text_color(Theme::text_caption())
-                        .child(crate::settings::text("推荐使用尺寸为 2,000 × 400 的图片，显示效果最佳")),
+                        .child(crate::l10n::text("推荐使用尺寸为 2,000 × 400 的图片，显示效果最佳")),
                 )
                 .into_any_element()
         } else {
@@ -557,7 +557,7 @@ impl Editor {
                     );
                 }
                 list = list
-                    .child(div().mt(px(2.)).mb(px(8.)).pl(px(16.)).h(px(22.)).text_size(px(12.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text_caption()).child(crate::settings::text(title)))
+                    .child(div().mt(px(2.)).mb(px(8.)).pl(px(16.)).h(px(22.)).text_size(px(12.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text_caption()).child(crate::l10n::text(title)))
                     .child(thumbs);
             }
             div()

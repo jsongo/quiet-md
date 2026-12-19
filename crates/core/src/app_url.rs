@@ -8,6 +8,22 @@ use crate::block_ref;
 
 pub const SCHEME: &str = "quietmd";
 
+/// `bg=1` on a link: show it without taking the keyboard or coming in front (`quiet open` without
+/// `--focus`, an agent showing the user a document while they type elsewhere; 2026-12-18). Not
+/// part of the target: `parse` takes it with any target and leaves it out.
+pub const BACKGROUND: &str = "bg=1";
+
+/// Link `url` (a `Target::to_url`) asking to be shown in the background.
+pub fn in_background(url: &str) -> String { format!("{url}{}{BACKGROUND}", if url.contains('?') { '&' } else { '?' }) }
+
+/// Whether `url` is a link that asks to be shown in the background.
+pub fn background(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    if !scheme.eq_ignore_ascii_case(SCHEME) { return false }
+    let query = rest.split_once('?').map_or("", |(_, q)| q);
+    query.split_once('#').map_or(query, |(q, _)| q).split('&').any(|p| p == BACKGROUND)
+}
+
 /// What a link shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
@@ -84,9 +100,9 @@ impl Target {
         let (action, query) = rest.split_once('?').unwrap_or((rest, ""));
         let query = query.split_once('#').map_or(query, |(q, _)| q);
         if action.trim_end_matches('/') != "open" { return Err(format!("unknown action {:?}: links only open things", action.trim_end_matches('/'))); }
-        if !rest.contains(['?', '#']) { return Ok(Target::App) }
+        if !rest.contains(['?', '#']) || query == BACKGROUND { return Ok(Target::App) }
         let (mut top, mut doc, mut block, mut folder, mut view, mut connect, mut comment, mut element) = (None, None, None, None, None, None, None, None);
-        for pair in query.split('&').filter(|p| !p.is_empty()) {
+        for pair in query.split('&').filter(|p| !p.is_empty() && *p != BACKGROUND) {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
             let v = decode(v).ok_or_else(|| format!("{k}: not a valid value"))?;
             let slot = match k { "top" => &mut top, "doc" => &mut doc, "block" => &mut block, "folder" => &mut folder, "view" => &mut view, "connect" => &mut connect, "comment" => &mut comment, "element" => &mut element, _ => return Err(format!("unknown parameter {k:?}")) };
@@ -102,7 +118,7 @@ impl Target {
         let others = top.is_some() || doc.is_some() || block.is_some() || folder.is_some() || element.is_some();
         if view.as_deref() == Some("sync") {
             if others { return Err("view=sync takes nothing but connect".into()); }
-            if let Some(c) = &connect && crate::remote::cloud::local::Connection::parse(c).is_none_or(|x| c.starts_with(SCHEME) || x.base.is_empty()) { return Err("connect: not a connection link".into()); }
+            if let Some(c) = &connect && Connection::parse(c).is_none_or(|x| c.starts_with(SCHEME) || x.base.is_empty()) { return Err("connect: not a connection link".into()); }
             return Ok(Target::Sync { connect });
         }
         if connect.is_some() { return Err("connect needs view=sync".into()); }
@@ -119,6 +135,81 @@ impl Target {
             (None, folder) => Ok(Target::Folder { top: top.ok_or("nothing to open: give doc, folder or top")?, folder }),
         }
     }
+}
+
+// ------------------------------------------------------------ a server of one's own
+
+/// How to reach a self-hosted server: its address and the key or a one-time pairing code
+/// (cloud-self-host.md §2.3). Read from the link the server and the app hand out,
+/// `https://<server>/pair#<secret>`; from `quietmd://open?view=sync&connect=<that link>` (a QR code
+/// a phone scanned); or from the address and the secret pasted side by side.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Connection { pub base: String, pub secret: String }
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Connection({}, …)", self.base) }
+}
+
+impl Connection {
+    pub fn parse(s: &str) -> Option<Connection> {
+        let s = s.trim();
+        if let Some(rest) = s.strip_prefix("quietmd://").or_else(|| s.strip_prefix("QUIETMD://")) {
+            let q = rest.split_once('?')?.1;
+            let v = q.split('&').find_map(|p| p.strip_prefix("connect="))?;
+            return Connection::parse(&unquery(v)?);
+        }
+        let (addr, secret) = match s.split_once('#') {
+            Some((a, k)) => (a.trim(), k.trim()),
+            None => { let mut w = s.split_whitespace(); let a = w.next()?; let k = w.next()?; if w.next().is_some() { return None } (a, k) }
+        };
+        let base = server_base(addr)?;
+        let ok = (16..=200).contains(&secret.len()) && secret.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c));
+        ok.then(|| Connection { base, secret: secret.into() })
+    }
+
+
+    /// The link that carries it, to show or put in a QR code.
+    pub fn link(&self) -> String { format!("{}/pair#{}", self.base, self.secret) }
+    /// The same as a `quietmd://` link: a phone's camera offers to open it in Quiet.
+    pub fn app_link(&self) -> String { format!("quietmd://open?view=sync&connect={}", query(&self.link()).replace('/', "%2F")) }
+}
+
+/// `https://host[:port]` of an address someone pasted (`/pair` or other paths dropped); `http://`
+/// only for this computer (a local `wrangler dev`).
+pub fn server_base(addr: &str) -> Option<String> {
+    let addr = addr.trim().trim_end_matches('/');
+    let (scheme, rest) = match addr.split_once("://") { Some((s, r)) => (s.to_ascii_lowercase(), r), None => ("https".into(), addr) };
+    let host = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    let name = host.rsplit_once(':').map_or(host.as_str(), |(h, p)| if p.bytes().all(|c| c.is_ascii_digit()) { h } else { host.as_str() });
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-.[]:".contains(&c)) { return None }
+    let local = matches!(name, "localhost" | "127.0.0.1" | "[::1]");
+    match scheme.as_str() { "https" => Some(format!("https://{host}")), "http" if local => Some(format!("http://{host}")), _ => None }
+}
+
+/// `%xx` (and `+`) undone.
+fn unquery(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => { out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?); i += 3 }
+            b'+' => { out.push(b' '); i += 1 }
+            c => { out.push(c); i += 1 }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `api.quiet.md` from `https://api.quiet.md`, a name for a folder.
+pub fn host(base: &str) -> String {
+    let h = base.split_once("://").map_or(base, |(_, r)| r);
+    h.split('/').next().unwrap_or(h).replace(':', "_")
+}
+
+/// `s` for a query string.
+pub fn query(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 #[cfg(test)]
@@ -145,6 +236,14 @@ mod tests {
             assert_eq!(Target::parse(&url), Ok(t), "{url}");
         }
         assert_eq!(Target::parse("quietmd://open/"), Ok(Target::App));
+        // bg=1 rides on any target and is not part of it
+        for t in [Target::Doc { top: Some("k".into()), doc: "d".into(), block: Some("#2~k7f2".into()), comment: None, element: None }, Target::Trash, Target::App] {
+            let url = in_background(&t.to_url());
+            assert!(background(&url), "{url}");
+            assert!(!background(&t.to_url()));
+            assert_eq!(Target::parse(&url), Ok(t), "{url}");
+        }
+        assert!(!background("quietmd://open?doc=bg1") && !background("https://x/?bg=1") && !background("quietmd://open?doc=d#bg=1"));
         assert_eq!(Target::parse("QuietMD://open/?doc=d&block=%232"), Ok(Target::Doc { top: None, doc: "d".into(), block: Some("#2".into()), comment: None, element: None }));
     }
 

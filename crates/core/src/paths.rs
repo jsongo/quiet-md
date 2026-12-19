@@ -70,8 +70,88 @@ fn same_part(a: &Component, b: &Component) -> bool {
     }
 }
 
+/// `to` (relative to the library) as written in a file in folder `from`.
+pub fn relative(from: &str, to: &str) -> String {
+    let a: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
+    let b: Vec<&str> = to.split('/').filter(|s| !s.is_empty()).collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<&str> = std::iter::repeat_n("..", a.len() - common).collect();
+    parts.extend(&b[common..]);
+    parts.join("/")
+}
+
+/// A link written in a file in folder `from`, relative to the library;
+/// `None` when it is not a relative path or leaves the library.
+pub fn resolve_href(from: &str, href: &str) -> Option<String> {
+    if href.is_empty() || href.starts_with('/') || href.starts_with('\\') || href.contains("://") || href.starts_with('#') { return None; }
+    let href = href.split(['#', '?']).next().unwrap_or("");
+    let mut parts: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
+    for p in href.split(['/', '\\']) {
+        match p {
+            "" | "." => {}
+            ".." => { parts.pop()?; }
+            p => parts.push(p),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// `%20` and friends in a link.
+pub fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len()
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// `src` read as a path by `path`, or with the `?lastModify=…` / `#…` that Obsidian and
+/// Typora add to a link taken off, when only the name without it is a file.
+pub fn found_source(src: &str, path: impl Fn(&str) -> PathBuf) -> PathBuf {
+    let p = path(src);
+    match src.find(['?', '#']).map(|i| &src[..i]).filter(|s| !s.is_empty()) {
+        Some(s) if !p.fs_exists() && path(s).fs_exists() => path(s),
+        _ => p,
+    }
+}
+
+/// A `file://` source as the file it names: percent-decoded (Windows' `/C:/…` as `C:/…`),
+/// its query off when only that names a file (`found_source`).
+pub fn file_url(src: &str) -> Option<PathBuf> {
+    let rest = src.strip_prefix("file://")?;
+    Some(found_source(rest, |s| {
+        let d = percent_decode(s);
+        let drive = cfg!(windows) && d.starts_with('/') && d.as_bytes().get(2) == Some(&b':');
+        PathBuf::from(if drive { &d[1..] } else { &d[..] })
+    }))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relative_paths() {
+        assert_eq!(relative("", "a.xml"), "a.xml");
+        assert_eq!(relative("工作", "工作/周报.xml"), "周报.xml");
+        assert_eq!(relative("工作/子", "随手记.md"), "../../随手记.md");
+        assert_eq!(relative("工作/子", "工作/其他/b.xml"), "../其他/b.xml");
+        for (from, to) in [("", "a/b.xml"), ("a/b", "a/c/d.xml"), ("x", "y.md")] {
+            assert_eq!(resolve_href(from, &relative(from, to)).as_deref(), Some(to));
+        }
+        assert_eq!(resolve_href("", "../a.xml"), None);
+        assert_eq!(resolve_href("a", "https://x/y"), None);
+        assert_eq!(resolve_href("a", "./b/../c.xml#x"), Some("a/c.xml".into()));
+    }
+
     use super::*;
 
     /// A folder on this system, absolute here.

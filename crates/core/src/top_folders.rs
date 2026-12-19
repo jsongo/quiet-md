@@ -103,12 +103,8 @@ pub struct TopFolders {
 /// The key of the app's own library for files opened on their own (`TopFolders::loose`).
 pub const LOOSE_KEY: &str = "loose-files";
 
-/// A canonical path in its ordinary form: Windows' are `\\?\C:\…`.
-pub fn plain(path: PathBuf) -> PathBuf {
-    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| !p.starts_with("UNC\\")) { Some(p) => PathBuf::from(p), None => path }
-}
 
-fn canonical(p: &Path) -> PathBuf { plain(p.fs_canonicalize().unwrap_or_else(|_| p.to_path_buf())) }
+fn canonical(p: &Path) -> PathBuf { crate::vfs::plain(p.fs_canonicalize().unwrap_or_else(|_| p.to_path_buf())) }
 
 use crate::time::now;
 
@@ -160,7 +156,7 @@ impl TopFolders {
         if let Some(home) = std::env::var_os("QUIET_MD_HOME") {
             // Named by its path, so two test runs never share what this computer keeps.
             let path = PathBuf::from(home);
-            return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
+            return (vec![TopFolderEntry { key: crate::app_dirs::library_key(&path), path, bookmark: None, added: 0 }], true);
         }
         #[cfg(target_family = "wasm")]
         if let Some(v) = WEB_LIST.lock().unwrap().clone() { return (v, true); }
@@ -169,7 +165,7 @@ impl TopFolders {
         if web_listed() || cfg!(mobile) { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }
         if cfg!(target_family = "wasm") {
             let path = Store::default_dir();
-            return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
+            return (vec![TopFolderEntry { key: crate::app_dirs::library_key(&path), path, bookmark: None, added: 0 }], true);
         }
         if let Some(v) = Self::read_list(&Self::list_file()) { return (v, false); }
         if let Some(v) = Self::old_list_file().and_then(|p| Self::read_list(&p)) { return (v, false); }
@@ -243,7 +239,7 @@ impl TopFolders {
         let f = FolderList { v: 1, folders: self.folders.iter().map(|r| TopFolderEntry { key: r.key.clone(), path: r.path.clone(), bookmark: None, added: 0 }).collect() };
         let path = Self::list_file();
         crate::vfs::create_dir_all(path.parent().unwrap())?;
-        crate::store::write_atomic(&path, &serde_json::to_vec_pretty(&f)?)?;
+        crate::disk::write_atomic(&path, &serde_json::to_vec_pretty(&f)?)?;
         // Older builds look for one library: the first that opens.
         if let Some(r) = self.folders.iter().find(|r| r.store.is_some()) { let _ = Store::remember_dir(r.path.clone()); }
         Ok(())
@@ -395,7 +391,7 @@ impl TopFolders {
         let r = self.folders.iter_mut().find(|r| r.key == key).ok_or(RenameError::Unavailable)?;
         let store = r.store.as_mut().ok_or(RenameError::Unavailable)?;
         if name.trim().is_empty() { return Err(RenameError::Empty); }
-        let name = crate::store::file_name_for(name.trim());
+        let name = crate::library_paths::file_name_for(name.trim());
         let to = r.path.with_file_name(&name);
         if to == r.path { return Ok(to); }
         // Taken: anything there but the folder itself (a change of case on a disk that ignores case).
@@ -608,7 +604,7 @@ impl TopFolders {
             // Of two nested top-level folders, one file seen through both keeps one id (`follow_moves`).
             let (x, y) = (canonical(&self.folders[i].path), canonical(&r.path));
             let nest = x.starts_with(&y) || y.starts_with(&x);
-            let file = |st: &Store, id: &str| st.file_path(id).map(|p| plain(p.fs_canonicalize().unwrap_or(p)));
+            let file = |st: &Store, id: &str| st.file_path(id).map(|p| crate::vfs::plain(p.fs_canonicalize().unwrap_or(p)));
             clash.extend(found.into_iter().filter(|id| !nest || file(s, id).is_none_or(|f| file(o, id) != Some(f))).map(|id| (j, id.clone())));
         }
         if clash.is_empty() { return vec![] }
@@ -802,7 +798,7 @@ mod tests {
         drop(s);
         let b = dir("copy");
         crate::vfs::copy(a.join("one.xml"), b.join("one.xml")).unwrap();
-        let own = format!("meta/{}", crate::store::device().id);
+        let own = format!("meta/{}", crate::device::device().id);
         crate::vfs::create_dir_all(b.join(".quiet").join(&own)).unwrap();
         crate::vfs::copy(under(&a, ".quiet/format.json"), under(&b, ".quiet/format.json")).unwrap();
         for e in crate::vfs::read_dir(a.join(".quiet").join(&own)).unwrap().flatten() { crate::vfs::copy(e.path(), b.join(".quiet").join(&own).join(e.file_name())).unwrap(); }
@@ -873,7 +869,7 @@ mod tests {
         tops.store(&ka).unwrap().touch(&id);
         tops.list();
         let to = tops.rename(&ka, " renamed/root ").unwrap();
-        assert_eq!(to.file_name().unwrap().to_str(), Some(crate::store::file_name_for("renamed/root").as_str()), "the same name rules as a document's file");
+        assert_eq!(to.file_name().unwrap().to_str(), Some(crate::library_paths::file_name_for("renamed/root").as_str()), "the same name rules as a document's file");
         assert_ne!(to.file_name().unwrap(), "renamed/root");
         assert!(!a.fs_exists() && under(&to, ".quiet/format.json").fs_is_file(), "the folder itself moved");
         assert_eq!(tops.folder(&ka).unwrap().path, to);
@@ -1125,7 +1121,7 @@ mod tests {
         let pic = lone.join(s.import_attachment(&png).unwrap());
         let id = s.create_from(&with_picture("lone", &pic)).unwrap();
         s.delete(&id, None).unwrap();
-        crate::vfs::write(Store::assets_in(&lone).join("stray.png"), b"x").unwrap();
+        crate::vfs::write(crate::library_paths::assets_in(&lone).join("stray.png"), b"x").unwrap();
         assert_eq!(unused(&lone).into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["stray.png"]);
     }
 
@@ -1453,7 +1449,7 @@ mod tests {
         let (a, b) = same_ids("other-device", "00000000-lib-a", "ffffffff-lib-b");
         let list = TopFolders::open(vec![entry("ka", &a), entry("kb", &b)], true).list();
         let mine = ids_by_path(&list, "kb");
-        let mut other = Store::open_as(b.to_path_buf(), "elsewhere", crate::store::Device { id: "other-device".into(), ..Default::default() }).unwrap();
+        let mut other = Store::open_as(b.to_path_buf(), "elsewhere", crate::device::Device { id: "other-device".into(), ..Default::default() }).unwrap();
         let theirs = other.list();
         assert_eq!(ids_by_path(&theirs, ""), mine);
         assert!(theirs.iter().any(|e| e.title == "one" && e.meta.pinned));

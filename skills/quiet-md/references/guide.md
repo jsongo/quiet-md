@@ -24,7 +24,10 @@ judgement on the previous result.
 
 ## Addressing
 
-- A document is its path (`工作/周报.xml`; the extension may be left off) or its title.
+- A document is its path (`工作/周报.xml`; the extension and a last `/` may be
+  left off) or its title. A folder holding a document of its own name
+  (`项目/项目.xml`) is that document too. `quiet ls --paths` prints each one
+  ready to pass on (`--json`: `arg`).
 - A block is a **ref** as `outline`, `blocks` and `find` print it: `#3~k7f2`,
   its 1-based position (`#3.2` is the second child of `#3`) and a
   fingerprint of its text. A ref checks itself: if the document changed and
@@ -32,8 +35,11 @@ judgement on the previous result.
   gone, the command fails with `stale_ref` instead of touching another block.
   So you can use refs from an earlier read; on `stale_ref`, read again.
 - On the command line the block may also be the next argument: `quiet delete 周报 风险 --section`.
-- A bare position (`#3`) or a heading's text (`'本周进展'`) also works, unchecked;
-  a text that several headings contain fails with `ambiguous_ref`, listing their refs.
+- A bare position (`#3`) or a heading's text also works, unchecked: `'本周进展'`,
+  or as Markdown writes it, `'## 本周进展'` or `'#本周进展'` (any level). Two
+  headings of that text, or a text that several headings contain, fail with
+  `ambiguous_ref`, listing their refs; none, with `bad_ref` and the closest
+  headings and their refs.
 - `--section` (or `{section: true}`) extends a heading to its section: the
   heading and everything after it up to the next heading at its level or above.
   `--no-heading` (`{section: true, heading: false}`) is the section without its heading.
@@ -47,7 +53,7 @@ judgement on the previous result.
 ## Commands
 
 ```
-quiet ls [FOLDER] [-r] [--kind doc|md|board|table|folder] [--sort path|place|modified|created|title]   place: the sidebar's order
+quiet ls [FOLDER] [-r] [--kind doc|md|board|table|folder] [--sort path|place|modified|created|title] [--paths]   place: the sidebar's order; --paths: names to pass on, one a line
 quiet find WORDS… [--in FOLDER] [--limit N]    documents holding every word, best first, with matching blocks
 quiet outline DOC                              headings with refs and section sizes; rev
 quiet read DOC[#REF] [--section|--no-heading] [--as md|text|xml|json] [--max-chars N]   the body (the title is the document's name); 40000 chars by default, 0: all
@@ -64,7 +70,7 @@ quiet delete DOC#REF [--section]
 quiet move DOC#REF --after|--before|--into|--end-of REF | --start | --end [--section]
 quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind text|h1..h9|bullet|ordered|todo|quote|code] [--seq-auto|--no-seq-auto]
               [--align left|center|right] [--bg COLOR] [--color COLOR] [--highlight COLOR]   none clears
-quiet replace-text DOC FIND WITH [--regex]   every hit, any case, one change ($1 with --regex)
+quiet replace-text DOC FIND WITH [--regex]   every hit, any case, one change ($1 with --regex); text as it reads, styles kept; none: no_match
 quiet tidy-spacing DOC       a space between Chinese and Latin letters or digits
 ITEM below is a document, or a folder written with a trailing slash (工作/项目/):
 quiet rename ITEM TITLE
@@ -86,7 +92,7 @@ quiet folders                the folders the app's sidebar lists (name, path, ke
 quiet folders add PATH [--force]     open a folder there, where it is (nothing copied)
 quiet folders remove NAME|PATH|KEY   off the sidebar; its files stay
 quiet folders rename NAME NEW | quiet folders order NAME…   rename on disk; put first, in this order
-quiet open DOC[#REF]         show it in the app, scrolled to that block and selected (launches the app)
+quiet open DOC[#REF]         show it in the app, scrolled to that block and selected (launches the app; keeps the user's keyboard, --focus to switch)
 quiet open --folder FOLDER | --trash   a folder's page, or the trash;  quiet new … --open: open what it made
 
 quiet table DOC[#REF] [--table T] [--view V] [--where 'FIELD OP VALUE']… [--any] [--sort F[:desc]]… [--group F]…
@@ -134,9 +140,18 @@ quiet batch [JSON|-]         [{"op": NAME, "args": {…}}, …] as one commit: o
 
 For programs: `--json` (or `--format json`) prints one JSON object; an error
 goes to stderr as `{"error": {"code", "message", "hint"}}`. Exit codes: 0
-done; 2 usage, bad_args; 3 not_found, ambiguous, stale_ref; 4 stale_rev,
-conflict; 1 the rest (io, confirm: add --force, exists, bad_kind…). Fields
-are only ever added.
+done; 2 usage, bad_args; 3 not_found, no_match, no_change, ambiguous,
+bad_ref, stale_ref; 4 stale_rev, conflict; 1 the rest (io, confirm: add
+--force, exists, bad_kind…). Fields are only ever added.
+
+A write never succeeds quietly without a change: `replace-text` with no hit
+fails with `no_match`, `set` on a block already so with `no_change`, and the
+hint names the closest text or headings with refs. Every write takes
+`--dry-run`: it prints what would change (a diff) and writes nothing.
+
+An option a command doesn't take is ignored, with a note on stderr naming it
+(`note: --to was ignored: not an option of quiet ls`): a mistyped or misplaced
+option never changes what a command does, so read stderr after a write.
 
 Every write takes `--dry-run` (print what would change, write nothing) and
 `--expect-rev REV`. New content is Markdown: headings, lists, `- [ ]` todos,
@@ -207,6 +222,16 @@ cells and reports how many it lost; a formula is checked first (`bad_formula`
 says where). The first field, the last view and the last table stay. `quiet
 help table` has every option.
 
+```
+quiet table 书单                                      tables, views, fields and rows
+quiet table 书单 --view 在读 --where '评分 >= 8' --sort 评分:desc --fields 书名,评分
+quiet table 书单 --group 状态 --stats --as md         grouped, with each column's 统计
+quiet table add 书单 --set 书名=三体 --set 状态=在读
+quiet table update 书单 --where '状态 = 想读' --set 状态=在读 --dry-run
+quiet table delete 书单 r12
+quiet table field add 书单 评分2 --type rating
+```
+
 **画板.** `board` lists elements: id, type, x,y, w×h, text or label, and
 `from → to` for bound arrows, plus the bounds of the whole drawing. Add
 elements with Excalidraw skeletons (as `convertToExcalidrawElements`):
@@ -238,6 +263,15 @@ were deleted since — then each reply, the first being the comment itself.
 `--json` gives `{id, status, anchor: text|block|page|deleted, quote, refs,
 author, at, replies: [{id, author, at, edited?, text}], solved_by?,
 solved_at?}`; `text` is inline Markdown.
+
+```
+quiet comments 周报                    open comments: id, the block ref, the words, every reply
+quiet comments --in 项目               every document's in a folder (none: the whole library); --status all
+quiet read 周报#2~xs96                 the block a comment is on (refs are in the listing)
+quiet comment reply 周报 cl9w7ikg5flx2 '已改：补上了延误原因' --author Claude
+quiet comment solve 周报 cl9w7ikg5flx2 --author Claude
+quiet comment 周报#2 '这个数字有出处吗？' --quote 两周 --author Claude   a comment of your own on those words
+```
 
 **Working through the user's comments** (批注, "address my comments"):
 
@@ -289,7 +323,27 @@ folder is refused (`too_broad`).
 `quiet open` hands the app a `quietmd://` link, which only navigates: use it
 to show the user what you wrote (`quiet open 周报#风险` after an insert there).
 It changes nothing in the library. `--dry-run` prints the link without
-opening it.
+opening it. Quiet's window comes up in front on a screen the user isn't working on
+(another screen by default, as Settings › Agent says) without taking the
+keyboard or activating, so text the user is typing elsewhere is not lost.
+`--focus` switches to Quiet: only when the user asks to.
+
+`quiet render DOC[#REF] --png` draws the document as Quiet shows it into a
+PNG and prints where: check a table's layout, an equation, a Mermaid diagram
+or a board you drew by reading that picture. `#REF` cuts one block out,
+`--section` a heading's whole section; `--theme dark`, `--width 1400` for a
+wide table. A board takes `--region X,Y,W,H`, `--elements ID,…` or
+`--frame NAME` for part of it. Nothing shows on screen and Quiet needn't be
+running; `--out FILE.png` chooses the file. macOS and Windows only.
+
+`quiet window` arranges Quiet's window when the user asks for it: `front`
+(starts Quiet if it isn't running), `fullscreen [--exit]`, `center`,
+`size 1280x800`, `move 100,80 [--screen 2]`, `maximize`, `minimize`, and
+`status [--json]` for where each window is and the screens. Sizes and places
+are in points from the screen's top-left; `--window N` picks one window
+(numbers from `status`, 1 in front). All but `front` fail with `not_running`
+when Quiet isn't open, and size, move and center with `bad_state` while it is
+full screen. On Wayland move and center fail with `unsupported`.
 
 ## Script API
 
@@ -317,9 +371,9 @@ Top-level `await` and `return` work; a returned value is printed. `help()` and
 - `doc.insert(md, where)` → `[{ref, id}]`; where: `"start"`, `"end"` (default), `{after: ref}`, `{before: ref}`, `{into: ref}` (as last child), `{endOf: heading}` (end of its section)
 - `doc.append(md)`, `doc.prepend(md)`
 - `doc.replace(ref, md, {section})`, `doc.remove(ref, {section})`, `doc.move(ref, where, {section})`
-- `doc.setText(ref, text)` (inline Markdown), `doc.setDone(ref, done = true)`, `doc.setKind(ref, kind)`
+- `doc.setText(ref, text)` (inline Markdown), `doc.setDone(ref, done = true)`, `doc.setKind(ref, kind)` (a block already so is no error in a script)
 - `doc.rename(title)`, `doc.moveTo(folder, {before, after, to: "start"|"end"})`, `doc.trash()`, `doc.duplicate(title?)`, `doc.pin(on = true)` — applied when the script ends
-- `doc.style(ref, {align, bg, color, highlight})`; `doc.replaceText(find, with, {regex})` → count; `doc.tidySpacing()` → spaces added
+- `doc.style(ref, {align, bg, color, highlight})`; `doc.replaceText(find, with, {regex})` → count (0 when nothing matched: a script checks it, the command fails instead); `doc.tidySpacing()` → spaces added
 - `doc.info()`; `doc.props({icon, cover, coverX, coverY, width, reading, refs, outline, infoRow})` → the settings (no argument: just read); `doc.convert("md"|"doc", {force})`
 - `doc.links()` → `{out: [{to, broken, text}], back: [{from, title, text}]}` (out: as edited in this script; back: as on disk)
 - `doc.table({at, table, view, where, any, sort, group, fields, stats, as, limit, offset})` → `{fields, schema, views, tables, total, rows: [{_id, field: text}], groups?, stats?, text?}` (every value is a string: `Number(r.评分)` to compare; `where`: `"状态 = 在读"`, `{field, op, value}` or a list; `sort`/`group`: `"F:desc"` or a list; `as: "csv"|"md"` gives `text`)
@@ -447,3 +501,49 @@ board.addToBoard(steps.flatMap((h, i) => [
   Errors print `error[code]: message` and a `hint:` line with what to do next.
 - If the app saved the document while you worked, your write fails with
   `stale_rev`, `stale_ref` or `conflict`; read again and redo it.
+
+## Common pitfalls
+
+- **A write that changes nothing fails.** `replace-text` that finds nothing
+  exits 3 with `error[no_match]`, `set` on a block already so with
+  `error[no_change]`; a ref that names no block with `bad_ref` or
+  `stale_ref`. Each error's `hint` lists the closest text or headings with
+  their refs: pick one and retry. Never report an edit as done without the
+  `saved … rev OLD → NEW` line (or `"committed": true` in `--json`).
+- **Match text as it reads.** `replace-text` and `--quote` see the words, not
+  Markdown: write `重点`, not `**重点**` (marks are dropped with a note on
+  stderr when only the text matches; the style stays).
+- **Two headings of one text** fail with `ambiguous_ref` and their refs: use
+  the ref (`#7~p2ka`) of the one you mean.
+- **Refs go stale** when someone edits the document: on `stale_ref` run
+  `outline` again rather than guessing a position.
+- **Quote arguments** with `#`, spaces or `'` for the shell: `'周报#本周进展'`,
+  `--after '## 二、计划'`.
+- **Read stderr.** An option the command doesn't take did nothing, and says so:
+  `note: --to was ignored: not an option of quiet ls`. Check `quiet help
+  COMMAND` and run it again the right way.
+- **Look at what you drew.** After a table, equation, Mermaid diagram or
+  board, `quiet render 'DOC#REF' --png` (a board: `--region`/`--frame`) and
+  read the PNG it prints: text output can't show a broken diagram.
+- **`quiet window` needs Quiet running**, but for `front`, which starts it:
+  the others fail with `not_running`. Arrange the window only when the user
+  asks. `quiet open` shows the page in Quiet's window, in front on a screen the
+  user isn't working on, without taking the keyboard (they may be typing
+  elsewhere); add `--focus` only when the user asks to switch to Quiet.
+
+## Working in someone's library
+
+These are the user's own notes; they may have the app open while you work.
+
+- Read before you write: `outline`, then only the sections you need.
+- Prefer adding over rewriting. Do not delete, move, rename, restore or
+  rewrite whole sections of existing documents unless the user asked for it.
+- For a change across several documents, or a large one, run it with
+  `--dry-run` first and show the user the diff when it is not clearly what they asked.
+- Put new documents where the user said; if they did not say, where related
+  documents are, and tell them where.
+- After writing, tell the user what changed: the paths, and what was added or changed.
+- If you got it wrong, undo it: `quiet history DOC`, then `quiet restore DOC 1`.
+- On `stale_ref`, `stale_rev` or `conflict` the document changed since you read
+  it (the user may be typing in it): read it again and redo the edit; never force it.
+- Never write the library's files directly, and leave its `.quiet/` folder alone.

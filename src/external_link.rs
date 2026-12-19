@@ -9,11 +9,6 @@
 //! folder could carry), and the schemes that run scripts or reach the system's own handlers
 //! (`javascript:`, `ms-msdt:`, `shell:` …) never open at all.
 
-use crate::app::{Confirm, Workspace};
-use crate::settings::tr;
-use crate::ui::ToastKind;
-use fdl_core::vfs::PathExt as _;
-use gpui::*;
 use std::path::{Path, PathBuf};
 
 /// What a link opens, by how it is written.
@@ -42,7 +37,7 @@ pub(crate) fn local_path(url: &str) -> Option<PathBuf> {
         // `file:///Users/…`, `file://localhost/…`; `file:///C:/…` on Windows; `file://server/share` a share
         let rest = rest.strip_prefix("localhost").unwrap_or(rest);
         let rest = rest.split(['?', '#']).next().unwrap_or("");
-        let path = fdl_core::markdown::percent_decode(rest);
+        let path = fdl_core::paths::percent_decode(rest);
         if path.is_empty() { return None }
         if !path.starts_with('/') { return Some(PathBuf::from(format!("//{path}"))) }
         if windows_drive(&path[1..]) { return Some(PathBuf::from(&path[1..])) }
@@ -115,31 +110,8 @@ pub(crate) fn shown(url: &str) -> String {
 /// computer, nor a phone, whose apps keep their files to themselves.
 pub(crate) fn opens_paths() -> bool { !cfg!(any(target_family = "wasm", target_os = "android", target_os = "ios")) }
 
-/// The front window's workspace, which shows the asks.
-fn front(cx: &mut App) -> Option<WindowHandle<Workspace>> {
-    cx.active_window().and_then(|w| w.downcast::<Workspace>()).or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()))
-}
-
-/// Opens a link from anywhere (a note, a table cell, a button): a web page at once (`link::open`);
-/// a path or another app through the front window, asking first where it should. False when it is
-/// not a link that opens (the caller says so with `link::not_opened`).
-pub(crate) fn follow(cx: &mut App, url: &str) -> bool {
-    match kind(url) {
-        Kind::Web => crate::editor::open_link(cx, url),
-        Kind::Refused => false,
-        Kind::Path(_) if !opens_paths() => false,
-        Kind::Path(_) | Kind::App(_) => {
-            let Some(h) = front(cx) else { return false };
-            let url = url.to_string();
-            // The caller may be updating that window (a click in it): after it is done.
-            cx.defer(move |cx| { let _ = h.update(cx, |w, window, cx| w.follow_link(&url, window, cx)); });
-            true
-        }
-    }
-}
-
 /// The system's own opener for another app's link. On the Mac `open` says when no app takes it.
-fn launch(url: &str) -> bool {
+pub(crate) fn launch(url: &str) -> bool {
     if crate::devtools::scripted() { eprintln!("devtools: open {url}"); return true }
     #[cfg(target_os = "macos")]
     { std::process::Command::new("open").arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) }
@@ -147,69 +119,12 @@ fn launch(url: &str) -> bool {
     { let _ = url; false }
 }
 
-impl Workspace {
-    /// A path or another app's link (`follow`): what it names opens, or the ask comes up.
-    pub(crate) fn follow_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match kind(url) {
-            Kind::Path(p) => self.open_local_path(&p, "", window, cx),
-            Kind::App(scheme) => {
-                if crate::settings::prefs().link_schemes.contains(&scheme) { self.open_app_link(url, &scheme, cx) }
-                else { self.confirm = Some(Confirm::OpenApp { url: url.to_string(), scheme, always: false }); cx.notify(); }
-            }
-            Kind::Web => { crate::editor::open_link(cx, url); }
-            Kind::Refused => self.show_toast_kind(ToastKind::Info, crate::editor::link_not_opened(), cx),
-        }
-    }
-
-    /// A file or folder a link names, by its full path (a relative link's, resolved, too): a page
-    /// of the library opens as that page, a Markdown file here, a folder in the system's file
-    /// manager, a file that would run a program asks first, any other file in its app.
-    pub(crate) fn open_local_path(&mut self, path: &Path, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = path.fs_canonicalize().ok().filter(|p| p.fs_exists()) else {
-            return self.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx);
-        };
-        // A folder of the library (a Markdown page's `@` mention of one, #471) opens as its page.
-        let folder = path.fs_is_dir().then(|| self.entries.iter().find(|e| e.meta.folder.is_some()
-            && self.store.folder_dir(Some(&e.id)).and_then(|d| d.fs_canonicalize().ok()).is_some_and(|d| d == path)).map(|e| e.id.clone())).flatten();
-        if let Some(id) = folder { self.open_folder(&id, window, cx); return; }
-        let existing = self.entries.iter().find(|e| self.store.file_path(&e.id)
-            .is_some_and(|p| p.file_name() == path.file_name() && p.fs_canonicalize().is_ok_and(|p| p == path))).map(|e| e.id.clone());
-        if existing.is_none() && !(crate::local_files::is_markdown_path(&path) && path.fs_is_file()) {
-            if !path.fs_is_dir() && crate::local_files::runs_program(&path) { self.confirm = Some(Confirm::RunFile(path)); cx.notify(); }
-            else if crate::devtools::scripted() { eprintln!("devtools: open {}", path.display()) }
-            else { cx.open_with_system(&path) }
-            return;
-        }
-        let id = existing.or_else(|| self.store.open_local(&path).ok());
-        let Some(id) = id else { return };
-        self.entries.set(self.store.list());
-        self.sort();
-        if self.try_open(&id, window, cx) && !anchor.is_empty() && let Some(ed) = &self.editor {
-            ed.update(cx, |e, cx| {
-                if let Some(id) = crate::markdown::find_heading(&e.core.doc, anchor) { e.scroll_to_block(id, cx); }
-            });
-        }
-    }
-
-    /// Another app's link, allowed: handed to the system; a toast when nothing took it.
-    pub(crate) fn open_app_link(&mut self, url: &str, scheme: &str, cx: &mut Context<Self>) {
-        if cfg!(target_os = "macos") || crate::devtools::scripted() {
-            if !launch(url) { self.show_toast_kind(ToastKind::Error, &crate::localized_format!("没有能打开 {}: 链接的应用", "No app can open {}: links", scheme), cx) }
-        } else { cx.open_url(url) }
-    }
-
-    /// 运行 in the ask for a file that would run a program: opened as the system opens it.
-    pub(crate) fn run_file(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if crate::devtools::scripted() { eprintln!("devtools: run {}", path.display()); return }
-        cx.open_with_system(path);
-    }
-
-    /// 打开 in the ask for another app's link, with 始终允许 kept for its scheme.
-    pub(crate) fn allow_app_link(&mut self, url: &str, scheme: &str, always: bool, cx: &mut Context<Self>) {
-        if always { self.set_pref(|p| if !p.link_schemes.iter().any(|s| s == scheme) { p.link_schemes.push(scheme.to_string()) }, cx) }
-        self.open_app_link(url, scheme, cx);
-    }
-}
+/// The window's side of following a file's or another app's link (`app::local_files::follow`,
+/// which asks first where it should), given at the start.
+static FOLLOW: std::sync::OnceLock<fn(&mut gpui::App, &str) -> bool> = std::sync::OnceLock::new();
+pub fn on_follow(follow: fn(&mut gpui::App, &str) -> bool) { let _ = FOLLOW.set(follow); }
+/// `url` (a file's or an app's) followed: false when it does not open.
+pub fn follow(cx: &mut gpui::App, url: &str) -> bool { FOLLOW.get().is_some_and(|f| f(cx, url)) }
 
 #[cfg(test)]
 mod tests {
@@ -271,7 +186,7 @@ mod tests {
     fn every_language_asks_before_a_link_leaves() {
         const TEXTS: [&str; 9] = ["运行「{}」？", "这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。", "运行",
             "用其他应用打开链接？", "这个链接会交给这台电脑上处理 {}: 链接的应用：{}", "始终允许 {}: 链接", "没有能打开 {}: 链接的应用", "本地文件…", "选择文件或文件夹"];
-        for l in crate::settings::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::settings::Lang::Zh | crate::settings::Lang::En)) {
+        for l in crate::l10n::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::l10n::Lang::Zh | crate::l10n::Lang::En)) {
             for k in TEXTS { assert!(crate::l10n::get(l, k).is_some(), "{l:?}: {k}"); }
         }
     }

@@ -72,9 +72,10 @@ self.quietRead = (path) => {
   catch (e) { console.warn("opfs read", path, e); return null; }
 };
 
-// ---- This browser's end-to-end keys (cloud-e2ee.md §6.5): in IndexedDB, each sealed (AES-GCM, the
+// ---- This browser's end-to-end keys, from before they went (cloud-e2ee.md §6.5; read only now, to make
+// the folders still encrypted plaintext, cloud-e2ee-removal.md): in IndexedDB, each sealed (AES-GCM, the
 // account name as associated data) with a key WebCrypto made unexportable, kept beside them; opened
-// into the engine before it reads them (keychain_seed), each change sealed and kept (quietKeep).
+// into the engine before it reads them (keychain_seed), a change (their removal) kept (quietKeep).
 // Signing out deletes the database (here, and from the page: src/cloud/web.rs).
 
 const KEYS_DB = "quiet-keys";
@@ -216,16 +217,15 @@ async function handle(m) {
     }
     case "ack": return w.ack(m.gen);
     case "now": for (const id of ids(m.id)) await sync(id, false); return;
-    case "focus": for (const id of ids()) await sync(id, false); if (unlock?.state === "error") await checkKeys(); return refreshAccount();
+    case "focus": for (const id of ids()) await sync(id, false); return refreshAccount();
     case "account": return refreshAccount();
-    case "keys": clearTimeout(askTimer); return checkKeys();
     case "recover": {
-      // 用恢复码找回: let in by the recovery code (or the recovery password), no other device needed.
+      // 输入恢复码 (cloud-e2ee-removal.md): the keys open for this run, the folders still encrypted open and are made plaintext.
       if (signedOut || !account) return post({ t: "recovered", error: "sign in" });
-      clearTimeout(askTimer);
-      const k = JSON.parse(w.recover(m.text, !!m.password));
+      const k = JSON.parse(w.recover(m.text));
       post({ t: "recovered", error: k.error ? k.error.message : null });
-      return k.error ? checkKeys() : onKeys(k);
+      if (!k.error) later(letIn);
+      return;
     }
     case "open": return openLibrary(m.library, m.made ? JSON.parse(m.made) : null);
     case "close": {
@@ -283,7 +283,6 @@ const ids = (id) => (id ? [id] : [...libs.keys()]);
 
 /** Every copy here goes (signing out, on a shared computer); the page then ends the session and starts over. */
 async function forget() {
-  clearTimeout(askTimer);
   for (const s of libs.values()) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); }
   libs.clear();
   queue.length = 0;
@@ -396,7 +395,6 @@ async function start(requested) {
   for (const o of fresh) fetching.add(o.id);
   // Each library's first sync a step at a time, the smallest first (enqueue sorts them).
   for (const o of JSON.parse(w.opened())) { live(o.id, lib(o.id)); enqueue(o.id); }
-  later(checkKeys);
   setInterval(() => later(async () => { for (const id of libs.keys()) await sync(id, false); }), FULL);
 }
 
@@ -430,28 +428,8 @@ async function refreshAccount() {
   status();
 }
 
-// ---- Let in to the account's encrypted folders (cloud-e2ee.md §6.3): with nothing kept here, the
-// browser asks the account's devices (they show 允许 and four digits, as the page does; a phone can
-// scan the page's code to get there); looked at every ASK ms until one lets it in. Then the
-// encrypted folders that waited open, and those open sync again.
-
-const ASK = 2000, ASK_AGAIN = 15_000;
-let unlock = null, askTimer = 0;
-
-async function checkKeys() { if (!signedOut && account) onKeys(JSON.parse(w.keys())); }
-async function askStep() { if (!signedOut && account) onKeys(JSON.parse(w.ask_step())); }
-
-function onKeys(k) {
-  clearTimeout(askTimer);
-  const was = unlock?.state;
-  unlock = k.error ? { state: "error", kind: k.error.kind, message: k.error.message } : k;
-  post({ t: "e2ee", unlock: JSON.stringify(unlock) });
-  if (k.error) { if (k.error.kind === "auth") return later(expired); askTimer = setTimeout(() => later(checkKeys), ASK_AGAIN); return; }
-  if (k.state === "asking") askTimer = setTimeout(() => later(askStep), ASK);
-  // No device on the account has keys yet: asked again once one may have (the person opens an app).
-  if (k.state === "needs_app") askTimer = setTimeout(() => later(checkKeys), ASK_AGAIN);
-  if (k.state === "ready" && was && was !== "ready") later(letIn);
-}
+// ---- The recovery code opened the keys (cloud-e2ee-removal.md): the encrypted folders that waited open,
+// and those open sync again (made plaintext as they do).
 
 async function letIn() {
   await refreshAccount();
@@ -490,8 +468,6 @@ async function sync(id, edit, quiet = false) {
   await flush();
   if (fetching.delete(id)) post({ t: "fetched", id });
   if (r.signed_out) return expired();
-  // Removed on another device: the engine let this browser's keys go; it asks to be let in again.
-  if (unlock?.state === "ready" && !w.has_keys) { unlock = null; later(checkKeys); }
   if (r.more) enqueue(id);
   if (r.retry_in != null) s.retry = setTimeout(() => later(() => sync(id, false)), Math.max(1000, r.retry_in));
   if (!quiet || ready) status();

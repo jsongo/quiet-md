@@ -10,7 +10,7 @@ use crate::board::bounds::{Bounds, get_common_bounds};
 use crate::board::history::CaptureUpdateAction;
 use crate::board::mutate::new_element_with;
 use crate::board::selection::{SelectedOpts, get_selected_elements};
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 use crate::board::utils::array_to_map;
 use crate::board::viewport::*;
 

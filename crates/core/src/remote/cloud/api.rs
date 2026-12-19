@@ -4,11 +4,12 @@
 //! sides can't drift.
 
 use super::super::{Error, Sha};
+use crate::object_model::FileVersion;
 use serde::{Deserialize, Serialize};
 
 /// `Quiet-Protocol` sent with every request.
-pub const PROTOCOL: u32 = 3;
-/// The folder format a commit may carry (`store::FORMAT`).
+pub const PROTOCOL: u32 = 4;
+/// The folder format a commit may carry (`library_paths::FORMAT`).
 pub const FORMAT: u32 = 6;
 /// The largest request or response body for one object.
 pub const MAX_REQUEST_BYTES: u64 = 32 * 1024 * 1024;
@@ -49,6 +50,7 @@ pub const ERRORS: &[(&str, u16)] = &[
     ("not_found", 404),
     ("head_moved", 409),
     ("missing_objects", 409),
+    ("old_apps", 409),
     ("gone", 410),
     ("too_large", 413),
     ("quota_exceeded", 413),
@@ -333,6 +335,39 @@ pub struct EncryptLibrary {
     pub keys: Vec<LibraryKey>,
 }
 
+/// `POST /v1/libraries/:id/decrypt` (cloud-e2ee-removal.md): the encrypted library swapped for its
+/// plaintext copy, `commits` oldest first, the new head last, the head still `expect`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecryptLibrary {
+    pub expect: Option<Sha>,
+    pub commits: Vec<Sha>,
+    /// When each original came in (ms), for the copies: thinning treats the history as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<u64>,
+    /// The library's name, in the clear from now on.
+    pub name: String,
+    /// Even while an app that encrypts still syncs the account (`old_apps`): the recovery code typed on a
+    /// device with no keys of its own, the person's choice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+}
+
+/// `GET /v1/me/old-apps`: the account's apps that encrypt (0.2.7–0.2.13) seen in the last 30 days. While
+/// there is one, no library is made plaintext (it would encrypt it again, or stop syncing it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldApp {
+    pub device_name: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub app_version: String,
+    pub last_seen: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldApps { pub old: Vec<OldApp> }
+/// `old_apps`' message (cloud/shared/api.ts): the refusal is known by it.
+pub const OLD_APPS: &str = "an older Quiet that encrypts still syncs this account";
+
 /// `PATCH /v1/libraries/:id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenameLibrary {
@@ -581,15 +616,6 @@ pub struct LogEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History { pub versions: Vec<FileVersion> }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileVersion {
-    pub commit: Sha,
-    /// None: removed in this commit.
-    pub sha: Option<Sha>,
-    pub size: u64,
-    pub time: u64,
-    pub device_name: String,
-}
 
 /// `POST /v1/libraries/:id/restore` → [`Head`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

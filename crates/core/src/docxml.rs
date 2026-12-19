@@ -169,13 +169,14 @@ pub fn parse_with_ids(xml: &str) -> Result<(Document, BlockIds)> {
 }
 
 /// `<comments>`: one `<comment>` a thread, its `<reply>`s inside (comments.md 3).
-fn comments_of(e: &Element) -> Vec<crate::comments::Thread> {
-    use crate::comments::{Reply, Solved, Thread, parse_iso, valid_id};
+fn comments_of(e: &Element) -> Vec<crate::model::Thread> {
+    use crate::model::{Reply, Solved, Thread};
+    use crate::comments::{parse_iso, valid_id};
     let mut out: Vec<Thread> = vec![];
     for c in e.children.iter().filter_map(|n| if let Node::El(c) = n && c.name == "comment" { Some(c) } else { None }) {
         let Some(id) = c.attr("id").filter(|id| valid_id(id) && !out.iter().any(|t| t.id == *id)) else { continue };
         let replies: Vec<Reply> = c.children.iter().filter_map(|n| if let Node::El(r) = n && r.name == "reply" { Some(r) } else { None }).map(|r| Reply {
-            id: r.attr("id").filter(|i| valid_id(i)).map_or_else(|| crate::comments::new_id('r'), str::to_string),
+            id: r.attr("id").filter(|i| valid_id(i)).map_or_else(|| crate::model::new_id('r'), str::to_string),
             author: r.attr("author").unwrap_or_default().to_string(),
             at: r.attr("at").and_then(parse_iso).unwrap_or(0),
             edited: r.attr("edited").and_then(parse_iso),
@@ -200,7 +201,7 @@ fn comments_of(e: &Element) -> Vec<crate::comments::Thread> {
     out
 }
 
-fn write_comments(threads: &[crate::comments::Thread], s: &mut String) {
+fn write_comments(threads: &[crate::model::Thread], s: &mut String) {
     use crate::comments::iso;
     if threads.is_empty() { return }
     s.push_str("<comments>\n");
@@ -408,8 +409,8 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
     // ones), or a scene that doesn't read, stay as they came.
     if name == "whiteboard" && e.attr("type") == Some("excalidraw") {
         let json: String = e.children.iter().filter_map(|n| if let Node::Text(t) = n { Some(t.as_str()) } else { None }).collect();
-        let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::whiteboard::DEFAULT_HEIGHT);
-        if let Some(bd) = crate::whiteboard::Board::from_scene(&json, height) {
+        let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::board_model::DEFAULT_HEIGHT);
+        if let Some(bd) = crate::board_model::Board::from_scene(&json, height) {
             let mut b = Block::new(BlockKind::Board(std::sync::Arc::new(bd)), RichText::default());
             b.comments = ids_attr(e);
             out.push(b);
@@ -418,10 +419,10 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
     }
     // Ours: a 数据表, by the file it shows. Without one it stays as it came.
     if name == "datatable" && let Some(src) = e.attr("src").filter(|s| !s.is_empty()) {
-        let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::table::DEFAULT_HEIGHT);
+        let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::table_model::DEFAULT_HEIGHT);
         let named = |k: &str| e.attr(k).filter(|v| !v.is_empty()).map(str::to_string);
         let width = e.attr("width").and_then(|v| v.parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.);
-        let mut b = Block::new(BlockKind::DataTable(crate::table::TableRef { doc_id: named("doc-id"), src: src.to_string(), table: named("table"), view: named("view"), height, width }), RichText::default());
+        let mut b = Block::new(BlockKind::DataTable(crate::table_model::TableRef { doc_id: named("doc-id"), src: src.to_string(), table: named("table"), view: named("view"), height, width }), RichText::default());
         b.comments = ids_attr(e);
         out.push(b);
         return;
@@ -878,7 +879,9 @@ fn inline_of(e: &Element) -> Inline {
         // FORMAT 4 writes the target as a path relative to the file (`href`);
         // the store turns it into the document's id while it is open.
         "cite" if e.attr("type") == Some("doc") => {
-            e.attr("doc-id").or_else(|| e.attr("href")).map(|id| InlineKind::DocLink(InlineDocLink { id: id.to_string(), title: code_text(&e.children) }))
+            // Feishu writes the title as an attribute, the element empty.
+            let title = Some(code_text(&e.children)).filter(|t| !t.is_empty()).or_else(|| e.attr("title").map(str::to_string)).unwrap_or_default();
+            e.attr("doc-id").or_else(|| e.attr("href")).map(|id| InlineKind::DocLink(InlineDocLink { id: id.to_string(), title }))
         }
         "footnote-ref" => e.attr("id").filter(|id| !id.is_empty()).map(|id| InlineKind::Footnote(id.to_string())),
         _ => None,

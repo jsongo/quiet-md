@@ -13,9 +13,9 @@ use fdl_core::guides::{FILES, zh};
 /// a first launch to finish. Other hidden files (`.DS_Store`) are not a library.
 pub(crate) fn seeded(root: &Path) -> std::io::Result<bool> {
     if root.join(".guides-pending").fs_exists() { return Ok(false); }
-    let quiet = root.join(crate::store::INTERNAL);
+    let quiet = root.join(fdl_core::library_paths::INTERNAL);
     let internal = quiet.fs_is_dir() && fs::read_dir(&quiet)?.any(|e| e.map_or(true, |e| e.file_name() != ".lock"));
-    Ok(internal || fs::read_dir(root)?.any(|e| e.map_or(true, |e| { let n = e.file_name().to_string_lossy().into_owned(); !n.starts_with('.') || n == crate::store::ASSETS })))
+    Ok(internal || fs::read_dir(root)?.any(|e| e.map_or(true, |e| { let n = e.file_name().to_string_lossy().into_owned(); !n.starts_with('.') || n == fdl_core::library_paths::ASSETS })))
 }
 
 /// Whether `root` holds the guides as this build seeds them and nothing else: every file
@@ -31,12 +31,12 @@ pub(crate) fn pristine(root: &Path) -> bool {
             let e = e?;
             let name = e.file_name().to_string_lossy().into_owned();
             let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if r == crate::store::INTERNAL || r == ".assets/thumbs" || matches!(name.as_str(), ".DS_Store" | "Thumbs.db" | "desktop.ini") { continue }
+            if r == fdl_core::library_paths::INTERNAL || r == ".assets/thumbs" || matches!(name.as_str(), ".DS_Store" | "Thumbs.db" | "desktop.ini") { continue }
             if e.path().fs_is_dir() { walk(&e.path(), &r, out)? } else { out.push((r, e.path())) }
         }
         Ok(())
     }
-    let trash = root.join(crate::store::INTERNAL).join("trash");
+    let trash = root.join(fdl_core::library_paths::INTERNAL).join("trash");
     if trash.fs_is_dir() && fs::read_dir(&trash).map_or(true, |mut d| d.next().is_some()) { return false }
     let mut found = vec![];
     if walk(root, "", &mut found).is_err() || found.is_empty() { return false }
@@ -100,7 +100,7 @@ const BUNDLED_DEVICE: &str = "guides";
 fn is_doc(name: &str) -> bool { !name.starts_with('.') && name.ends_with(".xml") }
 /// A page of the guides: a document, the Markdown example, the 画板 or the 数据库.
 #[cfg(test)]
-fn is_page(name: &str) -> bool { !name.starts_with('.') && fdl_core::store::DocKind::of_name(name).is_some() }
+fn is_page(name: &str) -> bool { !name.starts_with('.') && fdl_core::doc_kind::DocKind::of_name(name).is_some() }
 
 /// Mac-only passages of the guides and what Windows reads instead; key
 /// combinations go through `shortcuts::windows_keys` afterwards.
@@ -109,7 +109,7 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("Back up the whole folder with Time Machine or copy it to another Mac.", "Back up the whole folder with your backup tool or copy it to another computer."),
     ("On macOS, <code>⌘ ⌃ ⇧ 4</code> captures a selection to the clipboard.", "<code>Win+Shift+S</code> captures a selection to the clipboard."),
     ("Drag an image from Finder into the document.", "Drag an image from File Explorer into the document."),
-    ("In the Finder, use Open With › Quiet.", "In File Explorer, use Open with › Quiet."),
+    ("In the Finder, use Open With › Quiet:", "In File Explorer, use Open with › Quiet:"),
     ("show the file in the Finder,", "show the file in File Explorer,"),
     ("what you see in the Finder is what the sidebar shows.", "what you see in File Explorer is what the sidebar shows."),
     ("you put into the folder in the Finder show up", "you put into the folder in File Explorer show up"),
@@ -139,7 +139,7 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("用时间机器备份整个文件夹，或者把它拷到另一台 Mac 上即可。", "用你的备份工具备份整个文件夹，或者把它拷到另一台电脑上即可。"),
     ("在 macOS 上，按 <code>⌘ ⌃ ⇧ 4</code> 可以把框选的区域截图到剪贴板。", "按 <code>Win+Shift+S</code> 可以把框选的区域截图到剪贴板。"),
     ("从访达把图片拖进文档。", "从文件资源管理器把图片拖进文档。"),
-    ("在访达中，也可以用“打开方式 › Quiet”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet”打开。"),
+    ("在访达中，也可以用“打开方式 › Quiet”打开：", "在文件资源管理器中，也可以用“打开方式 › Quiet”打开："),
     ("在访达中显示该文件，", "在文件资源管理器中显示该文件，"),
     ("你在访达里看到的，就是侧栏里显示的。", "你在文件资源管理器里看到的，就是侧栏里显示的。"),
     ("文件夹在访达里打开；", "文件夹在文件资源管理器里打开；"),
@@ -201,7 +201,7 @@ fn seed(root: &Path, chinese: bool) -> anyhow::Result<()> {
     if seeded(root)? { return Ok(()); }
     // Copies of the app may share a library: two started together on a new
     // one seed it in turn. Released when `lock` drops.
-    let quiet = root.join(crate::store::INTERNAL);
+    let quiet = root.join(fdl_core::library_paths::INTERNAL);
     fs::create_dir_all(&quiet)?;
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(quiet.join(".lock"))?;
     lock.lock()?;
@@ -221,22 +221,22 @@ fn seed(root: &Path, chinese: bool) -> anyhow::Result<()> {
     // The bundle is in the current format (build.py), its metadata one
     // device's: this computer's now, as opening an older one would have made
     // it, so the first opening has nothing to upgrade. The library gets its own id.
-    let meta = pending.join(crate::store::INTERNAL).join("meta");
-    let me = crate::store::device();
+    let meta = pending.join(fdl_core::library_paths::INTERNAL).join("meta");
+    let me = crate::device::device();
     // A first launch resumed: staged again, under the bundle's name.
     if meta.join(&me.id).fs_exists() { fs::remove_dir_all(meta.join(&me.id))?; }
     fs::rename(meta.join(BUNDLED_DEVICE), meta.join(&me.id))?;
     fs::write(meta.join(&me.id).join("device.json"), serde_json::to_vec_pretty(&me)?)?;
-    let format = pending.join(crate::store::INTERNAL).join("format.json");
+    let format = pending.join(fdl_core::library_paths::INTERNAL).join("format.json");
     let mut marker: serde_json::Value = serde_json::from_slice(&fs::read(&format)?)?;
     marker["id"] = uuid::Uuid::new_v4().to_string().into();
     fs::write(&format, serde_json::to_vec_pretty(&marker)?)?;
     // Published top level first, `.quiet/` (the metadata, then the format)
     // last: an interrupted launch is still pending, never a library missing its notes.
     let mut names: Vec<_> = fs::read_dir(&pending)?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|e| e.file_name()).collect();
-    names.sort_by_key(|n| *n == *crate::store::INTERNAL);
+    names.sort_by_key(|n| *n == *fdl_core::library_paths::INTERNAL);
     for name in names {
-        if name == *crate::store::INTERNAL {
+        if name == *fdl_core::library_paths::INTERNAL {
             let mut inner: Vec<_> = fs::read_dir(pending.join(&name))?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|e| e.file_name()).collect();
             inner.sort_by_key(|n| n == "format.json");
             for n in inner {
@@ -348,7 +348,7 @@ mod tests {
         for files in [super::FILES, super::zh::FILES] {
             let (_, marker) = files.iter().find(|(n, _)| *n == ".quiet/format.json").unwrap();
             let marker: serde_json::Value = serde_json::from_slice(marker).unwrap();
-            assert_eq!(marker["format"], fdl_core::store::FORMAT, "rebuild the guides with shared-mock/guides/build.py");
+            assert_eq!(marker["format"], fdl_core::library_paths::FORMAT, "rebuild the guides with shared-mock/guides/build.py");
             assert!(marker.get("id").is_none(), "each library gets its own id when seeded");
             let meta: Vec<&str> = files.iter().map(|(n, _)| *n).filter(|n| n.starts_with(".quiet/") && *n != ".quiet/format.json").collect();
             assert!(meta.iter().all(|n| n.starts_with(&format!(".quiet/meta/{}/", super::BUNDLED_DEVICE))), "{meta:?}");
@@ -367,8 +367,8 @@ mod tests {
     fn seeded_library_opens(chinese: bool) {
         let root = fdl_core::vfs::TestDir::new("qmd-guides-open");
         super::seed(&root, chinese).unwrap();
-        let quiet = root.join(crate::store::INTERNAL);
-        let me = crate::store::device().id;
+        let quiet = root.join(fdl_core::library_paths::INTERNAL);
+        let me = crate::device::device().id;
         assert_eq!(fdl_core::vfs::read_dir(quiet.join("meta")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>(), std::slice::from_ref(&me));
         let shared = || (tree(&quiet.join("meta")), fdl_core::vfs::read(quiet.join("format.json")).unwrap());
         let before = shared();
@@ -384,7 +384,7 @@ mod tests {
         let docs: Vec<_> = list.iter().filter(|e| e.meta.folder.is_none()).collect();
         assert_eq!(docs.len(), super::files(chinese).iter().filter(|(n, _)| super::is_page(n)).count());
         // The examples beside the guides are files of their own kinds.
-        use fdl_core::store::DocKind;
+        use fdl_core::doc_kind::DocKind;
         assert!(docs.iter().any(|e| e.meta.markdown) && docs.iter().any(|e| e.meta.kind == DocKind::Board) && docs.iter().any(|e| e.meta.kind == DocKind::Table));
         assert!(list.iter().filter(|e| e.meta.folder.is_some()).count() >= 2);
         assert!(docs.iter().any(|e| e.meta.parent.is_some()));
@@ -407,7 +407,7 @@ mod tests {
         assert!(notes >= 10, "{notes} 笔记 cells");
         for e in docs.iter().filter(|e| !e.meta.named_by_file()) {
             let name = store.file_path(&e.id).unwrap().file_stem().unwrap().to_string_lossy().into_owned();
-            assert_eq!(name, crate::store::file_name_for(&e.title), "build.py names {} differently", e.title);
+            assert_eq!(name, fdl_core::library_paths::file_name_for(&e.title), "build.py names {} differently", e.title);
         }
         assert!(!root.join("docs").fs_exists() && !root.join("index.json").fs_exists());
         // The folder's history starts in the background (its baseline): done before the folder goes.

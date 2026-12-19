@@ -36,7 +36,7 @@ impl CloudHistory {
             for e in rd.flatten() {
                 let Ok(t) = e.file_type() else { continue };
                 let n = e.file_name();
-                if t.is_dir() { if n != ".git" { walk(&e.path(), out) } } else if t.is_file() && let Ok(b) = std::fs::read(e.path()) { out.insert(crate::sync_base::blob_sha(&b), e.path()); }
+                if t.is_dir() { if n != ".git" { walk(&e.path(), out) } } else if t.is_file() && let Ok(b) = std::fs::read(e.path()) { out.insert(crate::hash::blob_sha(&b), e.path()); }
             }
         }
         walk(root, &mut out);
@@ -87,7 +87,7 @@ impl Source for CloudHistory {
             let mut idx = self.on_disk.lock().unwrap();
             let idx = idx.get_or_insert_with(|| self.disk_index());
             for s in shas {
-                match idx.get(s).and_then(|p| std::fs::read(p).ok()).filter(|b| crate::sync_base::blob_sha(b) == *s) { Some(b) => { out.insert(s.clone(), b); } None => rest.push(s.clone()) }
+                match idx.get(s).and_then(|p| std::fs::read(p).ok()).filter(|b| crate::hash::blob_sha(b) == *s) { Some(b) => { out.insert(s.clone(), b); } None => rest.push(s.clone()) }
             }
         }
         if rest.is_empty() { return Ok(out) }
@@ -156,7 +156,7 @@ impl CloudHistory {
 impl crate::history_ops::Past for CloudHistory {
     fn changed(&self, a: Option<&str>, b: &str) -> Result<Vec<String>> { CloudHistory::changed(self, a, b) }
     fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> { CloudHistory::blob_at(self, commit, path) }
-    fn versions(&self, path: &str) -> Result<Vec<super::api::FileVersion>> {
+    fn versions(&self, path: &str) -> Result<Vec<crate::object_model::FileVersion>> {
         if self.remote.sealed() { return self.sealed_versions(path) }
         self.api.history(&self.library, path).map_err(err)
     }
@@ -165,7 +165,7 @@ impl crate::history_ops::Past for CloudHistory {
 impl CloudHistory {
     /// An encrypted library's versions of `path`, newest first, worked out here from its commits:
     /// the service has no index of paths for it, and asking would hand it the path (cloud-sec-review finding 14).
-    fn sealed_versions(&self, path: &str) -> Result<Vec<super::api::FileVersion>> {
+    fn sealed_versions(&self, path: &str) -> Result<Vec<crate::object_model::FileVersion>> {
         let log = self.api.log(&self.library, 1000).map_err(err)?.commits;
         let mut out = vec![];
         let mut prev: Option<String> = None;
@@ -173,7 +173,7 @@ impl CloudHistory {
             let sha = self.blob_at(&e.commit, path)?;
             if sha == prev { continue }
             let c = self.remote.commit_obj(&e.commit).map_err(err)?;
-            out.push(super::api::FileVersion { commit: e.commit.clone(), sha: sha.clone(), size: 0, time: c.time, device_name: c.device_name });
+            out.push(crate::object_model::FileVersion { commit: e.commit.clone(), sha: sha.clone(), size: 0, time: c.time, device_name: c.device_name });
             prev = sha;
         }
         out.reverse();

@@ -3,8 +3,8 @@
 
 use super::funcs::F;
 use super::{Bin, Ctx, Node};
-use crate::table::field::{self, date_ms, date_parts, plain_number};
-use crate::table::model::*;
+use crate::table_model::field::{self, date_ms, date_parts, plain_number};
+use crate::table_model::*;
 use crate::time::{days_from_civil, days_in_month};
 use std::borrow::Cow;
 use std::cell::RefCell;

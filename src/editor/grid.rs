@@ -23,6 +23,14 @@ const HORIZONTAL_MIN: f32 = 578.;
 const TOUCH_PICTURE_GAP: f32 = 8.;
 const ANIMATION: Duration = Duration::from_millis(250);
 
+/// #737: a picture at a share of the page lines up with 分栏 columns, as a CSS grid's spans do:
+/// 50% ends where the first of two columns' text ends, 25% / 75% where one or three of four do.
+/// The columns lose the gaps between them and their own 2px sides (the grid overhangs by 2).
+pub(super) fn column_span(share: f32, page: f32) -> f32 {
+    let gutter = GAP + 4.;
+    share * (page + gutter) - gutter
+}
+
 /// A column resize in progress.
 pub struct ColDrag {
     pub grid: BlockId,
@@ -172,7 +180,7 @@ impl Editor {
         self.col_drag.as_ref()?;
         Some(
             deferred(div().id("col-drag-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ResizeLeftRight))
-                .with_priority(4)
+                .with_priority(crate::design::layer::LIFT)
                 .into_any_element(),
         )
     }
@@ -344,7 +352,7 @@ impl R<'_> {
                         e.add_column(gid, i + 1, window, cx);
                     }),
                 )
-                .tip_above(crate::settings::text("新增分栏"), None)
+                .tip_above(crate::l10n::text("新增分栏"), None)
                 .when(!circle_hover, |d| d.child(div().size(px(3.)).rounded_full().bg(theme::c(craft::N400))))
                 .when(circle_hover, |d| {
                     // The pin grows from its centre (scale 0 → 1, 0.15s).

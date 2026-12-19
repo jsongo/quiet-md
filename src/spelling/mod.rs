@@ -83,9 +83,9 @@ pub fn epoch() -> u64 { EPOCH.load(Ordering::Relaxed) }
 pub fn bump() { EPOCH.fetch_add(1, Ordering::Relaxed); }
 
 /// 输入时检查拼写 (Settings › 编辑 › 拼写和语法).
-pub fn enabled() -> bool { crate::settings::spell_check() && available() }
+pub fn enabled() -> bool { crate::prefs::spell_check() && available() }
 /// 检查语法.
-pub fn grammar_on() -> bool { crate::settings::grammar_check() && grammar_available() }
+pub fn grammar_on() -> bool { crate::prefs::grammar_check() && grammar_available() }
 
 /// The system's preferred languages, best first, for picking a region.
 fn preferred() -> Vec<String> {
@@ -106,7 +106,7 @@ fn languages() -> &'static [String] {
 /// the paragraph's language; None leaves it to a backend that detects.
 pub fn language_for(masked: &str) -> Option<String> {
     let b = backend()?;
-    let chosen = crate::settings::spell_lang();
+    let chosen = crate::prefs::spell_lang();
     let avail = languages();
     if !chosen.is_empty() && let Some(l) = proofing::pick(&chosen, avail, &preferred()) { return Some(l.to_string()) }
     if b.detects() { return None }
@@ -146,7 +146,7 @@ pub fn guesses(text: &str, masked: &str, range: Range<usize>) -> Vec<String> {
 
 /// Settings › 语言's choices: (value, name), automatic first.
 pub fn language_choices() -> Vec<(String, String)> {
-    let mut v = vec![(String::new(), crate::settings::tr("自动识别", "Automatic").to_string())];
+    let mut v = vec![(String::new(), crate::l10n::tr("自动识别", "Automatic").to_string())];
     let mut ls: Vec<(String, String)> = languages().iter().map(|l| (l.clone(), language_name(l))).collect();
     ls.sort_by_key(|a| a.1.to_lowercase());
     ls.dedup_by(|a, b| a.1 == b.1);

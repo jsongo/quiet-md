@@ -77,19 +77,6 @@ fn rim_hover() -> Hsla {
     theme::ca(craft::N1000, 0.16)
 }
 
-/// (y, m, d) of a day number (days since 1970-01-01).
-pub(super) fn from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
 fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
     let mut it = s.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (it.next()??, it.next()??, it.next()??);
@@ -279,7 +266,7 @@ impl R<'_> {
                         .child(format!("{v:02}"))
                         .child(wash()),
                 )
-                .child(div().mt(px(4.)).text_size(px(13.)).line_height(px(20.)).text_color(unit).child(crate::settings::text(UNITS[i]))),
+                .child(div().mt(px(4.)).text_size(px(13.)).line_height(px(20.)).text_color(unit).child(crate::l10n::text(UNITS[i]))),
             );
         }
         for r in SEP_RIGHT {
@@ -363,7 +350,7 @@ impl R<'_> {
                 .pb(px(12.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_hover(cx.listener(move |e, h: &bool, _, cx| e.cd_palette_hover(id, 1, *h, cx)))
-                .child(div().text_size(px(12.)).line_height(px(20.)).text_color(Theme::text_caption()).child(crate::settings::text("颜色")))
+                .child(div().text_size(px(12.)).line_height(px(20.)).text_color(Theme::text_caption()).child(crate::l10n::text("颜色")))
                 .child(row)
         });
 
@@ -462,7 +449,7 @@ impl Editor {
             }
         }
         if ended {
-            self.toast_kind(ToastKind::Success, crate::settings::text("倒计时已结束"), cx);
+            self.toast_kind(ToastKind::Success, crate::l10n::text("倒计时已结束"), cx);
         }
         if dirty {
             cx.notify();
@@ -547,7 +534,7 @@ impl Editor {
         let duration = if d.by_date {
             let end = crate::time::local_to_unix(y, m, dd, h, mi) * 1000;
             if end < now as i64 {
-                self.toast_kind(ToastKind::Error, crate::settings::text("设置的倒计时时间必须晚于当前 GMT+8 的时间"), cx);
+                self.toast_kind(ToastKind::Error, crate::l10n::text("设置的倒计时时间必须晚于当前 GMT+8 的时间"), cx);
                 return;
             }
             (end - now as i64) as f64 / 1000. + 1.
@@ -646,12 +633,12 @@ impl Editor {
                     .items_center()
                     .when(i > 0, |d| d.ml(px(16.)))
                     .child(picker)
-                    .child(div().ml(px(8.)).line_height(px(22.)).child(crate::settings::text(UNITS[i]))),
+                    .child(div().ml(px(8.)).line_height(px(22.)).child(crate::l10n::text(UNITS[i]))),
             );
         }
         let duration = option("cd-opt-dur", !by_date)
             .on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| e.cd_set_mode(false, cx)))
-            .child(title(!by_date, crate::settings::text("输入倒计时时长")))
+            .child(title(!by_date, crate::l10n::text("输入倒计时时长")))
             .child(items);
 
         // 选择具体日期
@@ -708,7 +695,7 @@ impl Editor {
         let stamp_opt = option("cd-opt-date", by_date)
             .mt(px(16.))
             .on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| e.cd_set_mode(true, cx)))
-            .child(title(by_date, crate::settings::text("选择具体日期")))
+            .child(title(by_date, crate::l10n::text("选择具体日期")))
             .child(div().mt(px(12.)).flex().child(stamp));
 
         // Footer
@@ -734,20 +721,20 @@ impl Editor {
                         }),
                     )
                     .child(check)
-                    .child(div().ml(px(8.)).line_height(px(22.)).child(crate::settings::text("倒计时结束时显示气泡提醒"))),
+                    .child(div().ml(px(8.)).line_height(px(22.)).child(crate::l10n::text("倒计时结束时显示气泡提醒"))),
             )
             .child(
                 div()
                     .flex()
-                    .child(Button::outline("cd-cancel").sized(ButtonSize::Sm).label(crate::settings::text("取消")).on_click(cx.listener(|e, _, window, cx| e.close_countdown(window, cx))))
-                    .child(Button::primary("cd-ok").sized(ButtonSize::Sm).ml(px(8.)).label(crate::settings::text("确定")).on_click(cx.listener(|e, _, window, cx| e.confirm_countdown(window, cx)))),
+                    .child(Button::outline("cd-cancel").sized(ButtonSize::Sm).label(crate::l10n::text("取消")).on_click(cx.listener(|e, _, window, cx| e.close_countdown(window, cx))))
+                    .child(Button::primary("cd-ok").sized(ButtonSize::Sm).ml(px(8.)).label(crate::l10n::text("确定")).on_click(cx.listener(|e, _, window, cx| e.confirm_countdown(window, cx)))),
             );
 
         // The dialog: its title, the two options, the footer.
         let dialog = design::Dialog::new("cd-dialog")
             .relative()
             .w(px(600.))
-            .title(crate::settings::text("倒计时设置"))
+            .title(crate::l10n::text("倒计时设置"))
             // A click anywhere in the dialog first closes the open list and
             // settles typed values; the clicked control may reopen one.
             .capture_any_mouse_down(cx.listener(|e, _, _, cx| {
@@ -780,7 +767,7 @@ impl Editor {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| e.close_countdown(window, cx)))
             .child(dialog);
-        deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.), px(0.))).child(layer)).with_priority(10).into_any_element()
+        deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.), px(0.))).child(layer)).with_priority(crate::design::layer::VIEWER).into_any_element()
     }
 
     fn cd_dropdown(&self, d: &Dialog, drop: Drop, vp: Size<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -839,7 +826,7 @@ impl Editor {
         let below = f32::from(a.bottom()) + 4.;
         let y = if below + h > f32::from(vp.height) - 8. { f32::from(a.top()) - 4. - h } else { below };
         let layer = div().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel);
-        Some(deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(x), px(y))).child(layer)).with_priority(11).into_any_element())
+        Some(deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(x), px(y))).child(layer)).with_priority(crate::design::layer::VIEWER_MENU).into_any_element())
     }
 
     /// One scrolling column of 0…n-1 (two digits), the current value in the accent.

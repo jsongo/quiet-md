@@ -1,6 +1,6 @@
 # French (fr) glossary
 
-Reference for translating Quiet's interface into French (`src/l10n/fr.rs`). New strings follow this table. Sources, in order of priority: the French macOS system UI (menus *Fichier / Édition / Présentation / Fenêtre / Aide*, Finder, *Corbeille*, *Réglages*), then Notion, Obsidian and Lark in French, then Microsoft Word / Windows for Windows-only strings (*Explorateur de fichiers*). The board (Excalidraw-based) strings follow Excalidraw's French wording where it does not clash with the terms below.
+Reference for translating Quiet's interface into French (the Français column of `src/l10n/strings/`). New strings follow this table. Sources, in order of priority: the French macOS system UI (menus *Fichier / Édition / Présentation / Fenêtre / Aide*, Finder, *Corbeille*, *Réglages*), then Notion, Obsidian and Lark in French, then Microsoft Word / Windows for Windows-only strings (*Explorateur de fichiers*). The board (Excalidraw-based) strings follow Excalidraw's French wording where it does not clash with the terms below.
 
 ## Conventions
 

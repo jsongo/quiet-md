@@ -1,43 +1,43 @@
 # 键盘焦点
 
-照 Radix（shadcn 底下那层）的行为做：用键盘能走到每个控件、看得见焦点在哪、弹出层接住焦点再还回来。代码在 `src/design/focus.rs`（共用机制）、`src/design/menu.rs`（菜单的键盘）、`src/regions.rs`（窗口分区）。
+照 Base UI（shadcn 现在底下那层，1.9）的行为做：用键盘能走到每个控件、看得见焦点在哪、弹出层接住焦点再还回来。代码在 `src/design/focus.rs`（共用机制）、`src/design/menu.rs`（菜单的键盘）、`src/regions.rs`（窗口分区）。
 
 ## 焦点环（`:focus-visible`）
 
 - 最近一次输入是按键时，有焦点的控件显示焦点环；鼠标一按就藏起来（`focus::root` 在窗口根上记）。GPUI 自带的 `last_input_was_keyboard` 鼠标一动就变，浏览器的 `:focus-visible` 要等点击，所以自己记。
-- 外观：控件外面 3pt 的 `ring/50` 空心圆角框（`focus::ring`），描边控件的边同时换成 `ring`。GPUI 的扩散阴影会把透明底控件整块涂灰，所以画成叠在上面的一圈。
-- 鼠标点按钮不把焦点拿走（macOS 和 Safari 的做法）：正在写的文档点顶栏按钮，光标还在原处。键盘用 Tab 走到按钮上，↩ 或空格点它（GPUI 自带的键盘点击，松键时触发）。
+- 外观：控件外面 3pt 的 `ring/50` 空心圆角框（`focus::ring` / `focus::halo`），从边框外沿往外量；有边的控件（所有按钮都有透明 1px 边、输入框、选择框、分段）边同时换成 `ring`，destructive 按钮换成 `destructive/40` 边、`destructive/20` 环（`focus::Tint`）。GPUI 的扩散阴影会把透明底控件整块涂灰，所以画成叠在上面的一圈。
+- 鼠标点按钮不把焦点拿走（macOS 和 Safari 的做法）：正在写的文档点顶栏按钮，光标还在原处。键盘用 Tab 走到按钮上，↩ 在按下时点它、空格在松开时点它（原生 `<button>` 和 Base UI `useButton` 一样；↩ 由 `Button::on_click` 自己在按下时接，空格用 GPUI 自带的键盘点击）。别处的可点区域（`Focusable`、`Swatch`、`Field::select`）两个键都在松开时点。
 
 ## Tab 顺序
 
 - 窗口根（`focus::root`）接住没人用的 Tab / ⇧Tab，按绘制顺序走：侧栏、顶栏、正文。编辑器自己用 Tab（缩进），表格用 Tab 在单元格之间走，带 `tab_events` 的输入框自己处理；这些地方的 Tab 不会被拿走。
 - 进 Tab 顺序的：`Button`、`Toggle`、`Swatch`（都不含禁用的）、`TextField`、编辑器本身、`focus::focusable` 包起来的可点区域（设置页的开关 `settings::switch`、确认框的「不再提示」、侧栏底部的「设置」、文档顶栏和文件夹页的面包屑及其「…」、组件库的复选框和开关）、`Segment`。键盘菜单里的行只用方向键走，不在 Tab 顺序里。
-- 选择框的触发框（`Field::select`）是控件：Tab 能到，↩ / 空格打开。设置页的下拉（主题、界面语言、偏好、字体）打开后焦点留在触发框上，↑ ↓ 由窗口的处理选行（主题边选边预览），↩ 选中并关上，Esc 关上，焦点都还在触发框。
+- 选择框的触发框（`Field::select`）是控件：Tab 能到，↩ / 空格打开。设置页的下拉（`design::Select`：主题、界面语言、偏好）打开后焦点留在触发框上（鼠标点开也给它焦点，不显示焦点环），↑ ↓ 由触发框自己的按键处理选行（主题边选边预览），↩ / 空格选中并关上，Esc 关上，焦点都还在触发框。字体的下拉带搜索框，另算。
 - 外层的按键处理用掉了 ↩ / 空格（下拉里选中了一行）时调 `focus::eat_key_up`：同一下松键不再点到焦点所在的控件（GPUI 的键盘点击在松键时触发，否则刚关上的下拉又被点开）。
 - 外面有裁剪（`overflow_hidden`）的一排控件，裁剪框四周各让出 `focus::RING_W` 再用负外边距收回，位置不变、焦点环不被切（面包屑）。
-- 只负责画的控件（`Switch`、`Checkbox`、`Radio`）由调用方接点击的那一层拿焦点：用 `focus::focusable(div().id(…)…, 圆角)` 包起来，↩ / 空格就是点它，焦点环画在这一层外面。
+- 只负责画的控件（`Switch`、`Checkbox`、`Radio`）由调用方接点击的那一层拿焦点：用 `focus::focusable(div().id(…)…, 圆角)` 包起来，↩ / 空格就是点它，焦点环画在这一层外面。复选框和单选的行加 `.space_only()`：照 Base UI 只认空格，↩ 交给外面（对话框的默认动作，如确认框的「不再提示」）。点击用 `Focusable::on_click` 接，不要挂在里面的 div 上。
 
 ## 一组一个停靠点（`focus::Roving`）
 
-- Radix 的 roving focus（`RadioGroup`、`ToggleGroup`、`Tabs`）：整组只占一个 Tab 停靠点，Tab 进来落在选中的那个（没有选中的就第一个；组里有焦点时就是那个），← → ↑ ↓ 在组内移动（跳过禁用的，到头绕回），Home / End 到首尾。
-- `.picks()`：方向键落到哪个就选哪个（Tabs、RadioGroup 的自动激活）；不加时只移动焦点，↩ / 空格才选（ToggleGroup）。
+- roving focus（Base UI 的 `RadioGroup`、`ToggleGroup`、`Tabs`）：整组只占一个 Tab 停靠点，Tab 进来落在选中的那个（没有选中的就第一个；组里有焦点时就是那个），← → ↑ ↓ 在组内移动（跳过禁用的，到头绕回），Home / End 到首尾。
+- `.picks()`：方向键落到哪个就选哪个（RadioGroup：Base UI 的单选拿到焦点就选中）；不加时只移动焦点，↩ / 空格才选（ToggleGroup、Tabs：Base UI `Tabs.List` 的 `activateOnFocus` 默认关）。
 - 成员是组里的 `Segment` 和 `Focusable`（`.picked(选中)`、`.disabled(…)`、`.on_click(…)`：方向键选中时调用的就是这个点击）。
 - `design::ToggleGroup` 自带一层 `Roving`，它的 `Toggle` 是成员；`on_move` 等于 `.picks()`（工具栏、属性面板的选项组），没有 `on_move` 时 ↩ / 空格才按下。
-- `Segmented::named(id)` 自动套一层 `Roving::picks`（`Segmented::of` 已带）；没命名的 Segmented 每段各是一个停靠点。已接入：设置页的分段选择、版本历史的「全部 / 已命名」、组件库。设置页左侧的导航也是一组（`Roving::picks`）：↑ ↓ 直接换页。
+- `Segmented::new(id)` 都套一层 `Roving`（不 `picks`）：方向键只移焦点，↩ / 空格选。`RadioGroup::new(id)` 套 `Roving::picks`。设置页左侧的导航也是一组（`Roving::picks`）：↑ ↓ 直接换页。
 
 ## 滑杆（`Slider::keys`）
 
-照 Radix 的 Slider：`.keys(step, f)` 让滑杆进 Tab 顺序，按下也拿焦点；← ↓ 减一步、→ ↑ 加一步，Page Down / Page Up 十步，Home / End 到两端，值按整步取齐（`control::slider_step`），`f` 收新值；键盘焦点时环画在滑块上。拖动照旧由外层元素接。不带 `.keys` 的滑杆不进 Tab 顺序（画板的透明度归画板那条线接）。
+照 Base UI 的 Slider：`.keys(step, f)` 让滑杆进 Tab 顺序，按下也拿焦点；← ↓ 减一步、→ ↑ 加一步，Page Down / Page Up 十步，Home / End 到两端，值按整步取齐（`control::slider_step`），`f` 收新值；键盘焦点时滑块外面一圈 4pt 的 `ring/50`（`focus-visible:ring-4`，和悬停的光晕一样宽）。拖动照旧由外层元素接。不带 `.keys` 的滑杆不进 Tab 顺序（画板的透明度归画板那条线接）。
 
 ## 对话框（focus trap）
 
-- `Dialog::keys(&DialogFocus, …)`：对话框打开时把焦点拿过来，画出来以后交给标了 `autofocus` 的控件，没有就给第一个控件（Radix Dialog）；关上时还给原来的地方（期间别处拿走了就不还）。Tab / ⇧Tab 只在框里循环（`focus::trap`，用 vendor 补丁 0093 的 `Window::tab_stops`）。
-- 确认框（`Confirm`）：危险操作（删除等）焦点先落在「取消」（Radix AlertDialog），其他落在动作按钮上（`Button::autofocus`）。规则是 `focus::on_button`：焦点在按钮上时 ↩ 归那个按钮，不归对话框的默认动作；焦点不在按钮上时 ↩ 照 design-lane 的规定，危险操作是取消。
+- `Dialog::keys(&DialogFocus, …)`：对话框打开时把焦点拿过来，画出来以后交给标了 `autofocus` 的控件，没有就给第一个控件（Base UI Dialog 的默认 `initialFocus`）；关上时还给原来的地方（期间别处拿走了就不还）。Tab / ⇧Tab 只在框里循环（`focus::trap`，用 vendor 补丁 0093 的 `Window::tab_stops`）。
+- 确认框（`Confirm`）：危险操作（删除等）焦点先落在「取消」（Base UI AlertDialog 的默认：第一个可聚焦的元素），其他落在动作按钮上（`Button::autofocus`，和 Base UI 不同，理由见 SHADCN_AUDIT.md 的 Dialog 一节）。规则是 `focus::on_button`：焦点在按钮上时 ↩ 归那个按钮，不归对话框的默认动作；焦点不在按钮上时 ↩ 照 design-lane 的规定，危险操作是取消。
 
 ## 菜单（`Popover::keyboard`）
 
-- 用键盘打开（触发按钮上按 ↩ / 空格）：焦点落在第一行；用鼠标打开：焦点在菜单上，按 ↓ 到第一行。正文或输入框有光标时，鼠标打开的菜单不抢焦点（编辑器里的按键照旧）。
-- ↑ ↓ Home End 在可用的行之间走（跳过禁用行，到头绕回）；字母跳到下一个以它开头的行（1 秒内连着打算前缀）；↩ / 空格点当前行；Tab 不动。
+- 用键盘打开（触发按钮上按 ↩ / 空格，或 ↓）：焦点落在第一行；按 ↑ 打开，焦点落在最后一行（Base UI 的 `openOnArrowKeyDown`，`menu::arrows_open`；右键菜单没有触发器，不适用）；用鼠标打开：焦点在菜单上，按 ↓ 到第一行。正文或输入框有光标时，鼠标打开的菜单不抢焦点（编辑器里的按键照旧）。
+- ↑ ↓ Home End 在可用的行之间走（跳过禁用行，到头绕回）；字母跳到下一个以它开头的行（0.5 秒内连着打算前缀，Base UI 的 `TYPEAHEAD_RESET_MS`）；PageUp / PageDown 不处理；↩ / 空格点当前行；Tab 不动。
 - 子菜单：→ 打开（行要给 `MenuItem::opens`），焦点落在子菜单第一行；← 或 Esc 关子菜单、焦点回到那一行。
 - Esc 关菜单（`keyboard` 的参数），焦点回到打开它的按钮。菜单是直接不画了，焦点掉在空处时窗口的 `on_focus_lost` 调 `focus::restore`，按记下的来处还回去。
 - 鼠标按下就打开的触发按钮（行的「…」、显示、自动删除），再加 `on_click(focus::keyboard_click(…))` 接 ↩ / 空格。只在悬停时出现的按钮（行的「…」「+」）拿到键盘焦点时也显示出来。

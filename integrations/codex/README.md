@@ -1,8 +1,8 @@
 # Quiet in Codex
 
 A Codex plugin: Quiet itself in the thread's side panel (the ChatGPT app's Codex), editing your real notes
-beside the conversation. Select a passage, table rows or cells, or shapes on a board and press **问 Codex**
-(Ask Codex): it goes into the composer as a quote with where it is, so Codex can find it with `quiet`.
+beside the conversation. Select a passage, table rows or cells, or shapes on a board: Codex sees the
+selection and where it is (its label shows over the composer), so it can find it with `quiet`.
 Codex also gets the `quiet` and `quiet_run` tools, and changes it makes show in the panel as they land.
 
 ## Install
@@ -20,8 +20,8 @@ Or add the marketplace, then install **Quiet** from the ChatGPT app's Plugins pa
 
 The first time the panel opens, `quiet` downloads the matching web build of Quiet (about 30 MB, signed,
 kept in Quiet's local data for that version). After that it works offline. Everything stays on your
-computer: the panel talks only to `quiet` on 127.0.0.1, and nothing reaches the conversation unless you
-press 问 Codex or Codex reads it with its tools.
+computer: the panel talks only to `quiet` on 127.0.0.1, and what reaches the conversation is the
+open document's name and what you select in it, or what Codex reads with its tools.
 
 Update: `codex plugin marketplace upgrade quiet`. Uninstall: `codex plugin remove quiet@quiet`,
 `codex plugin marketplace remove quiet`.

@@ -1,5 +1,5 @@
 //! One file fetched with the system's NSURLSession, where there is no curl to
-//! run (iOS: an app cannot start other programs). What `update::curl_command`
+//! run (iOS: an app cannot start other programs). What `curl::curl_command`
 //! asks of curl holds here too: HTTPS only (`testing` also allows http, as far
 //! as App Transport Security lets it), 15 s to connect, 30 min in all, an
 //! HTTP error status fails; the system's proxy settings apply by themselves.

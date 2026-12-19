@@ -3,6 +3,7 @@
 
 mod calc;
 pub mod core;
+pub mod find;
 #[cfg(test)]
 pub(crate) mod fuzz_tests;
 pub mod json;

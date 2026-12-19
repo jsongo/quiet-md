@@ -14,7 +14,7 @@
 //! (nothing is queued to happen by surprise later); a Markdown file opened
 //! from the Finder or dropped on the window opens as always.
 
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::store::ListProgress;
 #[cfg(not(target_family = "wasm"))]
 use crate::store::{Entry, Store};
@@ -26,6 +26,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 /// How long the window waits for the listing before its first frame.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub const WAIT: Duration = Duration::from_millis(150);
 /// Nothing moves for a listing done sooner than this.
 pub const SHOW_AFTER: Duration = Duration::from_millis(300);
@@ -76,7 +77,7 @@ fn ease(t: f32) -> f32 { let t = t.clamp(0., 1.); t * t * (3. - 2. * t) }
 
 /// The first listing, while it runs and as it fades; or a folder just added
 /// (`over`: what the window shows stays, the layer comes only if it takes a while).
-pub struct Load { started: Instant, done: Option<Instant>, fading: Option<Instant>, frames: u8, progress: Arc<ListProgress>, over: bool, remote: bool }
+pub struct Load { pub(crate) started: Instant, pub(crate) done: Option<Instant>, pub(crate) fading: Option<Instant>, pub(crate) frames: u8, pub(crate) progress: Arc<ListProgress>, pub(crate) over: bool, pub(crate) remote: bool }
 impl Global for Load {}
 
 impl Load {
@@ -130,89 +131,9 @@ pub fn end_remote(cx: &mut App) {
     if let Some(l) = cx.try_global::<Load>() && l.done.is_none() { cx.global_mut::<Load>().done = Some(Instant::now()); }
 }
 
-/// The entries a new window starts with: listed here when quick enough,
-/// else none for now (`None`): the listing goes on in the background and
-/// every window takes its result (`Workspace::loaded`).
-#[cfg(target_family = "wasm")]
-pub fn begin(store: &mut crate::shared_store::SharedStore, _: &mut App) -> Option<crate::shared_store::Rows> { Some(store.list()) }
-#[cfg(target_family = "wasm")]
-pub fn begin_added(store: &mut crate::shared_store::SharedStore, _: &str, _: &mut App) -> Option<crate::shared_store::Rows> { Some(store.list()) }
-
-#[cfg(not(target_family = "wasm"))]
-pub fn begin(store: &mut crate::shared_store::SharedStore, cx: &mut App) -> Option<crate::shared_store::Rows> {
-    // Once a launch; a window opened while it runs waits with the others.
-    // A window opened after it lists again, and the windows open already take that list too:
-    // all of them hold one (entries.rs) instead of each its own.
-    if let Some(l) = cx.try_global::<Load>() {
-        l.done?;
-        let rows = store.list();
-        crate::entries::share_with_all(cx, rows.clone());
-        return Some(rows)
-    }
-    let keys = store.top_folders().into_iter().map(|(k, ..)| k).collect();
-    start(store, keys, false, cx)
-}
-
-/// Top-level folder `key`, just added (添加文件夹…), listed the same way: here when
-/// quick enough, else in the background with the layer over the page once it takes a while.
-#[cfg(not(target_family = "wasm"))]
-pub fn begin_added(store: &mut crate::shared_store::SharedStore, key: &str, cx: &mut App) -> Option<crate::shared_store::Rows> {
-    start(store, vec![key.to_string()], true, cx)
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: bool, cx: &mut App) -> Option<crate::shared_store::Rows> {
-    let writers: Vec<(String, Store)> = keys.into_iter().filter_map(|k| store.top_writer(&k).map(|w| (k, w))).collect();
-    let progress = Arc::new(ListProgress::default());
-    let counted = progress.clone();
-    let started = Instant::now();
-    // 手动排序 numbers every page the first time a folder is opened: for a
-    // big library that is a write of every entry, done here too.
-    let by_hand = crate::app::Workspace::sorts_by_hand(&store.settings());
-    let task = cx.background_executor().spawn(async move {
-        writers.into_iter().map(|(k, mut w)| {
-            let mut e = w.list_with(Some(&counted), true);
-            if by_hand && w.initialize_manual_order().is_ok_and(|c| c) { e = w.list(); }
-            (k, w, e)
-        }).collect::<Vec<_>>()
-    });
-    store.begin_loading();
-    cx.set_global(Load { started, done: None, fading: None, frames: 0, progress, over, remote: false });
-    // A folder added under what the window shows needs no wait: nothing is blank meanwhile.
-    match cx.foreground_executor().block_with_timeout(if over { Duration::ZERO } else { WAIT }, task) {
-        Ok(done) => {
-            let entries = finish(store, done);
-            cx.global_mut::<Load>().done = Some(Instant::now());
-            crate::devtools::mark("listed");
-            Some(entries)
-        }
-        Err(task) => {
-            crate::logging::write("library: listing in the background");
-            cx.spawn(async move |cx| {
-                let done = task.await;
-                cx.update(|cx| {
-                    let back = Instant::now();
-                    let mut store = cx.global::<crate::shared_store::SharedStore>().clone();
-                    let entries = finish(&mut store, done);
-                    cx.global_mut::<Load>().done = Some(back);
-                    let taken = back.elapsed();
-                    for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
-                        let entries = entries.clone();
-                        let _ = handle.update(cx, |ws, window, cx| ws.loaded(entries, window, cx));
-                    }
-                    crate::devtools::mark("listed");
-                    crate::logging::write(&format!("library: listed {} entries in {:.2} s; taken over in {} ms, windows {} ms",
-                        entries.len(), back.duration_since(started).as_secs_f32(), taken.as_millis(), back.elapsed().saturating_sub(taken).as_millis()));
-                });
-            }).detach();
-            None
-        }
-    }
-}
-
 /// The libraries take over what their writers read; the window's rows.
 #[cfg(not(target_family = "wasm"))]
-fn finish(store: &mut crate::shared_store::SharedStore, done: Vec<(String, Store, Vec<Entry>)>) -> crate::shared_store::Rows {
+pub(crate) fn finish(store: &mut crate::shared_store::SharedStore, done: Vec<(String, Store, Vec<Entry>)>) -> crate::shared_store::Rows {
     let mut lists = vec![];
     let writers = done.into_iter().map(|(k, w, e)| { lists.push((k.clone(), e)); (k, w) }).collect();
     // A file opened from the Finder meanwhile: list again (everything is read now).
@@ -230,8 +151,8 @@ const TEXTS: [&str; 5] = ["马上就好…", "正在载入文档库", "正在载
 
 /// 3,214 with the language's thousands mark.
 pub fn grouped(n: usize) -> String {
-    use crate::settings::Lang;
-    let mark = match crate::settings::lang() { Lang::Fr => "\u{202f}", Lang::Es => ".", _ => "," };
+    use crate::l10n::Lang;
+    let mark = match crate::l10n::lang() { Lang::Fr => "\u{202f}", Lang::Es => ".", _ => "," };
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -432,10 +353,10 @@ mod tests {
     /// Every language says it in its own words, the counts carried over.
     #[test]
     fn every_language_has_the_loading_words() {
-        use crate::settings::Lang;
+        use crate::l10n::Lang;
         for l in Lang::ALL.into_iter().filter(|l| !matches!(l, Lang::Zh | Lang::En)) {
             for k in TEXTS { assert!(crate::l10n::get(l, k).is_some(), "{l:?}: {k}"); }
-            let line = crate::settings::localized(l, "正在载入 {} / {} 篇", || "正在载入 3,214 / 15,000 篇".into(), || "en".into());
+            let line = crate::l10n::localized(l, "正在载入 {} / {} 篇", || "正在载入 3,214 / 15,000 篇".into(), || "en".into());
             assert!(line.contains("3,214") && line.contains("15,000") && line != "en", "{l:?}: {line}");
         }
     }

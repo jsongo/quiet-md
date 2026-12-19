@@ -7,13 +7,11 @@
 //! - [`xwing`]: X25519 + ML-KEM-768 (X-Wing) and boxes sealed to a recipient (§2, §3.1).
 //! - [`recovery`]: the recovery code, the optional password, the keys both stand for (§6.2, §6.4).
 //! - [`log`]: the signed, hash-chained device log (§5.3).
-//! - [`pair`]: pairing a new device by QR code or by a typed code (§6.3).
 //! - [`vault`]: what a device holds to sync one library, and the sealed commit (§3.3, §5.2).
 
 pub mod account;
 pub mod keys;
 pub mod log;
-pub mod pair;
 pub mod recovery;
 pub mod vault;
 pub mod xwing;
@@ -47,16 +45,6 @@ pub fn random<const N: usize>() -> [u8; N] {
 pub type Secret = Zeroizing<[u8; 32]>;
 
 pub fn secret() -> Secret { Zeroizing::new(random::<32>()) }
-
-/// The generator as rand_core 0.6 wants it (SPAKE2), over [`random`].
-pub(crate) struct Os;
-impl rand_core::RngCore for Os {
-    fn next_u32(&mut self) -> u32 { u32::from_le_bytes(random()) }
-    fn next_u64(&mut self) -> u64 { u64::from_le_bytes(random()) }
-    fn fill_bytes(&mut self, d: &mut [u8]) { getrandom::fill(d).expect("the system's random generator") }
-    fn try_fill_bytes(&mut self, d: &mut [u8]) -> std::result::Result<(), rand_core::Error> { self.fill_bytes(d); Ok(()) }
-}
-impl rand_core::CryptoRng for Os {}
 
 /// HKDF-SHA256 of `ikm` into `N` bytes.
 pub(crate) fn hkdf<const N: usize>(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; N]> {

@@ -2,27 +2,16 @@
 //! shows"). A file is listed only when Quiet opens it: its extension is in
 //! `LIBRARY_FILES`, and a `.xml` starts the way DocxXML does and a `.sqlite`
 //! holds a 数据表's tables. A scan does not go into folders that hold no notes:
-//! version control, dependencies, build output and caches (`skips_dir`), and
+//! version control, dependencies, build output and caches (`skips_dir`, and any
+//! folder with a `CACHEDIR.TAG`: `cache_dir`), and
 //! what a `.gitignore` (at any level) or `.git/info/exclude` leaves out
 //! (`Ignore`, the common subset of gitignore). Nothing else about a file is
 //! read, listed or written down.
 
-use crate::store::DocKind;
+use crate::doc_kind::DocKind;
+use crate::vfs::PathExt as _;
 use std::path::Path;
 
-/// The files a folder lists, by extension in any case: their kind, and whether Markdown.
-pub const LIBRARY_FILES: [(&str, DocKind, bool); 10] = [
-    ("xml", DocKind::Doc, false),
-    ("md", DocKind::Doc, true), ("markdown", DocKind::Doc, true), ("mdown", DocKind::Doc, true),
-    // MDX (Mintlify, Docusaurus, Nextra docs): Markdown whose JSX and `import` lines are kept as they are.
-    ("mdx", DocKind::Doc, true),
-    // An HTML page, read and never written (`html_page`, #438).
-    ("html", DocKind::Doc, false), ("htm", DocKind::Doc, false),
-    // An Obsidian Base: a folder's pages as a table, its views read and never written (`table::obsidian_base`, #498).
-    ("base", DocKind::Doc, false),
-    ("excalidraw", DocKind::Board, false),
-    ("sqlite", DocKind::Table, false),
-];
 
 /// Attachments a document shows in place: pictures, and a PDF's first page in 预览视图
 /// (src/editor/image.rs, src/editor/file.rs). A folder does not list them, but sync takes
@@ -43,11 +32,6 @@ pub fn is_picture(name: &str) -> bool {
     name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, ext)| PICTURES.iter().any(|p| p.eq_ignore_ascii_case(ext)))
 }
 
-/// A file's kind and whether it is Markdown, by its name (`DocKind::of_name`).
-pub fn kind_of_name(name: &str) -> Option<(DocKind, bool)> {
-    let ext = name.rsplit_once('.').filter(|(s, _)| !s.is_empty())?.1;
-    LIBRARY_FILES.iter().find(|(e, ..)| e.eq_ignore_ascii_case(ext)).map(|&(_, k, md)| (k, md))
-}
 
 // ---------------------------------------------------------------- folders not gone into
 
@@ -100,6 +84,16 @@ pub fn skips_dir(name: &str, parent: &str, beside: &[String]) -> bool {
         || BESIDE.iter().any(|(n, marks)| *n == name && beside.iter().any(|b| marks.iter().any(|m| match m.strip_prefix('*') { Some(ext) => b.ends_with(ext) && b.len() > ext.len(), None => b == m })))
 }
 
+/// Whether the folder at `path` says it is a cache: a `CACHEDIR.TAG` in it (the
+/// Cache Directory Tagging convention, bford.info/cachedir), as cargo's build
+/// folders have whatever they are named (`target-promo/`), and many tools' caches.
+pub fn cache_dir(path: &Path) -> bool { path.join("CACHEDIR.TAG").fs_is_file() }
+
+/// `skips_dir` for the folder at `path`, which is also left alone when it is a
+/// cache (`cache_dir`): what a scan, the folder survey and the list go by. Sync
+/// goes by `skips_name` alone, which every device sees the same from the path.
+pub fn skips_folder(path: &Path, name: &str, parent: &str, beside: &[String]) -> bool { skips_dir(name, parent, beside) || cache_dir(path) }
+
 // ---------------------------------------------------------------- .gitignore
 
 /// One `.gitignore` (or `.git/info/exclude`) and the folder it is in. Supported:
@@ -131,7 +125,7 @@ impl Ignore {
     pub fn read(dir: &Path, rel: &str, has_git: bool, has_ignore: bool) -> Vec<Ignore> {
         let mut out = vec![];
         let mut add = |p: std::path::PathBuf| if let Ok(t) = crate::vfs::read_to_string(p) { out.push(Ignore::parse(rel, &t)) };
-        if has_git { add(dir.join(".git").join("info").join("exclude")); }
+        if has_git && let Some(x) = exclude_of(&dir.join(".git")) { add(x); }
         if has_ignore { add(dir.join(".gitignore")); }
         out
     }
@@ -144,6 +138,16 @@ impl Ignore {
         let name_at = path.iter().rposition(|c| *c == '/').map_or(0, |i| i + 1);
         self.rules.iter().rev().find(|r| (dir || !r.dir_only) && glob(&r.pat, if r.anchored { &path } else { &path[name_at..] })).map(|r| !r.neg)
     }
+}
+
+/// The `info/exclude` of the repository whose `.git` is at `dot_git`: inside it, or for a
+/// worktree or submodule (`.git` a file saying `gitdir: …`) in the repository's common folder.
+pub fn exclude_of(dot_git: &Path) -> Option<std::path::PathBuf> {
+    if dot_git.fs_is_dir() { return Some(dot_git.join("info").join("exclude")) }
+    let text = crate::vfs::read_to_string(dot_git).ok()?;
+    let gitdir = crate::paths::resolve(text.lines().next()?.strip_prefix("gitdir:")?.trim(), dot_git.parent()?);
+    let common = crate::vfs::read_to_string(gitdir.join("commondir")).ok().map(|c| crate::paths::resolve(c.trim(), &gitdir)).unwrap_or(gitdir);
+    Some(common.join("info").join("exclude"))
 }
 
 /// Whether `rel` is ignored by `stack` (the files of its folder and those above,
@@ -198,7 +202,7 @@ fn glob(p: &[char], s: &[char]) -> bool {
 /// it would download it).
 pub fn ours(path: &Path, kind: DocKind, markdown: bool) -> bool {
     if markdown || kind == DocKind::Board || crate::vfs::is_dataless(path) { return true }
-    if kind == DocKind::Doc && path.file_name().is_some_and(|n| crate::store::read_only_name(&n.to_string_lossy())) { return true }
+    if kind == DocKind::Doc && path.file_name().is_some_and(|n| crate::doc_kind::read_only_name(&n.to_string_lossy())) { return true }
     match kind {
         DocKind::Doc => {
             use std::io::Read;
@@ -258,7 +262,7 @@ pub fn survey(dir: &Path) -> Survey {
         let beside: Vec<String> = list.iter().map(|(n, _)| n.clone()).collect();
         let parent = d.file_name().and_then(|n| n.to_str()).unwrap_or("");
         for (n, is_dir) in &list {
-            if *is_dir && (n.starts_with('.') || skips_dir(n, parent, &beside)) { continue }
+            if *is_dir && (n.starts_with('.') || skips_folder(&d.join(n), n, parent, &beside)) { continue }
             count += 1;
             if count > SURVEY_LIMIT { return Survey::Big }
             if *is_dir { queue.push_back(d.join(n)); }
@@ -354,10 +358,10 @@ mod tests {
 
     #[test]
     fn the_one_list_of_extensions() {
-        assert_eq!(kind_of_name("周报.XML"), Some((DocKind::Doc, false)));
-        assert_eq!(kind_of_name("a.Markdown"), Some((DocKind::Doc, true)));
-        assert_eq!(kind_of_name("b.excalidraw"), Some((DocKind::Board, false)));
-        assert_eq!(kind_of_name("c.sqlite"), Some((DocKind::Table, false)));
-        for n in ["main.rs", ".md", "x.txt", "pic.png", "noext"] { assert_eq!(kind_of_name(n), None, "{n}"); }
+        assert_eq!(crate::doc_kind::kind_of_name("周报.XML"), Some((DocKind::Doc, false)));
+        assert_eq!(crate::doc_kind::kind_of_name("a.Markdown"), Some((DocKind::Doc, true)));
+        assert_eq!(crate::doc_kind::kind_of_name("b.excalidraw"), Some((DocKind::Board, false)));
+        assert_eq!(crate::doc_kind::kind_of_name("c.sqlite"), Some((DocKind::Table, false)));
+        for n in ["main.rs", ".md", "x.txt", "pic.png", "noext"] { assert_eq!(crate::doc_kind::kind_of_name(n), None, "{n}"); }
     }
 }

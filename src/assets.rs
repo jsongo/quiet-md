@@ -43,6 +43,27 @@ pub fn set_late(bundle: Vec<u8>) -> bool {
     LATE.set(out).is_ok()
 }
 
+/// A file the web build fetches after the first frame, shared by whoever waits for it.
+#[cfg(target_family = "wasm")]
+pub type Late = futures::future::Shared<futures::future::LocalBoxFuture<'static, Result<(), String>>>;
+#[cfg(target_family = "wasm")]
+thread_local! { static LATE_BIN: std::cell::RefCell<Option<Late>> = const { std::cell::RefCell::new(None) }; }
+
+/// `assets-late.bin` (build.rs `LATE`: boards' and math's fonts, cover pictures, the guides' pictures),
+/// fetched once and taken in (`set_late`), after the first frame.
+#[cfg(target_family = "wasm")]
+pub fn late_assets() -> Late {
+    use futures::FutureExt as _;
+    LATE_BIN.with(|l| l.borrow_mut().get_or_insert_with(|| async {
+        let url = crate::platform::asset_url("assets-late.bin");
+        if set_late(crate::platform::fetch(&url).await?) { Ok(()) } else { Err(format!("{url}: malformed")) }
+    }.boxed_local().shared()).clone())
+}
+
+/// Whether `assets-late.bin` came (fetched now if nothing asked for it yet).
+#[cfg(target_family = "wasm")]
+pub async fn late_ready() -> bool { late_assets().await.is_ok() }
+
 /// What `guides.bin` says of the guides' pictures (build.rs `guides_bundle`): each by its path
 /// from the library's top, with its pixel size when it is a picture.
 #[cfg(target_family = "wasm")]
@@ -67,16 +88,24 @@ pub fn set_guides(bundle: Vec<u8>) -> bool {
     true
 }
 
+/// SVGs made while drawing (a board's text as outlines, an equation's pieces), by path.
+static GENERATED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>> = std::sync::LazyLock::new(Default::default);
+
+/// Keeps `svg` at a path under `prefix` named by its contents, for an `svg()` element to draw.
+pub fn generated(prefix: &str, svg: String) -> SharedString {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    svg.hash(&mut h);
+    let key = format!("{prefix}{:016x}.svg", h.finish());
+    if let Ok(mut g) = GENERATED.lock() { g.entry(key.clone()).or_insert_with(|| svg.into_bytes()); }
+    key.into()
+}
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        if path.starts_with(crate::board::render::SVG_PREFIX) {
-            return Ok(crate::board::render::svg_asset(path).map(Cow::Owned));
-        }
-        if path.starts_with(crate::editor::math::SVG_PREFIX) {
-            return Ok(crate::editor::math::svg_asset(path).map(Cow::Owned));
-        }
+        if let Some(svg) = GENERATED.lock().ok().and_then(|g| g.get(path).cloned()) { return Ok(Some(Cow::Owned(svg))) }
         Ok(get(path).map(Cow::Borrowed))
     }
 

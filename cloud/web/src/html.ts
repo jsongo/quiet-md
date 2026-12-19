@@ -158,6 +158,23 @@ export const APP_SECURITY: Record<string, string> = {
   "Strict-Transport-Security": "max-age=31536000",
 };
 
+/**
+ * The new web client's page (webapp/, WEB_NEXT): its scripts and wasm, the library worker its page
+ * starts inline (allowed by its hash, index.ts nextClient), workers of its own and blob ones
+ * (Excalidraw's, Mermaid's); requests and the live feed to this origin or a server of the person's
+ * own (cloud-self-host.md §1.3); pictures, video and sound a document links from anywhere (shown
+ * unless 设置 › 自动下载网络图片 is off); a PDF in a frame of its blob. Nothing frames it. What it
+ * stops is reported to /csp-report, which the Worker logs (index.ts).
+ */
+export const NEXT_SECURITY: Record<string, string> = {
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' data: blob: https: wss: http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data:; frame-src 'self' blob: data:; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'; report-uri /csp-report",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Strict-Transport-Security": "max-age=31536000",
+};
+
 export const SECURITY: Record<string, string> = {
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https://quiet.md https://*.googleusercontent.com data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   "X-Frame-Options": "DENY",

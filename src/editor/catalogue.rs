@@ -2,7 +2,7 @@
 //! 外观 › 文档大纲, #518), and the page margins that make room for it.
 
 use super::core::{SectionPlace, TITLE};
-use super::render::{TOP, flattens, visible_with_gaps};
+use super::render::{Item, flattens};
 use super::view::{Editor, EditorEvent};
 use crate::model::*;
 use crate::feishu_theme::{self as theme, Theme};
@@ -68,6 +68,18 @@ pub struct PageLayout {
     pub cat: CatMode,
     /// The outline sits in the right margin (外观 › 文档大纲 右侧).
     pub right: bool,
+    /// 评论's column, included in `mr` (`update_catalogue`); 0 without it.
+    pub column: f32,
+}
+
+/// How far a wide page-level table may reach past the text column on each side (`Editor::bleed`).
+/// `column`: 评论's column, which `update_catalogue` adds to `l.mr` but which the table must not
+/// run under: it did, so with the column open a wide table's last column sat behind it and its
+/// scroller never brought it out (user report, 2026-12-16).
+pub fn bleed(l: &PageLayout, column: f32) -> (f32, f32) {
+    let outline = match l.cat { CatMode::Pinned(u) => u.min(RESPONSE_MAX), _ => 0. };
+    let (left, right) = if l.right { (0., outline) } else { (outline, 0.) };
+    ((l.ml - PAD - left).max(0.), (l.mr - column - PAD - right).max(0.))
 }
 
 /// `cat`: the outline's measured width, `None` when there's none to show.
@@ -81,11 +93,11 @@ pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool, rig
     // usual side margin. The outline opens from the top bar's button instead, floating over the text.
     if crate::theme::compact(o) {
         let mode = if cat.is_some() && pinned { CatMode::Forced } else { CatMode::None };
-        return PageLayout { ml: COMPACT_PAD, mr: COMPACT_PAD, content: o - 2. * COMPACT_PAD, cat: mode, right };
+        return PageLayout { ml: COMPACT_PAD, mr: COMPACT_PAD, content: o - 2. * COMPACT_PAD, cat: mode, right, column: 0. };
     }
     let centered = |cat| {
         let m = max.map_or(PAD, |w| ((o - w) / 2.).max(PAD));
-        PageLayout { ml: m, mr: m, content: o - 2. * m, cat, right }
+        PageLayout { ml: m, mr: m, content: o - 2. * m, cat, right, column: 0. }
     };
     let Some(w) = cat else { return centered(CatMode::None) };
     if !pinned {
@@ -94,7 +106,7 @@ pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool, rig
     match max {
         None if o - w - GAP - PAD >= EDITOR_MIN => {
             let (ml, mr) = if right { (PAD, w + GAP) } else { (w + GAP, PAD) };
-            PageLayout { ml, mr, content: o - w - GAP - PAD, cat: CatMode::Pinned(w), right }
+            PageLayout { ml, mr, content: o - w - GAP - PAD, cat: CatMode::Pinned(w), right, column: 0. }
         }
         // what is left starts PAD short of GAP past the outline: the column's own margin makes up the rest
         Some(max) if o - (w + GAP - PAD) - 2. * PAD >= max.min(EDITOR_MIN) => {
@@ -103,7 +115,7 @@ pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool, rig
             let content = max.min(room - 2. * PAD);
             let near = start + (room - content) / 2.;
             let (ml, mr) = if right { (o - near - content, near) } else { (near, o - near - content) };
-            PageLayout { ml, mr, content, cat: CatMode::Pinned(w), right }
+            PageLayout { ml, mr, content, cat: CatMode::Pinned(w), right, column: 0. }
         }
         _ => centered(CatMode::Forced),
     }
@@ -169,16 +181,35 @@ fn label(text: &RichText) -> (String, Option<RichText>) {
 /// Levels are ranks among the heading levels present, so a document of h2
 /// and h4 indents only once.
 pub fn entries(doc: &Document) -> Vec<CatEntry> {
+    let raw = headings(doc);
+    if raw.is_empty() {
+        return vec![];
+    }
+    // Numbered headings read "1.2 Title".
+    let orders = super::core::heading_orders(&doc.blocks);
+    let mut levels: Vec<u8> = raw.iter().map(|r| r.2).collect();
+    levels.sort();
+    levels.dedup();
+    let (text, rich) = title_label(doc);
+    let mut out = vec![CatEntry { id: TITLE, text: text.into(), rich, w: (0., 0.), level: 1, h1: false, item: 0 }];
+    out.extend(raw.into_iter().map(|(id, text, l, item)| {
+        let (text, rich) = lead(orders.get(&id).map(|o| o.to_string()), label(text));
+        CatEntry { id, text: text.into(), rich, w: (0., 0.), level: levels.iter().position(|x| *x == l).unwrap_or(0) + 1, h1: l == 1, item }
+    }));
+    out
+}
+
+/// The headings `entries` lists: id, text, level and the page list item showing it (or hiding it).
+fn headings(doc: &Document) -> Vec<(BlockId, &RichText, u8, usize)> {
+    // which blocks are rows as `visible_with_gaps` has them, without their gaps (half the time, in a million characters)
     fn walk<'a>(list: &'a [Block], item: &mut usize, shown: bool, raw: &mut Vec<(BlockId, &'a RichText, u8, usize)>) {
-        if list.is_empty() {
-            return;
-        }
-        let mut visible = vec![false; list.len()];
-        if shown {
-            visible_with_gaps(list, TOP).into_iter().for_each(|(i, _)| visible[i] = true);
-        }
-        for (i, b) in list.iter().enumerate() {
-            let row = visible[i];
+        let mut hide_below: Option<u8> = None;
+        for b in list {
+            let hidden = hide_below.is_some_and(|level| !matches!(b.kind, BlockKind::Heading { level: l, .. } if l <= level));
+            if !hidden {
+                hide_below = match b.kind { BlockKind::Heading { level, .. } if b.folded => Some(level), _ => None };
+            }
+            let row = shown && !hidden;
             if row {
                 *item += 1;
             }
@@ -193,30 +224,39 @@ pub fn entries(doc: &Document) -> Vec<CatEntry> {
     }
     let mut raw = vec![];
     walk(&doc.blocks, &mut 0, true, &mut raw);
-    if raw.is_empty() {
-        return vec![];
-    }
-    // Numbered headings read "1.2 Title".
-    let orders = super::core::heading_orders(&doc.blocks);
-    let mut levels: Vec<u8> = raw.iter().map(|r| r.2).collect();
-    levels.sort();
-    levels.dedup();
-    // The 文档图标 leads the title entry.
-    let lead = |s: Option<String>, (text, rich): (String, Option<RichText>)| match s {
+    raw
+}
+
+/// A number or the 文档图标 before a label.
+fn lead(s: Option<String>, (text, rich): (String, Option<RichText>)) -> (String, Option<RichText>) {
+    match s {
         Some(s) => (format!("{s} {text}"), rich.map(|r| { let mut t = RichText::plain(format!("{s} ")); t.append(&r); t })),
         None => (text, rich),
-    };
+    }
+}
+
+/// The title entry's label: the 文档图标 leads it.
+fn title_label(doc: &Document) -> (String, Option<RichText>) {
     let (text, rich) = match label(&doc.title) {
-        (t, None) => (crate::settings::display_title(&t), None),
+        (t, None) => (crate::l10n::display_title(&t), None),
         l => l,
     };
-    let (text, rich) = lead(doc.icon.clone(), (text, rich));
-    let mut out = vec![CatEntry { id: TITLE, text: text.into(), rich, w: (0., 0.), level: 1, h1: false, item: 0 }];
-    out.extend(raw.into_iter().map(|(id, text, l, item)| {
-        let (text, rich) = lead(orders.get(&id).map(|o| o.to_string()), label(text));
-        CatEntry { id, text: text.into(), rich, w: (0., 0.), level: levels.iter().position(|x| *x == l).unwrap_or(0) + 1, h1: l == 1, item }
-    }));
-    out
+    lead(doc.icon.clone(), (text, rich))
+}
+
+/// `entries` after only the text of `ids` changed since they were listed, or blocks other than headings
+/// (`Core::changes_since`): the same headings, these relabelled.
+fn relabel(entries: &mut [CatEntry], doc: &Document, blocks: &[Block], ids: &[BlockId], heading: impl Fn(BlockId) -> Option<RichText>) {
+    let mut orders = None;
+    for id in ids {
+        let Some(e) = entries.iter_mut().find(|e| e.id == *id) else { continue };
+        let (text, rich) = if *id == TITLE { title_label(doc) } else {
+            let Some(t) = heading(*id) else { continue };
+            let orders = orders.get_or_insert_with(|| super::core::heading_orders(blocks));
+            lead(orders.get(id).map(|o| o.to_string()), label(&t))
+        };
+        if e.text.as_ref() != text || e.rich != rich { (e.text, e.rich, e.w) = (text.into(), rich, (0., 0.)) }
+    }
 }
 
 /// A heading held in the outline (#582): moved past a few points it is dragged, and
@@ -243,8 +283,8 @@ thread_local! {
 
 /// A rich label: the row's size and weight, inline formulas sized to the
 /// text and kept in the 22px line (as captions), drawn only (`inert`).
-fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super::text::RichTextElement {
-    let mut spec = super::text::TextSpec::body();
+fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> crate::rich_text::text::RichTextElement {
+    let mut spec = crate::rich_text::text::TextSpec::body();
     spec.size = if id == TITLE { 14. } else { 13. };
     spec.line_height = ROW_H - 8.;
     spec.wrap = false;
@@ -252,7 +292,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
     spec.caption_math = true;
     spec.color = color;
     spec.weight = if strong { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
-    super::text::RichTextElement {
+    crate::rich_text::text::RichTextElement {
         id,
         text: text.clone(),
         spec,
@@ -270,6 +310,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
         line_select: false,
         highlight: None,
         found: vec![],
+        kept: vec![],
         spelling: vec![],
         comments: vec![],
         eq_counter: 0,
@@ -332,7 +373,7 @@ fn rich_cut(e: &CatEntry, rich: &RichText, strong: bool, avail: f32, window: &mu
 impl Editor {
     /// The text column's max width: a theme sets 标准 (max-width); 较宽 / 全宽 stay.
     pub(super) fn column_max(&self) -> Option<f32> {
-        match self.page_width.unwrap_or_else(crate::settings::page_width) {
+        match self.page_width.unwrap_or_else(crate::prefs::page_width) {
             crate::store::PageWidth::Standard => Some(crate::editor_theme::style().num("page.width")),
             w => w.max(),
         }
@@ -356,18 +397,60 @@ impl Editor {
 
     /// How far a wide page-level table may reach past the text column on
     /// each side: to the page's minimum margin, as in Feishu, but not over
-    /// a pinned catalogue (nor nearer to it than that margin).
+    /// a pinned catalogue (nor nearer to it than that margin), nor under 评论's column.
     pub(super) fn bleed(&self) -> (f32, f32) {
-        let outline = match self.layout.cat { CatMode::Pinned(u) => u.min(RESPONSE_MAX), _ => 0. };
-        let (l, r) = if self.layout.right { (0., outline) } else { (outline, 0.) };
-        ((self.layout.ml - PAD - l).max(0.), (self.layout.mr - PAD - r).max(0.))
+        bleed(&self.layout, self.layout.column)
+    }
+
+    /// After a change of the page's shape (`update_catalogue`), the rows the headings are on, as the
+    /// rows were listed this frame (`spliced`: `render::splice_rows`): those after the rows listed
+    /// again moved along, without a walk over the page (~2.5 ms in a million characters).
+    pub(super) fn settle_cat_items(&mut self, spliced: Option<(usize, usize, usize)>) {
+        if !std::mem::take(&mut self.cat_stale) || self.cat_entries.is_empty() { return }
+        let es = Rc::make_mut(&mut self.cat_entries);
+        if let Some((a, b, made)) = spliced {
+            // those on the rows listed again found among the new ones (in the same order: the
+            // headings' order is the same), the rows after moved along
+            let blocks = &self.core.doc.blocks;
+            let id_of = |i: usize| match self.items.get(i) {
+                Some(Item::Block { path, .. }) => path[1..].iter().try_fold(blocks.get(path[0])?, |b, k| b.children.get(*k)).map(|b| b.id),
+                _ => None,
+            };
+            let mut j = a;
+            let found = es[1..].iter_mut().all(|e| {
+                if e.item >= b { e.item = e.item + made - b; return true }
+                if e.item < a { return true }
+                while j < a + made && id_of(j) != Some(e.id) { j += 1 }
+                if j == a + made { return false }
+                e.item = j;
+                true
+            });
+            if found { return }
+        }
+        let hs = headings(&self.core.doc);
+        if hs.len() + 1 == es.len() { es[1..].iter_mut().zip(hs).for_each(|(e, h)| e.item = h.3) } else { *es = entries(&self.core.doc); self.cat_width.0 = None }
     }
 
     /// Recomputes the outline and the page margins for this frame.
     pub(super) fn update_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cat_generation != Some(self.core.generation) {
+            match self.cat_generation.and_then(|g| self.core.changes_since(g)) {
+                // Typed in: the same headings, those typed in relabelled (`relabel`). Enter, a paste, blocks
+                // deleted, no heading among them: the same, at the rows they are on now.
+                Some(c) if !c.shape || !c.headings => if !self.cat_entries.is_empty() {
+                    let core = &self.core;
+                    let es = Rc::make_mut(&mut self.cat_entries);
+                    // no heading among them: the title at most
+                    let ids = if !c.shape { &c.ids[..] } else if c.ids.contains(&TITLE) { &[TITLE][..] } else { &[] };
+                    // labels typed in: measured again (`measure_catalogue`)
+                    if !ids.is_empty() { self.cat_width.0 = None }
+                    relabel(es.as_mut_slice(), &core.doc, &core.doc.blocks, ids, |id| core.block(id).map(|b| b.text.clone()));
+                    // the rows they are on: once the rows are listed (`settle_cat_items`)
+                    if c.shape { self.cat_stale = true }
+                },
+                _ => { self.cat_entries = Rc::new(entries(&self.core.doc)); self.cat_width.0 = None }
+            }
             self.cat_generation = Some(self.core.generation);
-            self.cat_entries = Rc::new(entries(&self.core.doc));
         }
         // Formula rows: their drawn width, for the outline's width and the ellipsis.
         if self.cat_entries.iter().any(|e| e.rich.is_some()) {
@@ -378,7 +461,9 @@ impl Editor {
                 self.cat_width.0 = None;
             }
         }
-        let key = (self.core.generation, theme::ui_family());
+        // measured again when the labels or the font change (every label's width looked up took a
+        // frame ~2.5 ms with a million characters' 2,000 headings)
+        let key = theme::ui_family();
         if self.cat_width.0 != Some(key) {
             self.cat_width = (Some(key), self.measure_catalogue(window));
         }
@@ -386,27 +471,40 @@ impl Editor {
         let column = if self.comment_column() { super::comments::COLUMN } else { 0. };
         let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
-        let p = crate::settings::prefs();
+        let p = crate::prefs::prefs();
         let shown = !p.hide_outline && !self.focus_mode && !self.cat_entries.is_empty();
         let pinned = if crate::theme::compact(o) { self.cat_float } else { self.cat_pinned };
         self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right && column == 0.);
         self.layout.mr += column;
+        self.layout.column = column;
     }
 
     /// The outline's width with every row whole (semibold, as the current row
     /// is drawn), between `CAT_MIN` and `UNFOLD`, rounded up to `CAT_STEP`.
-    fn measure_catalogue(&self, window: &mut Window) -> f32 {
+    fn measure_catalogue(&mut self, window: &mut Window) -> f32 {
         let mut style = window.text_style();
-        style.font_family = theme::ui_family().into();
+        let family = theme::ui_family();
+        style.font_family = family.into();
         style.font_weight = FontWeight::SEMIBOLD;
+        // Labels measured before (the same text, size and font) keep their width; the map is
+        // rebuilt from this outline's labels, so it holds no more than they are.
+        let mut was = std::mem::take(&mut self.cat_text_w.1);
+        if self.cat_text_w.0 != family { was.clear() }
+        let mut now = rustc_hash::FxHashMap::default();
         let widest = self.cat_entries.iter().map(|e| {
             let size = if e.id == TITLE { 14. } else { 13. };
             let w = if e.rich.is_some() { e.w.1 } else {
-                let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
-                f32::from(window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width)
+                let key = (e.text.clone(), f32::to_bits(size));
+                let w = was.get(&key).or_else(|| now.get(&key)).copied().unwrap_or_else(|| {
+                    let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
+                    f32::from(window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width)
+                });
+                now.insert(key, w);
+                w
             };
             INDENT * (e.level - 1) as f32 + w
         }).fold(0., f32::max);
+        self.cat_text_w = (family, now);
         // the 4 inset, the 16 fold arrow, the list's 11 trailing, and 2 to spare the ellipsis
         cat_width(widest + 33.)
     }
@@ -527,17 +625,31 @@ impl Editor {
     pub(super) fn render_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.layout.cat;
         self.cat_rect.set(None);
+        self.cat_pin_rect.set(None);
         if mode == CatMode::None {
             return None;
         }
         // Touch: a tapped block's handle sits where the folded outline's
         // button does (the first paragraph on screen); the button steps aside
-        // while it shows.
+        // while it shows. On desktop (#781), when a narrow-margin block handle
+        // overlaps the button, hide the button's visual while hovering the text
+        // or grip, but keep its rect tracked so moving onto the button's spot
+        // clears `hover` and brings the button right back.
         if self.touch.on && mode == CatMode::Unpinned && self.handle_block().is_some() {
             return None;
         }
         let compact = crate::theme::compact(f32::from(self.pane_size().width));
         if compact { return Some(self.render_outline_drawer(window, cx)); }
+        // Below the cover while it is in view.
+        let top = CAT_TOP + self.core.doc.cover.as_ref().map_or(0., |_| {
+            let at = self.list.logical_scroll_top();
+            if at.item_ix == 0 { (super::cover::cover_height(window) - f32::from(at.offset_in_item)).max(0.) } else { 0. }
+        });
+        let overlapped = !self.touch.on && mode == CatMode::Unpinned
+            && self.handle_block().is_some_and(|hb| {
+                let pr = unpinned_button_bounds(self.content_origin.get(), self.pane_size(), top, self.layout.right);
+                self.handle_rect(hb, self.is_empty_line(hb)).is_some_and(|hr| hr.intersects(&pr))
+            });
         let floating = mode == CatMode::Forced;
         let pinned = self.cat_pinned;
         let right = self.layout.right;
@@ -548,9 +660,21 @@ impl Editor {
             .absolute()
             .map(|b| if right { b.right(pin_x) } else { b.left(pin_x) })
             .top(px(10.))
+            .when(overlapped, |b| b.opacity(0.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(mode == CatMode::Unpinned, |b| b.on_hover(cx.listener(|ed, on: &bool, _, cx| {
+                if *on && ed.hover.take().is_some() { cx.notify(); }
+            })))
             .child(icon(if pinned { "catalogue-collapse" } else { "catalogue-list" }, 16., crate::design::color::muted_foreground()))
-            .tip_label(if pinned { crate::settings::text("收起目录") } else { crate::settings::text("展开目录") }.into(), TipSide::Above)
+            .tip_label(if pinned { crate::l10n::text("收起目录") } else { crate::l10n::text("展开目录") }.into(), TipSide::Above)
             .on_click(cx.listener(move |ed, _, _, cx| ed.set_cat_pinned(!pinned, cx)));
+        // When unpinned, wrap the toggle in `deferred` with priority 2 (above block handles at 1)
+        // so a handle on a narrow margin never covers or blocks the 展开目录 button (#781).
+        let pin: AnyElement = if mode == CatMode::Unpinned {
+            deferred(pin).with_priority(crate::design::layer::MENU).into_any_element()
+        } else {
+            pin.into_any_element()
+        };
 
         let pane = self.pane_size();
         let list_w = match mode {
@@ -558,13 +682,9 @@ impl Editor {
             CatMode::Forced => Some(self.cat_width.1.min(f32::from(pane.width) - 2. * FLOAT_X) - 4.),
             _ => None,
         };
-        // Below the cover while it is in view.
-        let top = CAT_TOP + self.core.doc.cover.as_ref().map_or(0., |_| {
-            let at = self.list.logical_scroll_top();
-            if at.item_ix == 0 { (super::cover::cover_height(window) - f32::from(at.offset_in_item)).max(0.) } else { 0. }
-        });
         let body = list_w.map(|w| self.catalogue_list(w, f32::from(pane.height) - top - PIN_H - 40., window, cx));
         let edge = px(if floating { FLOAT_X } else { 0. });
+        let pin_rect = self.cat_pin_rect.clone();
         Some(
             div()
                 .id("catalogue")
@@ -573,9 +693,13 @@ impl Editor {
                 .top(px(top))
                 .pl(px(4.))
                 .pt(px(PIN_H))
-                .block_mouse_except_scroll()
+                .when(list_w.is_some(), |d| d.block_mouse_except_scroll().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                 .cursor(CursorStyle::Arrow)
-                .when(list_w.is_none(), |d| d.w(px(42.)).h(px(PIN_H)).pt_0())
+                .when(list_w.is_none(), |d| d.w(px(42.)).h(px(PIN_H)).pt_0()
+                    .child(canvas(move |b, _, _| pin_rect.set(Some(Bounds::new(
+                        point(if right { b.right() - px(14. + 28.) } else { b.left() + px(14.) }, b.top() + px(10.)),
+                        size(px(28.), px(24.)),
+                    ))), |_, _, _, _| {}).absolute().inset_0()))
                 // Glass over the text: the popover's face, translucent, with its ring and drop, so
                 // the list reads as a layer above the page, not as text over text.
                 // Opaque (飞书's): text showing through at 5% read as text over text in the dark.
@@ -587,7 +711,6 @@ impl Editor {
                     d.bg(crate::design::color::popover()).rounded(px(crate::design::R)).shadow(sh)
                         .child(canvas(move |b, _, _| rect.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                 })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(!compact, |d| d.child(pin))
                 .when(compact, |d| d.pt(px(8.)).bg(Theme::bg_body()).shadow(crate::design::shadow::popover()))
                 .children(body)
@@ -613,10 +736,10 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // Named, as a panel is: 目录.
                     .child(div().h(px(44.)).pl(px(24.)).flex().items_center().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
-                        .child(crate::settings::tr("目录", "Outline")))
+                        .child(crate::l10n::tr("目录", "Outline")))
                     // Clipped under the header: a scrolled row doesn't show above it.
                     .child(div().overflow_hidden().child(body))),
-        )).with_priority(3).into_any_element()
+        )).with_priority(crate::design::layer::DIALOG).into_any_element()
     }
 
     fn catalogue_list(&mut self, width: f32, max_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -865,10 +988,35 @@ impl Editor {
     }
 }
 
+/// The unpinned 展开目录 button's bounds in window coordinates, for a pane at `origin` of `pane`
+/// size with the catalogue container at `top` (#781).
+fn unpinned_button_bounds(origin: Point<Pixels>, pane: Size<Pixels>, top: f32, right: bool) -> Bounds<Pixels> {
+    let left = if right { origin.x + pane.width - px(BAR_LANE + 14. + 28.) } else { origin.x + px(4. + 14.) };
+    Bounds::new(point(left, origin.y + px(top + 10.)), size(px(28.), px(24.)))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CAT_MIN, CatMode, EDITOR_MIN, GAP, PAD, UNFOLD, cat_width, entries, page_layout};
+    use super::{CAT_MIN, CAT_TOP, CatMode, EDITOR_MIN, GAP, PAD, UNFOLD, bleed, cat_width, entries, page_layout, unpinned_button_bounds};
     use crate::model::*;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn a_table_bleeds_into_the_margin_but_not_under_the_comment_column() {
+        let column = 300.;
+        // as update_catalogue lays out a wide pane with 评论's column open: the page in what is left
+        let mut l = page_layout(1400. - column, Some(720.), None, false, false);
+        let open = l.mr;
+        l.mr += column;
+        let (left, right) = bleed(&l, column);
+        assert_eq!(right, (open - PAD).max(0.));
+        assert_eq!(left, (l.ml - PAD).max(0.));
+        // the table's right edge stays left of the column
+        assert!(l.ml + l.content + right <= 1400. - column);
+        // and without the column, the whole margin as before
+        let l = page_layout(1400., Some(720.), None, false, false);
+        assert_eq!(bleed(&l, 0.).1, (l.mr - PAD).max(0.));
+    }
 
     #[test]
     fn outline_labels_keep_inline_formulas() {
@@ -1013,4 +1161,19 @@ mod tests {
         assert_eq!((a.ml, a.mr, a.content, a.cat, a.right), (b.mr, b.ml, b.content, b.cat, true));
     }
 
+    /// #781: in a narrow margin (`ml == PAD == 66`), a block handle (`-48..0` from `ml`, i.e. `[18, 60]`)
+    /// overlaps the unpinned left outline button (`[18, 46]`), leaving the grip on `[46, 60]` clear;
+    /// in a wide centred column (`ml == 280`) the two are far apart.
+    #[test]
+    fn unpinned_outline_button_detects_narrow_margin_handle_overlap() {
+        let btn = unpinned_button_bounds(point(px(280.), px(48.)), size(px(620.), px(652.)), CAT_TOP, false);
+        assert_eq!(btn, Bounds::new(point(px(298.), px(112.)), size(px(28.), px(24.))));
+        let narrow = page_layout(620., None, Some(140.), false, false);
+        let narrow_handle = Bounds::new(point(px(280. + narrow.ml - 48.), px(110.)), size(px(42.), px(26.)));
+        assert!(narrow_handle.intersects(&btn));
+        assert!(narrow_handle.right() >= btn.right() + px(12.), "grip side stays reachable");
+        let wide = page_layout(1380., Some(820.), Some(140.), false, false);
+        let wide_handle = Bounds::new(point(px(280. + wide.ml - 48.), px(110.)), size(px(42.), px(26.)));
+        assert!(!wide_handle.intersects(&btn));
+    }
 }

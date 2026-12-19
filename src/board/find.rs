@@ -28,7 +28,7 @@ use fdl_core::board::search::{SearchMatch, focus_viewport, handle_search, next_i
 use super::size_helpers::{ViewTransform, is_element_in_viewport};
 use crate::design::{self, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator};
 use crate::input::{TextField, TextFieldEvent};
-use crate::settings::tr;
+use crate::l10n::tr;
 use gpui::*;
 
 /// The panel's width (upstream's sidebar is 302 + its padding).
@@ -220,7 +220,7 @@ pub(crate) fn panel(me: &BoardView, window: &mut Window, cx: &mut Context<BoardV
         .child(design::icon("search", 16., muted)).child(div().flex_1().min_w_0().child(s.field.clone()));
     let n = s.items.len();
     let count = if n > 0 {
-        let results = if n == 1 && crate::settings::lang() == crate::settings::Lang::En { "result" } else { tr("个结果", "results") };
+        let results = if n == 1 && crate::l10n::lang() == crate::l10n::Lang::En { "result" } else { tr("个结果", "results") };
         let text = match s.focus { Some(f) if f > -1 => format!("{} / {n} {results}", f + 1), _ => format!("{n} {results}") };
         let nav = |id: &'static str, icon: &'static str, fwd: bool| Button::ghost(id).sized(ButtonSize::Xs).icon(icon).on_click(cx.listener(move |me, _, _, cx| step(me, fwd, cx)));
         Some(div().flex().items_center().justify_between().text_size(px(g.text_xs)).text_color(muted).child(text)

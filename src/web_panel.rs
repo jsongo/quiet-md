@@ -224,7 +224,7 @@ pub async fn boot(origin: String, token: String) -> Result<usize, String> {
     PANEL.with(|p| { let mut p = p.borrow_mut(); let p = p.as_mut().unwrap(); p.client = boot.client; p.mounts = boot.mounts.iter().map(|m| (PathBuf::from(&m.path), m.mode == "rw")).collect(); });
     fdl_core::top_folders::TopFolders::set_web(boot.tops.iter().map(|t| fdl_core::top_folders::TopFolderEntry { key: t.key.clone(), path: PathBuf::from(&t.path), bookmark: None, added: 0 }).collect());
     fdl_core::store::Store::set_web_settings_dir(PathBuf::from(&boot.settings));
-    fdl_core::store::set_device_platform(&boot.platform);
+    fdl_core::device::set_device_platform(&boot.platform);
     let snap = get("/snapshot", &[]).await?;
     let cursor = cursor_of(&snap).unwrap_or(0);
     let n = apply(&bytes(&snap).await?)?;

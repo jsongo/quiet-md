@@ -4,27 +4,14 @@
 //! 打印选项 only choose what happens to comments, so they are left out.
 
 use fdl_core::vfs::{PathExt as _, KindExt as _};
-use crate::app::Workspace;
-use crate::settings::display_title;
+use crate::l10n::display_title;
 use crate::model::{Block, BlockKind, Document, RichText};
-use crate::printing::{self, Job};
-use crate::design::{Button, Dialog, scrim};
-use crate::design::Pointer;
-use crate::ui::ToastKind;
 use gpui::*;
 use std::path::{Path, PathBuf};
 
-/// The open 导出 Markdown 设置 dialog: the page, and 所有内容 picked.
-pub struct ExportMd {
-    pub id: String,
-    pub all: bool,
-}
-
 const MARKDOWN_EXTS: [&str; 6] = ["md", "markdown", "mdown", "mdx", "mark", "txt"];
 
-/// What the header's 导入 menu picks.
-#[derive(Clone, Copy)]
-pub(crate) enum ImportKind { Markdown, Folder, SiYuan, DocxXml, Csv }
+pub(crate) use crate::import_sources::ImportKind;
 
 /// What a 导入 row does: a kind of file to pick, or the 从其他应用导入… panel.
 #[derive(Clone, Copy)]
@@ -32,7 +19,7 @@ pub(crate) enum ImportPick { Kind(ImportKind), Apps }
 
 /// The 导入 rows, in order: id, glyph, label, a second line, what it does.
 pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ImportPick)> {
-    use crate::settings::tr;
+    use crate::l10n::tr;
     vec![
         // Everything here copies in; only the header's 添加文件夹 uses a folder where it is.
         ("import-md", "doc-md", tr("导入 Markdown 文件…", "Import Markdown Files…"), None, ImportPick::Kind(ImportKind::Markdown)),
@@ -49,13 +36,6 @@ pub(crate) const IMPORT_FOLDER_LIMIT: usize = 2000;
 /// Bigger files are not documents.
 const IMPORT_FILE_LIMIT: u64 = 32 * 1024 * 1024;
 
-/// What to do with a folder 导入文件夹 brought in (a drop puts it in its slot).
-pub(crate) type AfterImport = Box<dyn FnOnce(&mut Workspace, &str)>;
-
-/// The 从其他应用导入… panel while open: where its imports go (`import_items`' parent), and the
-/// folders of other apps found on this computer (None while still looking).
-pub(crate) struct ImportApps { parent: Option<String>, found: Option<Vec<crate::import_sources::Found>>, choose: Option<Choice> }
-
 /// An Obsidian vault is still Obsidian's: the panel asks whether to use it where it is or copy it
 /// (`Pick`: the vault is yet to be picked; `At`: this vault, found or picked through 导入文件夹…).
 #[derive(Clone, PartialEq)]
@@ -63,21 +43,21 @@ pub(crate) enum Choice { Pick, At(PathBuf, String) }
 
 /// What a background 导入文件夹 did.
 /// `cloud`: what was skipped as only in iCloud (`Scanned::cloud`).
-enum Imported { Empty { cloud: usize }, TooMany(usize), Done { top: Option<String>, failed: usize, cloud: usize, saved: anyhow::Result<()>, changes: Vec<crate::store::FileDelta>, listed: Listed } }
+pub(crate) enum Imported { Empty { cloud: usize }, TooMany(usize), Done { top: Option<String>, failed: usize, cloud: usize, saved: anyhow::Result<()>, changes: Vec<crate::store::FileDelta>, listed: Listed } }
 
 /// An import's writer once it is done, with its library listed there too (`Workspace::take_import`).
-pub(crate) struct Listed { key: String, writer: crate::store::Store, entries: Vec<crate::store::Entry> }
+pub(crate) struct Listed { pub(crate) key: String, pub(crate) writer: crate::store::Store, pub(crate) entries: Vec<crate::store::Entry> }
 impl Listed {
-    fn of(key: String, mut writer: crate::store::Store) -> Self { let entries = writer.list(); Listed { key, writer, entries } }
+    pub(crate) fn of(key: String, mut writer: crate::store::Store) -> Self { let entries = writer.list(); Listed { key, writer, entries } }
 }
-struct ImportedFiles { brought: Brought, changes: Vec<crate::store::FileDelta> }
+pub(crate) struct ImportedFiles { pub(crate) brought: Brought, pub(crate) changes: Vec<crate::store::FileDelta> }
 
 /// What `import_all` brought in: `made`, each file or folder made at the place, in order (`folder`:
 /// made from a folder); `last`, the last document; `done`, documents in all; `bad`, a loose file
 /// that could not be read; `failed`, documents inside folders that could not; `cloud`, those left
 /// in iCloud; `empty`, folders with nothing to import; `too_many`, the documents when over the limit.
 #[derive(Default)]
-pub(crate) struct Brought { made: Vec<(String, bool)>, last: Option<String>, done: usize, bad: bool, failed: usize, cloud: usize, empty: usize, too_many: Option<usize> }
+pub(crate) struct Brought { pub(crate) made: Vec<(String, bool)>, pub(crate) last: Option<String>, pub(crate) done: usize, pub(crate) bad: bool, pub(crate) failed: usize, pub(crate) cloud: usize, pub(crate) empty: usize, pub(crate) too_many: Option<usize> }
 
 /// Files and folders dropped together into `parent`, as one import: a folder
 /// with all it holds, as 导入文件夹 brings it (`scan_folder`), a file as
@@ -102,9 +82,6 @@ pub(crate) fn import_all(store: &mut crate::store::Store, paths: &[PathBuf], par
     }
     b
 }
-
-/// What `import_paths_then` does with what it made, once it is in (a drop puts it in its slot).
-pub(crate) type AfterImports = Box<dyn FnOnce(&mut Workspace, &[String])>;
 
 /// A folder to import: its documents and the sub-folders that hold some;
 /// `cloud`: the documents and folders under it left out as only in iCloud.
@@ -192,14 +169,14 @@ impl Drop for NoCloudDownloads {
 /// A Markdown file as a new Markdown document inside `parent`; `root`: the
 /// folder being imported, where `![[picture.png]]` embeds are also looked up.
 pub(crate) fn import_markdown(store: &mut crate::store::Store, path: &Path, root: Option<&Path>, parent: Option<&str>) -> anyhow::Result<String> {
-    let (doc, front) = read_markdown(path, root, &crate::store::Store::assets_in(store.top_dir()))?;
+    let (doc, front) = read_markdown(path, root, &fdl_core::library_paths::assets_in(store.top_dir()))?;
     store.create_markdown_in(&doc, &front, parent)
 }
 
 /// `import_markdown`'s document and front matter, its pictures copied into
 /// `assets` (the importing library's: not whichever is in front meanwhile).
 fn read_markdown(path: &Path, root: Option<&Path>, assets: &Path) -> anyhow::Result<(Document, String)> {
-    let bytes = crate::store::read_bounded(path, IMPORT_FILE_LIMIT)?;
+    let bytes = fdl_core::vfs::read_bounded(path, IMPORT_FILE_LIMIT)?;
     let text = String::from_utf8_lossy(&bytes);
     let text = text.trim_start_matches('\u{feff}');
     // Markdown 思源 exported: its attribute lists, references, tags and embeds become plain Markdown.
@@ -237,7 +214,7 @@ pub(crate) fn import_tree(store: &mut crate::store::Store, t: &Scanned, parent: 
     tree(store, t, &t.dir, parent, failed)
 }
 
-fn tree(store: &mut crate::store::Store, t: &Scanned, root: &Path, parent: Option<&str>, failed: &mut usize) -> Option<String> {
+pub(crate) fn tree(store: &mut crate::store::Store, t: &Scanned, root: &Path, parent: Option<&str>, failed: &mut usize) -> Option<String> {
     let id = match store.create_folder(&t.name, parent) {
         Ok(id) => id,
         Err(_) => { *failed += t.files; return None; }
@@ -250,7 +227,7 @@ fn tree(store: &mut crate::store::Store, t: &Scanned, root: &Path, parent: Optio
     for sub in &t.dirs { tree(store, sub, root, Some(&id), failed); }
     for p in &t.docs {
         let made = if crate::local_files::is_markdown_path(p) {
-            let read = { let _local = NoCloudDownloads::new(); read_markdown(p, Some(root), &crate::store::Store::assets_in(store.top_dir())) };
+            let read = { let _local = NoCloudDownloads::new(); read_markdown(p, Some(root), &fdl_core::library_paths::assets_in(store.top_dir())) };
             read.and_then(|(doc, front)| store.create_markdown_in(&doc, &front, Some(&id)))
         } else { store.import_into(p, Some(&id)) };
         match made { Ok(doc) => keep_times(store, &doc, p), Err(_) => *failed += 1 }
@@ -263,7 +240,7 @@ pub(crate) fn import_file(store: &mut crate::store::Store, p: &Path, parent: Opt
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
     let id = match ext.as_str() {
         _ if crate::local_files::is_markdown_path(p) => import_markdown(store, p, None, parent),
-        e if MARKDOWN_EXTS.contains(&e) => markdown_document(p, &crate::store::Store::assets_in(store.top_dir())).map_err(anyhow::Error::from).and_then(|doc| store.create_from_in(&doc, parent)),
+        e if MARKDOWN_EXTS.contains(&e) => markdown_document(p, &fdl_core::library_paths::assets_in(store.top_dir())).map_err(anyhow::Error::from).and_then(|doc| store.create_from_in(&doc, parent)),
         "xml" => store.import_into(p, parent),
         "csv" | "tsv" => import_csv(store, p, parent),
         _ => Err(anyhow::anyhow!("文件格式不支持")),
@@ -280,7 +257,7 @@ pub(crate) fn keep_times(store: &mut crate::store::Store, id: &str, src: &Path) 
     let front = if store.is_markdown(id) { crate::markdown::front_matter_times(&store.front_matter_of(id)) } else { (None, None) };
     // A page 思源 exported keeps its times in its own attribute list, which the import took out.
     let front = match front {
-        (None, None) if crate::local_files::is_markdown_path(src) => crate::store::read_bounded(src, IMPORT_FILE_LIMIT).map(|b| fdl_core::siyuan::markdown_times(&String::from_utf8_lossy(&b))).unwrap_or_default(),
+        (None, None) if crate::local_files::is_markdown_path(src) => fdl_core::vfs::read_bounded(src, IMPORT_FILE_LIMIT).map(|b| fdl_core::siyuan::markdown_times(&String::from_utf8_lossy(&b))).unwrap_or_default(),
         f => f,
     };
     let Some((made, changed)) = times(fdl_core::vfs::file_times(src), front) else { return };
@@ -310,10 +287,10 @@ fn first_made(t: &Scanned) -> Option<u64> {
 pub(crate) fn import_problems(failed: usize, cloud: usize) -> Option<String> {
     let failed = (failed > 0).then(|| crate::localized_count!(failed, "{failed} 个文件导入失败", "{failed} file failed to import", "{failed} files failed to import"));
     let parts: Vec<String> = failed.into_iter().chain((cloud > 0).then(|| cloud_skipped(cloud))).collect();
-    (!parts.is_empty()).then(|| parts.join(crate::settings::tr("；", "; ")))
+    (!parts.is_empty()).then(|| parts.join(crate::l10n::tr("；", "; ")))
 }
 
-fn cloud_skipped(cloud: usize) -> String {
+pub(crate) fn cloud_skipped(cloud: usize) -> String {
     crate::localized_count!(cloud, "已跳过 {cloud} 个仅在 iCloud 中的项目，在访达中下载后可再导入",
         "Skipped {cloud} item kept only in iCloud; download it in Finder to import it",
         "Skipped {cloud} items kept only in iCloud; download them in Finder to import them")
@@ -325,7 +302,7 @@ fn downloads() -> PathBuf {
 
 /// Where to save `name`: the system save panel (Downloads first), or a
 /// scripted answer.
-fn save_path(name: &str, cx: &mut App) -> impl std::future::Future<Output = Option<PathBuf>> + use<> {
+pub(crate) fn save_path(name: &str, cx: &mut App) -> impl std::future::Future<Output = Option<PathBuf>> + use<> {
     let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
     let prompt = picked.is_none().then(|| cx.prompt_for_new_path(&downloads(), Some(name)));
     async move {
@@ -338,10 +315,10 @@ fn save_path(name: &str, cx: &mut App) -> impl std::future::Future<Output = Opti
 
 /// Markdown and DocxXML files to import: the system open panel, or a
 /// scripted answer.
-fn open_paths(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + use<> {
+pub(crate) fn open_paths(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + use<> {
     let picked = crate::devtools::take_pick();
     let extensions = Some(MARKDOWN_EXTS.iter().chain(&["xml", "csv", "tsv"]).map(|e| SharedString::from(*e)).collect());
-    let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(crate::settings::text("导入").into()), extensions }));
+    let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(crate::l10n::text("导入").into()), extensions }));
     async move {
         match prompt {
             Some(p) => p.await.ok().and_then(Result::ok).flatten(),
@@ -359,11 +336,11 @@ pub(crate) fn is_csv_path(p: &Path) -> bool { p.extension().is_some_and(|x| x.eq
 /// A CSV or TSV file as a new 数据库 file named after it: the first row
 /// names the columns, each column's type is guessed from its cells.
 pub(crate) fn import_csv(store: &mut crate::store::Store, path: &Path, parent: Option<&str>) -> anyhow::Result<String> {
-    let bytes = crate::store::read_bounded(path, IMPORT_FILE_LIMIT)?;
+    let bytes = fdl_core::vfs::read_bounded(path, IMPORT_FILE_LIMIT)?;
     let text = String::from_utf8_lossy(&bytes);
     let text = text.trim_start_matches('\u{feff}');
-    let name = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).unwrap_or(crate::settings::text("未命名数据库"));
-    let mut base = crate::table::Base::default();
+    let name = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).unwrap_or(crate::l10n::text("未命名数据库"));
+    let mut base = fdl_core::table::Base::default();
     let t = crate::table::csv::import(&mut base, name, text);
     base.tables.push(t);
     // The web build has no 数据表 (no SQLite) but in an agent's panel, whose server has.
@@ -372,20 +349,8 @@ pub(crate) fn import_csv(store: &mut crate::store::Store, path: &Path, parent: O
 }
 
 /// The page title as a file name.
-fn file_name(doc: &Document) -> String {
+pub(crate) fn file_name(doc: &Document) -> String {
     display_title(&doc.title.text).replace(['/', ':', '\\'], "_")
-}
-
-/// The modal mask (the window dimmed) and its dialog.
-fn mask(id: &'static str, dialog: impl IntoElement, close: impl Fn(&mut Workspace, &mut Context<Workspace>) + 'static, cx: &mut Context<Workspace>) -> AnyElement {
-    deferred(
-        scrim()
-            .id(id)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| close(w, cx)))
-            .child(dialog),
-    )
-    .with_priority(3)
-    .into_any_element()
 }
 
 /// The radio: `design::Radio`.
@@ -424,9 +389,9 @@ fn resolve_images(blocks: &mut [Block], base: &Path) {
         if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:") {
             continue;
         }
-        let path = match crate::markdown::file_url(src) {
+        let path = match fdl_core::paths::file_url(src) {
             Some(p) => p,
-            None => crate::markdown::found_source(src, |s| base.join(percent_decode(s))),
+            None => fdl_core::paths::found_source(src, |s| base.join(percent_decode(s))),
         };
         *src = path.to_string_lossy().to_string();
     }
@@ -455,682 +420,15 @@ pub fn markdown_document(path: &Path, assets: &Path) -> std::io::Result<Document
     Ok(Document { title: RichText::plain(stem), icon: None, cover: None, blocks, props: None, comments: vec![] })
 }
 
-impl Workspace {
-    fn close_menus(&mut self) {
-        self.doc_menu = false;
-        self.doc_sub = None;
-        self.row_menu = None;
-    }
-
-    /// Titles of `id`'s child pages, for its 子页面列表 blocks.
-    fn sub_page_titles(&self, id: &str) -> Vec<String> {
-        crate::tree::Tree::new(&self.entries).children(Some(id)).iter().map(|e| e.title.clone()).collect()
-    }
-
-    /// 下载为 → Markdown: the 导出 Markdown 设置 first.
-    pub fn open_export_md(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.close_menus();
-        self.export_md = Some(ExportMd { id: id.to_string(), all: false });
-        cx.notify();
-    }
-
-    /// 导出: the .md where the user picks; 所有内容 copies local images into
-    /// `<name>.assets` beside it.
-    fn export_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ExportMd { id, all }) = self.export_md.take() else { return };
-        cx.notify();
-        let Some(doc) = self.doc_of(&id, cx) else { return };
-        let subs = self.sub_page_titles(&id);
-        let path = save_path(&format!("{}.md", file_name(&doc)), cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(path) = path.await else { return };
-            let written = crate::markdown::export_to(&doc, &path, &subs, all, &crate::store::Store::active_dir());
-            let missing = *written.as_ref().unwrap_or(&0);
-            if written.is_err() {
-                let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx));
-            } else if missing > 0 {
-                let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, &crate::localized_count!(missing, "已导出，{missing} 个图片或附件复制失败", "Exported; {missing} image or attachment failed to copy", "Exported; {missing} images or attachments failed to copy"), cx));
-            }
-        })
-        .detach();
-    }
-
-    /// 下载为 → PDF: the page laid out on A4 by WebKit, saved where the user picks.
-    pub fn export_pdf(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menus();
-        if !printing::SUPPORTED {
-            self.show_toast_kind(ToastKind::Error, crate::settings::tr("打印和导出 PDF 需要 macOS 或 Windows", "Printing and PDF export need macOS or Windows"), cx);
-            return;
-        }
-        cx.notify();
-        let Some(doc) = self.doc_of(id, cx) else { return };
-        let subs = self.sub_page_titles(id);
-        let name = file_name(&doc);
-        let path = save_path(&format!("{name}.pdf"), cx);
-        let view = printing::parent_of(window);
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(mut path) = path.await else { return };
-            // The save panel lets the name lose its `.pdf`; add it back, but never
-            // replace a file the panel didn't ask about.
-            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-                let mut p = path.into_os_string();
-                p.push(".pdf");
-                path = PathBuf::from(p);
-                if path.fs_exists() {
-                    let msg = crate::localized_format!("已有同名文件：{}", "A file with this name already exists: {}", path.display());
-                    let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, &msg, cx));
-                    return;
-                }
-            }
-            let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Info, crate::settings::text("正在导出文档"), cx));
-            let style = crate::themes::active();
-            let html = crate::html::to_html(&doc, &crate::html::Options { sub_pages: &subs, style });
-            let _ = fdl_core::vfs::remove_file(&path);
-            let res = printing::run(html, name, Job::Pdf(path.clone()), view, cx).await;
-            let ok = matches!(res, Ok(true)) && path.fs_is_file();
-            let _ = this.update(cx, |w, cx| {
-                if ok {
-                    w.dismiss_progress(crate::settings::text("正在导出文档"), cx);
-                } else {
-                    w.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// 打印: the system print panel over the same A4 layout as PDF.
-    pub fn print_doc(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menus();
-        if !printing::SUPPORTED {
-            self.show_toast_kind(ToastKind::Error, crate::settings::tr("打印和导出 PDF 需要 macOS 或 Windows", "Printing and PDF export need macOS or Windows"), cx);
-            return;
-        }
-        let Some(doc) = self.doc_of(id, cx) else { return };
-        let subs = self.sub_page_titles(id);
-        let name = file_name(&doc);
-        let html = crate::html::to_html(&doc, &crate::html::Options { sub_pages: &subs, style: crate::themes::active() });
-        let view = printing::parent_of(window);
-        self.show_toast_kind(ToastKind::Info, crate::settings::text("文档打印中"), cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let res = printing::run(html, name, Job::Print, view, cx).await;
-            let _ = this.update(cx, |w, cx| match res {
-                Ok(_) => w.dismiss_progress(crate::settings::text("文档打印中"), cx),
-                Err(e) => w.show_toast_kind(ToastKind::Error, &e, cx),
-            });
-        })
-        .detach();
-    }
-
-    /// 上传 / 导入为文档: pick Markdown or DocxXML files, each becoming a
-    /// document; the last one opens.
-    pub fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menus();
-        if self.still_loading(cx) { return }
-        cx.notify();
-        let paths = open_paths(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(paths) = paths.await else { return };
-            let _ = this.update_in(cx, |w, window, cx| w.import_paths(&paths, None, true, window, cx));
-        })
-        .detach();
-    }
-
-    /// Import files into `parent` (a folder; None: the top of 我的文档); with
-    /// `open`, the last one opens (a drop on a list stays on the list).
-    pub(crate) fn import_paths(&mut self, paths: &[PathBuf], parent: Option<String>, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.import_paths_then(paths, parent, open, None, window, cx)
-    }
-
-    /// `import_paths` of files and folders, then `then` with what came in at `parent`.
-    /// A lone folder is 导入文件夹's (its own messages); with files beside it, all in one import (`import_all`).
-    pub(crate) fn import_paths_then(&mut self, paths: &[PathBuf], parent: Option<String>, open: bool, then: Option<AfterImports>, window: &mut Window, cx: &mut Context<Self>) {
-        // 思源笔记 (a workspace, a notebook folder, a .sy.zip): its own import, with its report.
-        if let [p] = paths && fdl_core::siyuan::recognizes(p) { return self.import_siyuan(p, parent, window, cx); }
-        let paths: Vec<PathBuf> = paths.iter().filter(|p| !is_siyuan_zip(p)).cloned().collect();
-        let paths = paths.as_slice();
-        if paths.is_empty() { return; }
-        if let [dir] = paths && dir.fs_is_dir() {
-            let then = then.map(|t| Box::new(move |w: &mut Workspace, id: &str| t(w, &[id.to_string()])) as AfterImport);
-            return self.import_folder_then(dir, parent, open, then, window, cx);
-        }
-        if self.store.file_task_busy() || self.file_history.busy { return; }
-        // Behind a rename or move on its way: the folder it goes into may be the one moving.
-        if self.tree_writes_pending() {
-            let (later, into) = (paths.to_vec(), parent.clone());
-            self.after_tree_writes(move |w, window, cx| w.import_paths_then(&later, into, open, then, window, cx));
-            return;
-        }
-        let held = std::rc::Rc::new(std::cell::Cell::new(then));
-        let (again, retry, later) = (paths.to_vec(), parent.clone(), held.clone());
-        if !self.save_before(cx, move |w, window, cx| w.import_paths_then(&again, retry.clone(), open, later.take(), window, cx)) {
-            return;
-        }
-        let then = held.take();
-        let Some((key, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
-        let Some(task_guard) = self.store.begin_file_task() else { return };
-        let place = self.place_name(parent.as_deref());
-        let parent = self.store.real_parent(parent.as_deref()).map(str::to_string);
-        let paths = paths.to_vec();
-        let task = cx.background_executor().spawn(async move {
-            let journal = writer.track_file_changes();
-            let batch = writer.begin_batch().is_ok();
-            let mut brought = import_all(&mut writer, &paths, parent.as_deref());
-            if batch && writer.end_batch().is_err() { brought.bad = true; }
-            (ImportedFiles { brought, changes: journal.take() }, Listed::of(key, writer))
-        });
-        self.show_toast_kind(ToastKind::Info, crate::settings::tr("正在导入…", "Importing…"), cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let (imported, listed) = task.await;
-            drop(task_guard);
-            let _ = this.update_in(cx, |w, window, cx| {
-                w.take_import(listed, cx);
-                w.remember_file_changes(imported.changes, crate::settings::tr("导入", "Import"));
-                let b = imported.brought;
-                let made: Vec<String> = b.made.iter().map(|(id, _)| id.clone()).collect();
-                if let Some(then) = then { then(w, &made); }
-                for (id, _) in b.made.iter().filter(|(_, folder)| *folder) { w.reveal_in_tree(id); }
-                // The last document, else the last folder.
-                if let Some(id) = b.last.clone().or_else(|| made.last().cloned()).filter(|_| open) { w.reveal_in_tree(&id); w.open(&id, window, cx); }
-                if let Some(files) = b.too_many {
-                    w.show_toast_kind(ToastKind::Error, &crate::localized_format!("共有 {} 个文件，一次最多导入 {} 个", "There are {} files; up to {} can be imported at once", files, IMPORT_FOLDER_LIMIT), cx);
-                } else if b.bad { w.show_toast_kind(ToastKind::Error, crate::settings::text("导入失败，请检查文件格式"), cx); }
-                else if let Some(msg) = import_problems(b.failed, b.cloud) { w.show_toast_kind(ToastKind::Error, &msg, cx); }
-                else if b.done == 0 && b.empty > 0 { w.show_toast_kind(ToastKind::Error, crate::settings::tr("请选含有 Markdown 或 XML 文件的文件夹", "Pick a folder with Markdown or XML files"), cx); }
-                // 导入 copies: say into where, and that the originals stay as they were.
-                else { w.show_toast_with(crate::design::Toast::new(ToastKind::Success, crate::localized_count!(b.done, "已复制 {} 个文件到「{}」", "Copied {} file into “{}”", "Copied {} files into “{}”", b.done, place))
-                    .description(crate::settings::tr("原文件保持原样", "The originals stay as they were")), cx); }
-                cx.notify();
-            });
-        }).detach();
-    }
-
-    /// 导入 (a folder's "+", the app menu): what it imports goes
-    /// into the folder shown, or the top of 我的文档.
-    pub(crate) fn open_import_kind(&mut self, kind: ImportKind, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_import_kind_asking(kind, parent, true, window, cx)
-    }
-
-    /// `open_import_kind`; `ask`: a folder picked that is an Obsidian vault asks first (not when that was just answered).
-    fn open_import_kind_asking(&mut self, kind: ImportKind, parent: Option<String>, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menus();
-        cx.notify();
-        let picked = crate::devtools::take_pick();
-        let (folders, extensions): (bool, &[&str]) = match kind {
-            ImportKind::Markdown => (false, &["md", "markdown", "mdown", "mdx"]),
-            ImportKind::Folder => (true, &[]),
-            // A workspace or notebook folder, or a `.sy.zip`.
-            ImportKind::SiYuan => (true, &["zip"]),
-            ImportKind::DocxXml => (false, &["xml"]),
-            ImportKind::Csv => (false, &["csv", "tsv"]),
-        };
-        let options = PathPromptOptions {
-            files: !folders || !extensions.is_empty(), directories: folders, multiple: !folders,
-            // The confirm button says where the copy goes.
-            prompt: Some(crate::localized_format!("导入到「{}」", "Import into “{}”", self.place_name(parent.as_deref())).into()),
-            extensions: (!extensions.is_empty()).then(|| extensions.iter().map(|e| SharedString::from(*e)).collect()),
-        };
-        let prompt = picked.is_none().then(|| cx.prompt_for_paths(options));
-        cx.spawn_in(window, async move |this, cx| {
-            let paths = match prompt {
-                Some(p) => p.await.ok().and_then(Result::ok).flatten(),
-                None => picked,
-            };
-            let Some(paths) = paths.filter(|p| !p.is_empty()) else { return };
-            let _ = this.update_in(cx, |w, window, cx| match kind {
-                // An Obsidian vault: ask first, open where it is or copy (the 从其他应用导入 panel).
-                ImportKind::Folder if ask && paths[0].join(".obsidian").is_dir() => {
-                    let name = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    w.open_import_apps(parent.clone(), window, cx);
-                    if let Some(a) = w.import_apps.as_mut() { a.choose = Some(Choice::At(paths[0].clone(), name)); }
-                }
-                ImportKind::Folder => w.import_folder(&paths[0], parent.clone(), true, window, cx),
-                ImportKind::SiYuan => w.import_siyuan(&paths[0], parent.clone(), window, cx),
-                _ => w.import_paths(&paths, parent.clone(), true, window, cx),
-            });
-        })
-        .detach();
-    }
-
-    /// 从其他应用导入…: the panel listing the apps notes come in from, and their folders found
-    /// on this computer, which are looked for meanwhile. What it imports goes into `parent`.
-    pub(crate) fn open_import_apps(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menus();
-        self.import_apps = Some(ImportApps { parent, found: None, choose: None });
-        // Never a folder already open here, nor one around or inside it.
-        let skip: Vec<PathBuf> = self.store.top_folders().into_iter().map(|(_, _, p, _)| p).collect();
-        cx.spawn_in(window, async move |this, cx| {
-            let found = cx.background_executor().spawn(async move { crate::import_sources::discover(&skip) }).await;
-            let _ = this.update(cx, |w, cx| if let Some(a) = w.import_apps.as_mut() { a.found = Some(found); cx.notify(); });
-        }).detach();
-        cx.notify();
-    }
-
-    fn close_import_apps(&mut self, cx: &mut Context<Self>) { self.import_apps = None; cx.notify(); }
-
-    /// An app picked in the panel: its own file picker, then its import.
-    fn import_from_source(&mut self, source: crate::import_sources::Source, window: &mut Window, cx: &mut Context<Self>) {
-        // Obsidian: first, where it is or a copy.
-        if source == crate::import_sources::Source::Obsidian { return self.toggle_choice(Choice::Pick, cx) }
-        let Some(apps) = self.import_apps.take() else { return };
-        self.open_import_kind(source.kind(), apps.parent, window, cx);
-    }
-
-    /// A found folder picked in the panel: straight in, under the name it showed.
-    fn import_found(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = self.import_apps.as_ref().and_then(|a| a.found.as_ref()).and_then(|f| f.get(i)).filter(|f| f.source() == crate::import_sources::Source::Obsidian) {
-            return self.toggle_choice(Choice::At(f.path.clone(), f.name.clone()), cx);
-        }
-        let Some(apps) = self.import_apps.take() else { return };
-        let Some(f) = apps.found.and_then(|f| f.into_iter().nth(i)) else { return cx.notify() };
-        match f.source().kind() {
-            ImportKind::SiYuan => self.import_siyuan(&f.path, apps.parent, window, cx),
-            _ => self.import_folder_as(&f.path, Some(f.name), apps.parent, true, None, window, cx),
-        }
-        cx.notify();
-    }
-
-    fn toggle_choice(&mut self, c: Choice, cx: &mut Context<Self>) {
-        if let Some(a) = self.import_apps.as_mut() { a.choose = if a.choose.as_ref() == Some(&c) { None } else { Some(c) }; }
-        cx.notify();
-    }
-
-    /// The vault asked about: used where it is (打开, recommended: Obsidian goes on using it), or copied in (导入).
-    fn choose_vault(&mut self, in_place: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(apps) = self.import_apps.take() else { return };
-        match (apps.choose, in_place) {
-            (Some(Choice::Pick), true) => self.open_folder_dialog(window, cx),
-            (Some(Choice::Pick), false) => self.open_import_kind_asking(ImportKind::Folder, apps.parent, false, window, cx),
-            (Some(Choice::At(p, _)), true) => self.add_folders(&[p], window, cx),
-            (Some(Choice::At(p, name)), false) => self.import_folder_as(&p, Some(name), apps.parent, true, None, window, cx),
-            (None, _) => {}
-        }
-        cx.notify();
-    }
-
-    /// What 原位打开 and 导入一份副本 do, as two rows under the vault they are about.
-    fn vault_rows(&self, place: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        use crate::design::MenuItem;
-        vec![
-            MenuItem::new("vault-in-place").icon("folder").label(crate::settings::tr("原位打开（推荐）", "Open where it is (recommended)"))
-                .description(crate::settings::tr("和 Obsidian 共用同一份文件", "Shared with Obsidian"))
-                .ml(px(24.)).on_click(cx.listener(|w, _, window, cx| w.choose_vault(true, window, cx))).into_any_element(),
-            MenuItem::new("vault-copy").icon("copy").label(crate::settings::tr("导入一份副本", "Import a copy"))
-                .description(crate::localized_format!("复制到「{}」", "Copies into “{}”", place))
-                .ml(px(24.)).on_click(cx.listener(|w, _, window, cx| w.choose_vault(false, window, cx))).into_any_element(),
-        ]
-    }
-
-    /// Where an import into `parent` lands, by name (None: the top-level folder in front).
-    pub(crate) fn place_name(&self, parent: Option<&str>) -> String {
-        match parent {
-            Some(p) => self.entries.iter().find(|e| e.id == p).map(|e| if crate::shared_store::top_of_row(&e.id).is_some() { self.folder_name(&e.top) } else { crate::settings::display_title(&e.title) }).unwrap_or_default(),
-            None => self.front_top_name(),
-        }
-    }
-
-    /// The 从其他应用导入… panel (`Dialog`): each app with what to pick, then what was found here.
-    pub(crate) fn render_import_apps(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::design::{MenuItem, MenuLabel};
-        use crate::import_sources::Source;
-        let apps = self.import_apps.as_ref()?;
-        let chevron = || crate::design::icon("chevron-right", 16., crate::design::color::muted_foreground());
-        let place = self.place_name(apps.parent.as_deref());
-        let mut sources: Vec<AnyElement> = vec![];
-        for s in Source::ALL {
-            sources.push(MenuItem::new(SharedString::from(format!("import-app-{}", s.key()))).icon(s.icon()).label(s.name()).description(s.hint())
-                .child(chevron()).on_click(cx.listener(move |w, _, window, cx| w.import_from_source(s, window, cx))).into_any_element());
-            if s == Source::Obsidian && apps.choose == Some(Choice::Pick) { sources.extend(self.vault_rows(&place, cx)); }
-        }
-        // A vault picked through 导入文件夹… and not among those found: asked about above the list.
-        let asked = match &apps.choose { Some(Choice::At(p, name)) if !apps.found.as_ref().is_some_and(|f| f.iter().any(|f| &f.path == p)) => Some(name.clone()), _ => None };
-        let asked = asked.map(|name| crate::table::style::inset_list("import-vault-ask")
-            .child(MenuLabel::new(crate::localized_format!("「{}」是一个 Obsidian 库", "“{}” is an Obsidian vault", name)))
-            .children(self.vault_rows(&place, cx)));
-        let found = apps.found.as_ref().filter(|f| !f.is_empty()).map(|found| {
-            // the shared scrollbar in its own lane, as the table's inset lists keep it
-            crate::design::scroll::make_room(crate::table::style::inset_list("import-found-list").max_h(px(220.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("import-found-list")), "import-found-list", crate::design::menu::PAD)
-                .child(MenuLabel::new(crate::settings::tr("在这台电脑上找到", "Found on this computer")))
-                .children(found.iter().enumerate().flat_map(|(i, f)| {
-                    let row = MenuItem::new(("import-found", i)).icon(f.source().icon()).label(f.title()).description(f.desc())
-                        .child(chevron()).on_click(cx.listener(move |w, _, window, cx| w.import_found(i, window, cx))).into_any_element();
-                    let open = matches!(&apps.choose, Some(Choice::At(p, _)) if *p == f.path);
-                    std::iter::once(row).chain(if open { self.vault_rows(&place, cx) } else { vec![] })
-                }).collect::<Vec<_>>())
-                .child(crate::design::scroll::bar("import-found-list", &crate::design::scroll::handle("import-found-list"), crate::design::geo().menu_r))
-        });
-        let ws = cx.entity().downgrade();
-        let dialog = Dialog::new("import-apps")
-            .keys(&self.dialog_focus, move |_, cx| { let _ = ws.update(cx, |w, cx| w.close_import_apps(cx)); }, None::<fn(&mut Window, &mut App)>)
-            .relative()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .title(crate::settings::tr("从其他应用导入", "Import from Another App"))
-            .description(crate::localized_format!("笔记来自哪个应用？导入的是副本，放进「{}」，原来的文件不会被改动。", "Which app are your notes in? Imports are copies, put in “{}”; your files stay as they are.", place))
-            .closable(cx.listener(|w, _, _, cx| w.close_import_apps(cx)))
-            .children(asked)
-            .child(crate::table::style::inset_list("import-app-list").children(sources))
-            .children(found);
-        Some(deferred(scrim().id("import-apps-mask").on_mouse_down(MouseButton::Left, cx.listener(|w, _, _, cx| w.close_import_apps(cx))).child(dialog))
-            .with_priority(3).into_any_element())
-    }
-
-    /// The 导入 rows, bringing things into `parent` (None: the top-level folder in front): the 导入 submenu
-    /// of every 新建 menu.
-    pub(crate) fn import_items(&self, parent: Option<String>, cx: &mut Context<Self>) -> Vec<crate::design::MenuItem> {
-        import_list().into_iter().map(|(id, glyph, label, desc, pick)| {
-            let parent = parent.clone();
-            let row = crate::design::MenuItem::new(id).icon(glyph).label(label);
-            match desc { Some(d) => row.description(d), None => row }.on_click(cx.listener(move |w, _, window, cx| w.run_import(pick, parent.clone(), window, cx)))
-        }).collect()
-    }
-
-    /// What a 导入 row does, into `parent` (from a click or the keyboard).
-    pub(crate) fn run_import(&mut self, pick: ImportPick, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.create_menu = None;
-        match pick { ImportPick::Kind(kind) => self.open_import_kind(kind, parent, window, cx), ImportPick::Apps => self.open_import_apps(parent, window, cx) }
-    }
-
-    /// 导入文件夹: pick a folder; it lands at the top of 我的文档 as a folder,
-    /// its sub-folders as folders, its Markdown and DocxXML files as documents.
-    pub fn open_import_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.still_loading(cx) { return }
-        self.open_import_kind(ImportKind::Folder, None, window, cx);
-    }
-
-    /// Import `dir` as a folder inside `parent` (None: the top of 我的文档).
-    pub(crate) fn import_folder(&mut self, dir: &Path, parent: Option<String>, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.import_folder_then(dir, parent, open, None, window, cx);
-    }
-
-    /// `import_folder`, then `then` with the new folder once it is in.
-    pub(crate) fn import_folder_then(&mut self, dir: &Path, parent: Option<String>, open: bool, then: Option<AfterImport>, window: &mut Window, cx: &mut Context<Self>) {
-        self.import_folder_as(dir, None, parent, open, then, window, cx);
-    }
-
-    /// `import_folder_then` under `name` (None: the folder's own), as an app's
-    /// iCloud folder, called Documents, comes in under the app's name.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn import_folder_as(&mut self, dir: &Path, name: Option<String>, parent: Option<String>, open: bool, then: Option<AfterImport>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.file_task_busy() || self.file_history.busy { return; }
-        if self.tree_writes_pending() {
-            let (later, named, into) = (dir.to_path_buf(), name.clone(), parent.clone());
-            self.after_tree_writes(move |w, window, cx| w.import_folder_as(&later, named, into, open, then, window, cx));
-            return;
-        }
-        let held = std::rc::Rc::new(std::cell::Cell::new(then));
-        let (again, named, retry, later) = (dir.to_path_buf(), name.clone(), parent.clone(), held.clone());
-        if !self.save_before(cx, move |w, window, cx| w.import_folder_as(&again, named.clone(), retry.clone(), open, later.take(), window, cx)) {
-            return;
-        }
-        let then = held.take();
-        // Scanning and writing hundreds of files takes seconds (an fsync each),
-        // so it runs on its own store off the window's thread; the library
-        // lock keeps it one write, as `tree_writer` does for drags.
-        let Some((key, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
-        let Some(task_guard) = self.store.begin_file_task() else { return };
-        let parent = self.store.real_parent(parent.as_deref()).map(str::to_string);
-        let dir = dir.to_path_buf();
-        let task = cx.background_executor().spawn(async move {
-            match scan_folder(&dir, 0) {
-                None => Imported::Empty { cloud: 0 },
-                Some(tree) if tree.files == 0 => Imported::Empty { cloud: tree.cloud },
-                Some(tree) if tree.files > IMPORT_FOLDER_LIMIT => Imported::TooMany(tree.files),
-                Some(mut tree) => {
-            if let Some(n) = name { tree.name = n; }
-            let journal = writer.track_file_changes();
-            let mut failed = 0;
-            // One write for the whole folder: each file is written where it
-            // goes and the index once at the end (120 notes took 7 s one by one).
-            // Without the batch each file is still written on its own.
-            let batch = writer.begin_batch().is_ok();
-            let top = import_tree(&mut writer, &tree, parent.as_deref(), &mut failed);
-            let saved = if batch { writer.end_batch() } else { Ok(()) };
-            let changes = journal.take();
-            Imported::Done { top, failed, cloud: tree.cloud, saved, changes, listed: Listed::of(key, writer) }
-                }
-            }
-        });
-        self.show_toast_kind(ToastKind::Info, crate::settings::tr("正在导入…", "Importing…"), cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let imported = task.await;
-            drop(task_guard);
-            let _ = this.update_in(cx, |w, window, cx| w.finish_import_folder(imported, open, then, window, cx));
-        }).detach();
-    }
-
-    /// 导入思源笔记: a workspace, notebook or `.sy.zip` into `parent`, off the
-    /// window's thread on its own store as `import_folder_then` does.
-    pub(crate) fn import_siyuan(&mut self, path: &Path, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.file_task_busy() || self.file_history.busy { return; }
-        let (later, into) = (path.to_path_buf(), parent.clone());
-        if self.after_tree_writes(move |w, window, cx| w.import_siyuan(&later, into, window, cx)) { return; }
-        if !fdl_core::siyuan::recognizes(path) {
-            return self.show_toast_kind(ToastKind::Error, crate::settings::tr("请选择思源笔记的工作空间、笔记本文件夹或 .sy.zip 文件", "Pick a SiYuan workspace, notebook folder or .sy.zip file"), cx);
-        }
-        let (again, retry) = (path.to_path_buf(), parent.clone());
-        if !self.save_before(cx, move |w, window, cx| w.import_siyuan(&again, retry.clone(), window, cx)) { return; }
-        let Some((key, mut writer)) = self.store.tree_writer(parent.as_deref()) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
-        let Some(task_guard) = self.store.begin_file_task() else { return };
-        let parent = self.store.real_parent(parent.as_deref()).map(str::to_string);
-        let path = path.to_path_buf();
-        let task = cx.background_executor().spawn(async move {
-            let journal = writer.track_file_changes();
-            let batch = writer.begin_batch().is_ok();
-            let done = crate::siyuan::import(&mut writer, &path, parent.as_deref());
-            let saved = if batch { writer.end_batch() } else { Ok(()) };
-            let changes = journal.take();
-            (done.and_then(|d| saved.map(|_| d)), changes, Listed::of(key, writer))
-        });
-        self.show_toast_kind(ToastKind::Info, crate::settings::tr("正在导入…", "Importing…"), cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let (done, changes, listed) = task.await;
-            drop(task_guard);
-            let _ = this.update_in(cx, |w, window, cx| {
-                w.take_import(listed, cx);
-                w.remember_file_changes(changes, crate::settings::tr("导入思源笔记", "Import from SiYuan"));
-                match done {
-                    Ok((top, report)) => {
-                        if let Some(id) = &top { w.reveal_in_tree(id); w.open(id, window, cx); }
-                let (error, text) = crate::siyuan::summary(&report);
-                        w.show_toast_kind(if error { ToastKind::Error } else { ToastKind::Info }, &text, cx);
-                    }
-                    Err(e) => w.show_toast_with(crate::design::Toast::new(ToastKind::Error, crate::settings::tr("导入中断", "Import stopped")).description(crate::settings::diagnostic(&e.to_string())), cx),
-                }
-                cx.notify();
-            });
-        }).detach();
-    }
-
-    /// 设置 › 关于 › 导入最新的开始指南: this build's guides as a new folder at the top of the
-    /// default top-level folder (the one the first launch put them in, `default_folder`), named
-    /// for the interface language and numbered when taken; written off the window's thread
-    /// on its own store as `import_siyuan` does, then shown in the sidebar with its first page
-    /// open. One step of the folders' history: 撤销 takes the whole folder back.
-    pub(crate) fn import_guides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.file_task_busy() || self.file_history.busy { return; }
-        if self.after_tree_writes(move |w, window, cx| w.import_guides(window, cx)) { return; }
-        if !self.save_before(cx, move |w, window, cx| w.import_guides(window, cx)) { return; }
-        let row = self.default_folder();
-        let Some((key, mut writer)) = row.as_deref().and_then(|r| self.store.tree_writer(Some(r))) else { return self.show_toast_kind(ToastKind::Error, &crate::shared_store::no_folder().to_string(), cx) };
-        let Some(task_guard) = self.store.begin_file_task() else { return };
-        let files = crate::guides::import_files(crate::settings::lang() == crate::settings::Lang::Zh);
-        let name = crate::settings::tr("Quiet 指南", "Quiet Guide");
-        let task = cx.background_executor().spawn(async move {
-            let journal = writer.track_file_changes();
-            let done = writer.import_guides(&files, name);
-            let changes = journal.take();
-            (done, changes, Listed::of(key, writer))
-        });
-        self.show_toast_kind(ToastKind::Info, crate::settings::tr("正在导入…", "Importing…"), cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let (done, changes, listed) = task.await;
-            drop(task_guard);
-            let _ = this.update_in(cx, |w, window, cx| {
-                w.take_import(listed, cx);
-                match done {
-                    Ok(folder) => {
-                        w.remember_file_changes(changes, crate::settings::tr("导入开始指南", "Import the guide"));
-                        // 欢迎使用 Quiet: the folder's first page, as a first launch opens it.
-                        let first = w.level_entries(Some(&folder)).iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone());
-                        w.reveal_in_tree(&folder);
-                        if let Some(id) = &first { w.reveal_in_tree(id); w.open(id, window, cx); }
-                        let title = w.entries.iter().find(|e| e.id == folder).map(|e| crate::settings::display_title(&e.title)).unwrap_or_else(|| name.to_string());
-                        w.show_toast_with(crate::design::Toast::new(ToastKind::Success, crate::localized_format!("已导入「{}」到「{}」", "Imported “{}” into “{}”", title, w.place_name(row.as_deref())))
-                            .description(crate::settings::tr("已有的指南和文档保持原样", "Your existing guides and documents stay as they were")), cx);
-                    }
-                    Err(e) => w.show_toast_with(crate::design::Toast::new(ToastKind::Error, crate::settings::tr("未能导入开始指南", "Couldn’t import the guide")).description(crate::settings::diagnostic(&e.to_string())), cx),
-                }
-                cx.notify();
-            });
-        }).detach();
-    }
-
-    /// After an import written off the window's thread, its file task let go (`open` waits while
-    /// one runs): the window's library takes over what the writer read and wrote (`Store::adopt`),
-    /// so opening a new page finds it, and the list the writer made there. Reading the library
-    /// again here instead held the window 90 ms for 2000 notes.
-    fn take_import(&mut self, listed: Listed, cx: &mut Context<Self>) {
-        let Listed { key, writer, entries } = listed;
-        let entries = self.store.adopt_listed(&key, writer, entries);
-        self.sync_peers(cx, &entries, None);
-        self.entries.set(entries);
-        self.sort();
-    }
-
-    fn finish_import_folder(&mut self, imported: Imported, open: bool, then: Option<AfterImport>, window: &mut Window, cx: &mut Context<Self>) {
-        let (top, failed, cloud, saved, changes) = match imported {
-            Imported::Empty { cloud } => {
-                let msg = if cloud > 0 { cloud_skipped(cloud) } else { crate::settings::tr("请选含有 Markdown 或 XML 文件的文件夹", "Pick a folder with Markdown or XML files").to_string() };
-                self.show_toast_kind(ToastKind::Error, &msg, cx);
-                return;
-            }
-            Imported::TooMany(files) => {
-                self.show_toast_kind(ToastKind::Error, &crate::localized_format!("文件夹里有 {} 个文件，一次最多导入 {} 个", "The folder has {} files; up to {} can be imported at once", files, IMPORT_FOLDER_LIMIT), cx);
-                return;
-            }
-            Imported::Done { top, failed, cloud, saved, changes, listed } => { self.take_import(listed, cx); (top, failed, cloud, saved, changes) }
-        };
-        self.remember_file_changes(changes, crate::settings::tr("导入文件夹", "Import folder"));
-        if let Some(id) = top.clone() {
-            if let Some(then) = then { then(self, &id); }
-            self.reveal_in_tree(&id);
-            if open { self.open(&id, window, cx); }
-        }
-        if let Err(e) = saved {
-            self.show_toast_with(crate::design::Toast::new(ToastKind::Error, crate::settings::tr("导入中断", "Import stopped")).description(crate::settings::diagnostic(&e.to_string())), cx);
-        } else if let Some(msg) = import_problems(failed, cloud) {
-            self.show_toast_kind(ToastKind::Error, &msg, cx);
-        } else if let Some(e) = top.as_ref().and_then(|id| self.entries.iter().find(|e| &e.id == id)) {
-            // 导入 copies: say what went where, and that the original stayed as it was.
-            let (name, place) = (crate::settings::display_title(&e.title), self.place_name(e.meta.parent.as_deref()));
-            self.show_toast_with(crate::design::Toast::new(ToastKind::Success, crate::localized_format!("已复制「{}」到「{}」", "Copied “{}” into “{}”", name, place))
-                .description(crate::settings::tr("原文件夹保持原样", "The original folder stays as it was")), cx);
-        } else { self.dismiss_progress(crate::settings::tr("正在导入…", "Importing…"), cx); }
-        cx.notify();
-    }
-
-    /// 导出 Markdown 设置 as a `Dialog`: its title, the options, the buttons
-    /// on the right.
-    pub(crate) fn render_export_md(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let all = self.export_md.as_ref()?.all;
-        let option = |id: &'static str, on: bool, label: &'static str, value: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .cursor_control()
-                .child(radio(on))
-                .child(div().ml(px(8.)).child(label))
-                .on_click(cx.listener(move |w, _, _, cx| {
-                    if let Some(e) = w.export_md.as_mut() {
-                        e.all = value;
-                        cx.notify();
-                    }
-                }))
-        };
-        let ws = cx.entity().downgrade();
-        let ws2 = ws.clone();
-        let dialog = Dialog::new("export-md")
-            .keys(&self.dialog_focus, move |_, cx| { let _ = ws.update(cx, |w, cx| { w.export_md = None; cx.notify(); }); },
-                Some(move |window: &mut Window, cx: &mut App| { let _ = ws2.update(cx, |w, cx| w.export_markdown(window, cx)); }))
-            .relative()
-            .w(px(720.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .title(crate::settings::text("导出 Markdown 设置"))
-            .closable(cx.listener(|w, _, _, cx| {
-                w.export_md = None;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_y(px(12.))
-                    .child(div().mr(px(40.)).text_color(crate::design::color::muted_foreground()).child(crate::settings::text("内容范围")))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(px(24.))
-                            .gap_y(px(12.))
-                            .child(option("export-md-text", !all, crate::settings::text("仅文本（不含图片和附件）"), false))
-                            .child(option("export-md-all", all, crate::settings::text("所有内容"), true)),
-                    ),
-            )
-            .footer(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(Button::outline("export-md-cancel").label(crate::settings::text("取消")).min_w(px(80.)).on_click(cx.listener(|w, _, _, cx| {
-                        w.export_md = None;
-                        cx.notify();
-                    })))
-                    .child(Button::primary("export-md-ok").label(crate::settings::text("导出")).min_w(px(80.)).on_click(cx.listener(|w, _, window, cx| w.export_markdown(window, cx)))),
-            );
-        Some(mask(
-            "export-md-mask",
-            dialog,
-            |w, cx| {
-                w.export_md = None;
-                cx.notify();
-            },
-            cx,
-        ))
-    }
+/// The 导入 rows, bringing things into `parent` (None: the top-level folder in front): the 导入 submenu
+/// of every 新建 menu. `pick` runs the one picked.
+pub(crate) fn items(parent: Option<String>, pick: std::rc::Rc<dyn Fn(ImportPick, Option<String>, &mut Window, &mut App)>) -> Vec<crate::design::MenuItem> {
+    import_list().into_iter().map(|(id, glyph, label, desc, what)| {
+        let (parent, pick) = (parent.clone(), pick.clone());
+        let row = crate::design::MenuItem::new(id).icon(glyph).label(label);
+        match desc { Some(d) => row.description(d), None => row }.on_click(move |_, window, cx| pick(what, parent.clone(), window, cx))
+    }).collect()
 }
-
-#[cfg(feature = "devtools")]
-impl Workspace {
-    pub(crate) fn check_export_safety(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::model::*;
-        let root = crate::store::Store::active_dir();
-        assert!(std::env::var_os("FDL_SCRIPT").is_some() && std::env::var_os("QUIET_MD_HOME").is_some());
-        fdl_core::vfs::create_dir_all(root.join("assets")).unwrap();
-        fdl_core::vfs::write(root.join("assets/report.pdf"), b"attachment-content").unwrap();
-        let outside = root.parent().unwrap().join("outside-private.txt");
-        fdl_core::vfs::write(&outside, b"PRIVATE-MUST-NOT-EXPORT").unwrap();
-        let file = FileBlock { src_kind: "path".into(), src: "assets/report.pdf".into(), name: "Report".into(), view: FileView::Card };
-        let mut text = RichText::plain("Attachment: ");
-        text.push("\u{fffc}", Marks { inline: Some(crate::docxml::to_inline(InlineKind::File(file))), ..Default::default() });
-        let mut doc = Document { title: RichText::plain("Export safety"), blocks: vec![Block::new(BlockKind::Text, text)], ..Default::default() };
-        let image = crate::docxml::parse(&format!("<img href=\"{}\"/>", outside.display())).unwrap();
-        assert!(image.blocks.iter().any(|b| matches!(b.kind, BlockKind::Image { .. })));
-        doc.blocks.extend(image.blocks);
-        let html = crate::html::to_html(&doc, &crate::html::Options { sub_pages: &[], style: crate::themes::active() });
-        assert!(!html.contains("PRIVATE-MUST-NOT-EXPORT"));
-        assert!(!html.contains("UFJJVkFURS1NVVNULU5PVC1FWFBPUlQ="));
-        assert!(!html.contains(&*outside.to_string_lossy()));
-        let id = self.store.create_from(&doc).unwrap();
-        self.entries.set(self.store.list());
-        self.open(&id, window, cx);
-        self.export_md = Some(ExportMd { id, all: true });
-        self.export_markdown(window, cx);
-        eprintln!("export-safety: HTML rejected outside file; Markdown export dispatched");
-    }
-}
-
 
 #[cfg(test)]
 mod tests {
@@ -1183,7 +481,7 @@ mod tests {
             assert_eq!(text.matches(&format!("{up}.assets/")).count(), names.len(), "{text}");
             assert!(!text.contains('\\') && !text.contains(&*tmp.to_string_lossy()) && !text.contains("file:") && !text.contains("pics"), "{text}");
             let doc = store.load(id).unwrap();
-            let assets = crate::store::Store::assets_in(&tmp.join("library"));
+            let assets = fdl_core::library_paths::assets_in(&tmp.join("library"));
             let pics: Vec<std::path::PathBuf> = doc.blocks.iter().filter_map(|b| match &b.kind { BlockKind::Image { src, .. } => Some(src.into()), _ => None }).collect();
             assert_eq!(pics.len(), names.len(), "{text}");
             assert!(pics.iter().all(|p| p.starts_with(&assets) && p.is_file()), "{pics:?}");
@@ -1220,7 +518,7 @@ mod tests {
         assert_eq!(failed, 0);
         let e = store.list().iter().find(|e| e.title == "Embeds").cloned().unwrap();
         let text = std::fs::read_to_string(store.file_path(&e.id).unwrap()).unwrap();
-        let assets = crate::store::Store::assets_in(&tmp.join("library"));
+        let assets = fdl_core::library_paths::assets_in(&tmp.join("library"));
         let doc = store.load(&e.id).unwrap();
         let pics: Vec<(std::path::PathBuf, Option<f32>)> = doc.blocks.iter().filter_map(|b| match &b.kind {
             BlockKind::Image { src, width, .. } => Some((std::path::PathBuf::from(src), *width)),
@@ -1522,7 +820,7 @@ mod tests {
     fn pictures_copied_in_keep_their_change_time() {
         let (tmp, from, _store) = places("pictures");
         // Into this library's assets, never the real library's (nor the global one in front).
-        let assets = crate::store::Store::assets_in(&tmp.join("library"));
+        let assets = fdl_core::library_paths::assets_in(&tmp.join("library"));
         let pic = from.join("photo.png");
         image::RgbImage::new(2, 2).save(&pic).unwrap();
         fdl_core::vfs::set_modified(&pic, THEN).unwrap();
@@ -1566,7 +864,7 @@ mod tests {
         for (k, text) in ["# Heading\n\n## Two #\n\nC# and F#; issue #12 and #34.\n", "A [link](http://x/#a#b), {curly}, {: not an attribute list}, ((parens)).\n\n- [ ] task\n\n```\n{: id=\"20240101120000-aaaaaaa\"}\n#code#\n```\n", "Text#with#hashes and ![pic](assets/none.png)\n"].iter().enumerate() {
             let path = from.join(format!("{k}.md"));
             aged(&path, text, THEN);
-            let (doc, _) = super::read_markdown(&path, None, &crate::store::Store::assets_in(&tmp.join("library"))).unwrap();
+            let (doc, _) = super::read_markdown(&path, None, &fdl_core::library_paths::assets_in(&tmp.join("library"))).unwrap();
             let plain = crate::markdown::parse_file(text, &k.to_string(), Some(&from));
             assert_eq!(crate::docxml::serialize(&doc), crate::docxml::serialize(&plain), "{text}");
         }

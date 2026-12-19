@@ -5,7 +5,7 @@
 //! Xiaolai when a board has CJK text Excalifont lacks (or copies a picture of
 //! it), a document font when the reader picks it.
 //!
-//! Each file is fetched with `curl`, as updates are (`update::curl_command`:
+//! Each file is fetched with `curl`, as updates are (`curl::curl_command`:
 //! HTTPS only, the system's proxy settings; on iOS, which can't run curl, the
 //! system's NSURLSession on the same terms: `url_session`), from
 //! `https://download.quiet.md/fonts/<name>`, a name that carries the file's
@@ -76,7 +76,7 @@ impl Entry {
         match self.class.as_str() { "hei" => Class::Hei, "song" => Class::Song, "kai" => Class::Kai, "yuan" => Class::Yuan, "mono" => Class::Mono, "latin-serif" => Class::LatinSerif, "latin-sans" => Class::LatinSans, _ => Class::Other }
     }
     pub fn size(&self) -> u64 { self.files.iter().map(|f| f.size).sum() }
-    pub fn name(&self) -> &str { if matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw) { &self.zh } else { &self.en } }
+    pub fn name(&self) -> &str { if matches!(crate::l10n::lang(), crate::l10n::Lang::Zh | crate::l10n::Lang::ZhTw) { &self.zh } else { &self.en } }
 }
 
 pub fn parse(json: &str) -> Result<Vec<Entry>, serde_json::Error> {
@@ -138,7 +138,10 @@ thread_local! {
 }
 
 /// Lets `want` report back to the app (main thread, at launch).
-pub fn init(cx: &gpui::App) { APP.with(|a| *a.borrow_mut() = Some(cx.to_async())); }
+pub fn init(cx: &gpui::App) {
+    APP.with(|a| *a.borrow_mut() = Some(cx.to_async()));
+    crate::fonts::set_loading(|family| by_family(family).is_some_and(|e| !registered(&e.id)));
+}
 
 fn override_url() -> Option<&'static str> {
     static U: OnceLock<Option<String>> = OnceLock::new();
@@ -362,7 +365,7 @@ fn download(f: &File, url: &str, path: &Path, testing: bool) -> Result<Vec<u8>, 
 fn fetch(url: &str, part: &Path, testing: bool) -> Result<(), String> {
     // curl gets no path: see update::fetch_package.
     let out = std::fs::File::create(part).map_err(|e| e.to_string())?;
-    let o = crate::update::curl_command(testing).args(["--max-time", "1800", url]).stdin(std::process::Stdio::null())
+    let o = crate::curl::curl_command(testing).args(["--max-time", "1800", url]).stdin(std::process::Stdio::null())
         .stdout(out).stderr(std::process::Stdio::piped()).output().map_err(|e| format!("curl: {e}"))?;
     if !o.status.success() { return Err(String::from_utf8_lossy(&o.stderr).trim().to_string()); }
     Ok(())

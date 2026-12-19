@@ -55,7 +55,7 @@ pub fn grid(shade: usize) -> Vec<&'static str> {
 
 /// Upstream's color names (`colors.*`), for tooltips.
 pub fn name(color: &str) -> &'static str {
-    use crate::settings::tr;
+    use crate::l10n::tr;
     let c = color.to_ascii_lowercase();
     if crate::board::utils::is_transparent(&c) { return tr("透明", "Transparent"); }
     if c == BLACK { return tr("黑", "Black"); }
@@ -77,4 +77,4 @@ pub fn name(color: &str) -> &'static str {
     }
 }
 
-fn color_name_custom() -> &'static str { crate::settings::tr("颜色", "Color") }
+fn color_name_custom() -> &'static str { crate::l10n::tr("颜色", "Color") }

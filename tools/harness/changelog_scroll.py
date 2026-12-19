@@ -6,7 +6,7 @@ Low Power Mode's budget. Now only the versions in and near the view are built, t
 their measured height (releases.rs), so a frame costs about the same however many are open.
 
 Opens the page at 1280×800 in English and Chinese, scrolls it with the newest version open, then
-with ten open, and fails when the second costs more than 2.5 times the first (before the change it
+with ten open (更早的版本 clicked once: the page lists five at first), and fails when the second costs more than 2.5 times the first (before the change it
 was over 4 times). Build with --release --features devtools, then run this file. FDL_BIN selects
 another build. Only a scratch library is used.
 """
@@ -31,7 +31,9 @@ for lang, (settings, page) in {"en": ("Settings", "Changelog"), "zh": ("设置",
     prefs = {"language": lang, "english": lang == "en"}
     (source / ".quiet" / "preferences.json").write_text(json.dumps(prefs))
     script = work / "script.txt"
+    # The page lists the newest five at first: down to 更早的版本 for five more, then back to the top.
     script.write_text(f"resize 1280 800\nwait 1500\nrow {settings}\nwait 900\nrow {page}\nwait 1200\n"
+        + "wheel 800 500 300\n" * 60 + "wait 600\nanchor changelog-older\nwait 600\n" + "wheel 800 500 -300\n" * 90 + "wait 600\n"
         "bench 60 wheel 800 500 40\nbench 60 wheel 800 500 -40\n"
         f"{clicks}wait 500\nshot open\nbench 300 wheel 800 500 40\nbench 300 wheel 800 500 -40\nquit\n")
     out = work / "run"

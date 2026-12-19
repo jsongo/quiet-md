@@ -11,12 +11,12 @@
 use super::ActionResult;
 use crate::board::app_state::AppState;
 use crate::board::binding::BindingHooks;
-use crate::board::consts::DEFAULT_GRID_SIZE;
+use crate::board_model::consts::DEFAULT_GRID_SIZE;
 use crate::board::duplicate::{DuplicateMode, duplicate_elements};
 use crate::board::fractional_index::sync_moved_indices;
 use crate::board::history::CaptureUpdateAction;
 use crate::board::selection::{SelectedOpts, get_selected_elements, get_selection_state_for_elements};
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 use rustc_hash::FxHashSet;
 
 /// `actionDuplicateSelection` (Cmd+D).

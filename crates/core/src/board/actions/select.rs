@@ -7,7 +7,7 @@ use crate::board::app_state::{ActiveTool, AppState, SelectedLinearElement, ToolT
 use crate::board::groups::{get_elements_in_group, select_groups_for_selected_elements};
 use crate::board::history::CaptureUpdateAction;
 use crate::board::selection::{SelectedOpts, get_selected_elements};
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `actionSelectAll` (Cmd+A): everything but bound text and locked elements,

@@ -31,77 +31,26 @@ Run `quiet version`. If it is not found, it ships inside the Quiet app:
 
 Then `quiet ls` lists the folders the app has open: you are set.
 
-## Commands
+## Then: `quiet skill`
 
-```
-quiet ls [FOLDER] [-r] [--kind doc|md|board|table]   what is there (no folder: the top folders)
-quiet find WORDS… [--in FOLDER]        documents holding every word, with matching blocks and refs
-quiet outline DOC                      headings with refs and sizes: read this before a long document
-quiet read DOC#REF --section           one section (refs look like #3~k7f2); the whole: quiet read DOC
-quiet blocks DOC --kind todo --undone  blocks by kind, text, state
-quiet new TITLE [--in FOLDER] --md '…' a new document from Markdown (--kind md|board|table)
-quiet insert DOC --end-of HEADING --md '…'   add to a section (or --after REF, --start, --end)
-quiet replace DOC#REF --section --md '…'     rewrite a block or a heading's section
-quiet set DOC#REF --text '…' | --done  change one block
-quiet run script.js                    a JavaScript script against `lib`: many steps, one transaction
-quiet folders add PATH                 put a folder in the app's sidebar (where it is); folders remove NAME
-quiet open DOC#REF                     show the user a document in the app, at that block
-```
+Run `quiet skill` and follow it. It prints the full guide (commands,
+addressing, 数据库, comments, the script API, pitfalls) for the `quiet` that is
+installed, so it always matches what that `quiet` can do; `quiet help
+COMMAND` shows one command. This needs quiet 0.2.13 or newer: if `quiet
+version` is older, or `quiet skill` is unknown, ask the user to update Quiet
+from https://quiet.md (`quiet` updates with the app) and read
+`references/guide.md` next to this file meanwhile.
 
-Paths start at a top folder's name (`Quiet.md/工作/周报`, extension optional);
-a title only one document has works too. New content is Markdown;
-`[[path or title]]` links another document. Reads print the document's
-**rev**: pass it back with `--expect-rev REV` when you write. Every write
-takes `--dry-run`. Use `quiet run` instead of many commands when the steps
-do not need your judgement in between.
+## Always
 
-**数据库.** Rows have ids (`r12`); values are text as the app shows them and
-are written as if pasted.
-
-```
-quiet table 书单                                      tables, views, fields and rows
-quiet table 书单 --view 在读 --where '评分 >= 8' --sort 评分:desc --fields 书名,评分
-quiet table 书单 --group 状态 --stats --as md         grouped, with each column's 统计
-quiet table add 书单 --set 书名=三体 --set 状态=在读
-quiet table update 书单 --where '状态 = 想读' --set 状态=在读 --dry-run
-quiet table delete 书单 r12
-quiet table field add 书单 评分 --type rating          fields, views, tables: quiet help table
-```
-
-**评论 (comments) and 批注.** The user selects words in Quiet and comments
-on them; you read the open comments, make the change each asks for, reply
-under your own name and resolve it:
-
-```
-quiet comments 周报                    open comments: id, the block ref, the words, every reply
-quiet comments --in 项目               every document's in a folder (none: the whole library); --status all
-quiet read 周报#2~xs96                 the block a comment is on (refs are in the listing)
-quiet comment reply 周报 cl9w7ikg5flx2 '已改：补上了延误原因' --author Claude
-quiet comment solve 周报 cl9w7ikg5flx2 --author Claude
-quiet comment 周报#2 '这个数字有出处吗？' --quote 两周 --author Claude   a comment of your own on those words
-```
-
-Always pass `--author` with your own name (Claude, Codex…), so the user can
-tell your replies from theirs. Read `references/guide.md`, "Comments", before
-working through someone's comments.
-
-For everything else (the script API, conditions and date ranges, boards,
-history, imports) read `references/guide.md` next to this file, or run
-`quiet guide`; `quiet help COMMAND` shows one command.
-
-## Working in someone's library
-
-These are the user's own notes; they may have the app open while you work.
-
-- Read before you write: `outline`, then only the sections you need.
-- Prefer adding over rewriting. Do not delete, move, rename, restore or
-  rewrite whole sections of existing documents unless the user asked for it.
-- For a change across several documents, or a large one, run it with
-  `--dry-run` first and show the user the diff when it is not clearly what they asked.
-- Put new documents where the user said; if they did not say, where related
-  documents are, and tell them where.
-- After writing, tell the user what changed: the paths, and what was added or changed.
-- If you got it wrong, undo it: `quiet history DOC`, then `quiet restore DOC 1`.
-- On `stale_ref`, `stale_rev` or `conflict` the document changed since you read
-  it (the user may be typing in it): read it again and redo the edit; never force it.
-- Never write the library's files directly, and leave its `.quiet/` folder alone.
+- Edit the library through `quiet`, never by writing its files; leave its
+  `.quiet/` folder alone.
+- Read before you write (`quiet outline`, then the sections you need), and
+  prefer adding over rewriting. Delete, move or rewrite whole sections only
+  when the user asked.
+- An edit is done only when `quiet` printed `saved … rev OLD → NEW` (or
+  `"committed": true` in `--json`). On `stale_ref`, `stale_rev` or `conflict`
+  the user changed the document meanwhile: read it again and redo the edit.
+- Pass `--author` with your own name (Claude, Codex…) on comments and replies.
+- `quiet open` shows the user a page without taking their keyboard; add
+  `--focus` only when they ask to switch to Quiet.

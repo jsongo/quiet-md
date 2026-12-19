@@ -128,8 +128,8 @@ impl Mirror {
         mounts.push(mount("/quiet-settings".into(), settings, false, MountKind::Settings));
         let (mut keys, mut owners) = (vec![], vec![]);
         for (k, p) in tops {
-            let mut mine = vec![k.clone(), fdl_core::store::library_key(p)];
-            let id = fs::read(p.join(fdl_core::store::INTERNAL).join("format.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["id"].as_str().map(str::to_string));
+            let mut mine = vec![k.clone(), fdl_core::api::util::app_dirs::library_key(p)];
+            let id = fs::read(p.join(fdl_core::api::library::library_paths::INTERNAL).join("format.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["id"].as_str().map(str::to_string));
             mine.extend(id.filter(|s| !s.is_empty()));
             keys.extend(mine.iter().cloned());
             owners.push((virt_of(p), mine));
@@ -213,7 +213,7 @@ impl Mirror {
     /// folders the library never goes into; in local data, only these folders' own files.
     fn listed(&self, m: &Mount, rel: &str, name: &str, dir: bool, beside: &[String]) -> bool {
         match m.kind {
-            MountKind::Top => !dir || name == fdl_core::store::INTERNAL || !fdl_core::shown::skips_dir(name, rel.rsplit('/').nth(1).unwrap_or(""), beside),
+            MountKind::Top => !dir || name == fdl_core::api::library::library_paths::INTERNAL || !fdl_core::api::library::shown::skips_dir(name, rel.rsplit('/').nth(1).unwrap_or(""), beside),
             MountKind::Local => match rel.split_once('/') {
                 None => !dir || name == "libraries" || name == "locks",
                 Some((top, rest)) => (top == "libraries" || top == "locks") && !rest.contains('/') && self.keys.iter().any(|k| rest.starts_with(&format!("{k}."))),
@@ -541,7 +541,7 @@ impl Mirror {
             self.settle(&mut st);
             let name = p.rsplit('/').next().unwrap_or("");
             for (top, names) in &self.owners {
-                if names.iter().any(|k| name.starts_with(&format!("{k}."))) { self.apply(&mut st, Some(&format!("{top}/{}", fdl_core::store::INTERNAL)), None); }
+                if names.iter().any(|k| name.starts_with(&format!("{k}."))) { self.apply(&mut st, Some(&format!("{top}/{}", fdl_core::api::library::library_paths::INTERNAL)), None); }
             }
         } else {
             // forgotten before the look: what the watcher notes during it is looked at again
@@ -596,7 +596,7 @@ mod tests {
     /// with files in it, a removed one; nothing in a folder a library never goes into.
     #[test]
     fn watched_changes_reach_clients() {
-        let d = fdl_core::vfs::TestDir::new("quiet-mirror-test");
+        let d = fdl_core::api::util::vfs::TestDir::new("quiet-mirror-test");
         let top = d.join("top");
         fs::create_dir_all(top.join("old")).unwrap();
         fs::write(top.join("a.md"), "a").unwrap();
@@ -629,7 +629,7 @@ mod tests {
     /// tells it (a fixed 25 ms was too short about once in a hundred on a busy Mac); the marks are never listed or left.
     #[test]
     fn a_lock_sees_what_came_before_it() {
-        let d = fdl_core::vfs::TestDir::new("quiet-mirror-lock");
+        let d = fdl_core::api::util::vfs::TestDir::new("quiet-mirror-lock");
         let top = d.join("top");
         for i in 0..20 { fs::create_dir_all(top.join(format!("f{i}"))).unwrap(); }
         let m = Mirror::new(&[("k".into(), top.clone())], d.join("local"), d.join("settings"));
@@ -652,7 +652,7 @@ mod tests {
     /// mark can say all came (`one_queue`): Windows keeps the 25 ms and nothing more.
     #[test]
     fn a_silent_watcher_costs_a_whole_look() {
-        let d = fdl_core::vfs::TestDir::new("quiet-mirror-silent");
+        let d = fdl_core::api::util::vfs::TestDir::new("quiet-mirror-silent");
         let top = d.join("top");
         fs::create_dir_all(&top).unwrap();
         let m = Mirror::new(&[("k".into(), top.clone())], d.join("local"), d.join("settings"));

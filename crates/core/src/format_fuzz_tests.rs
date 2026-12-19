@@ -132,11 +132,11 @@ impl Gen<'_> {
                 view: *rng.pick(&[FileView::Card, FileView::Preview]) }), RichText::default()),
             15 => {
                 let json = r#"{"elements":[{"id":"r1","type":"rectangle","x":0,"y":0,"width":100,"height":50,"seed":1},{"id":"t1","type":"text","x":10,"y":10,"width":40,"height":25,"seed":2,"text":"画 & <x>","originalText":"画 & <x>","fontSize":20,"fontFamily":5}]}"#;
-                let bd = if rng.chance(50) { Default::default() } else { crate::whiteboard::Board::from_scene(json, (100 + rng.below(400)) as f32).unwrap() };
+                let bd = if rng.chance(50) { Default::default() } else { crate::board_model::Board::from_scene(json, (100 + rng.below(400)) as f32).unwrap() };
                 Block::new(BlockKind::Board(std::sync::Arc::new(bd)), RichText::default())
             }
             16 => {
-                let mut t = crate::table::TableRef::new(*rng.pick(&[".assets/3f2a.sqlite", "数据/表 & 1.sqlite"]));
+                let mut t = crate::table_model::TableRef::new(*rng.pick(&[".assets/3f2a.sqlite", "数据/表 & 1.sqlite"]));
                 (t.table, t.view, t.height, t.width) = (rng.chance(50).then(|| "任务".into()), rng.chance(50).then(|| "看板 & <1>".into()), (100 + rng.below(600)) as f32, rng.chance(30).then_some(960.));
                 Block::new(BlockKind::DataTable(t), RichText::default())
             }
@@ -208,7 +208,7 @@ impl Gen<'_> {
 }
 
 /// A random document that keeps the model's invariants (the edit fuzzer's checks).
-fn random_doc(rng: &mut Rng) -> Document {
+pub(crate) fn random_doc(rng: &mut Rng) -> Document {
     let title = rich(rng, false);
     let mut title = RichText::plain(title.plain_text().replace(['\n', '\u{FFFC}'], ""));
     if rng.chance(20) { title = RichText::default() }
@@ -381,11 +381,13 @@ fn random_documents_round_trip_docxml() {
 
 /// What a Markdown file can't hold and keeps as words, which may take more than one round to
 /// settle: a paragraph's or heading's indented blocks (losses() says so), an equation right
-/// next to a word or another (`a$x$`, `$x$$y$`, which no reader takes for one, money being
-/// written so).
+/// next to a word, another or an object written as words (`a$x$`, `$x$$y$`, `$x$2025年…`, which
+/// no reader takes for one, money being written so).
 fn lossy(blocks: &[Block]) -> bool {
+    // (a neighbour that is an object, another equation or a date written as `2025年…`, is no boundary either)
+    let edge = |c: Option<char>| c != Some('\u{fffc}') && crate::paste::math_boundary(c);
     let glued = |t: &RichText| t.spans().any(|(r, m)| m.inline.as_ref().and_then(Inline::equation).is_some()
-        && (t.text[r.clone()].chars().count() > 1 || !(crate::paste::math_boundary(t.text[..r.start].chars().last()) && crate::paste::math_boundary(t.text[r.end..].chars().next()))));
+        && (t.text[r.clone()].chars().count() > 1 || !(edge(t.text[..r.start].chars().last()) && edge(t.text[r.end..].chars().next()))));
     blocks.iter().any(|b| matches!(b.kind, BlockKind::Text | BlockKind::Heading { .. }) && !b.children.is_empty() || glued(&b.text) || lossy(&b.children)
         || matches!(&b.kind, BlockKind::Table(t) if t.rows.iter().flatten().any(|c| lossy(&c.blocks))))
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::library_files::skipped_dir;
 use crate::remote::FakeRemote;
 use std::cell::RefCell;
 
@@ -1070,7 +1071,7 @@ fn an_agents_files_are_named_in_the_commit() {
     let lib = format!("lib-{}", uuid::Uuid::new_v4().simple());
     a.write(".quiet/format.json", &format!("{{\"format\":6,\"id\":\"{lib}\"}}"));
     a.sync(&r);
-    crate::writers::watch(&a.root, &lib);
+    crate::journal::watch(&a.root, &lib);
     crate::provenance::as_actor(crate::provenance::Actor::new(crate::provenance::ActorKind::Cli, "Claude Code"), || {
         a.write("周报.xml", "1");
         a.write("计划.xml", "1");
@@ -1200,4 +1201,37 @@ fn a_left_out_file_removed_there_is_forgotten() {
     let out = b.cloud_sync(&faulty, &RefCell::new(vec![]), false).unwrap();
     assert!(out.missing.is_empty() && b.state().missing.is_empty());
     assert_eq!(b.files(), a.files());
+}
+
+/// 文件的软链接 (`store::links`): synced as the file it points to, and what comes from the remote
+/// goes into that file with the link left a link; a link to a folder, one whose file is gone,
+/// and one in `.quiet` are not sent.
+#[cfg(unix)]
+#[test]
+fn file_links_sync_as_their_files_and_stay_links() {
+    use std::os::unix::fs::symlink;
+    let lib = temp("links");
+    let out = temp("links-out");
+    vfs::write(out.join("CLAUDE.md"), "说明").unwrap();
+    vfs::create_dir_all(out.join("repo")).unwrap();
+    vfs::write(out.join("repo/inner.md"), "里面").unwrap();
+    vfs::create_dir_all(lib.join("汇总 › 指示")).unwrap();
+    vfs::create_dir_all(lib.join(".quiet/trash")).unwrap();
+    symlink(out.join("CLAUDE.md"), lib.join("汇总 › 指示/全局.md")).unwrap();
+    symlink(out.join("repo"), lib.join("仓库")).unwrap();
+    symlink(out.join("gone.md"), lib.join("失效.md")).unwrap();
+    symlink(out.join("CLAUDE.md"), lib.join(".quiet/trash/x.md")).unwrap();
+    let dir = Dir(lib.to_path_buf());
+    let files: Vec<String> = dir.list().unwrap().into_iter().map(|f| f.path).collect();
+    assert!(files.contains(&"汇总 › 指示/全局.md".to_string()), "{files:?}");
+    assert!(!files.iter().any(|f| f.contains("仓库") || f.contains("失效") || f.starts_with(".quiet/trash")), "{files:?}");
+    assert_eq!(dir.read("汇总 › 指示/全局.md").unwrap(), "说明".as_bytes());
+    dir.write("汇总 › 指示/全局.md", "从别的设备来".as_bytes()).unwrap();
+    assert!(crate::links::is_link(&lib.join("汇总 › 指示/全局.md")));
+    assert_eq!(vfs::read_to_string(out.join("CLAUDE.md")).unwrap(), "从别的设备来");
+    // removed on another device: the link goes, its file stays
+    dir.remove("汇总 › 指示/全局.md").unwrap();
+    assert!(!lib.join("汇总 › 指示/全局.md").fs_symlink_metadata().is_ok() && out.join("CLAUDE.md").fs_is_file());
+    // a link whose file is gone is not written over with a file of its own
+    assert!(dir.write("失效.md", b"x").is_err() && crate::links::is_link(&lib.join("失效.md")));
 }

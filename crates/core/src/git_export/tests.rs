@@ -12,7 +12,7 @@ impl Fake {
     }
 }
 
-fn sha(b: &[u8]) -> String { crate::sync_base::blob_sha(b) }
+fn sha(b: &[u8]) -> String { crate::hash::blob_sha(b) }
 
 impl Source for Fake {
     fn commits(&self) -> Result<Vec<Commit>> { Ok(self.commits.borrow().iter().map(|c| c.0.clone()).collect()) }

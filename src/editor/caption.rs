@@ -3,9 +3,9 @@
 //! with the document (undo, other edits) while it isn't being typed in.
 
 use super::core::{self, Pos};
-use super::math;
+use crate::rich_text::math;
 use super::table::{CellSel, CellSelKind};
-use super::text::{RichTextElement, TextSpec};
+use crate::rich_text::text::{RichTextElement, TextSpec};
 use super::view::{Editor, EditorEvent};
 use crate::input::{TextField, TextFieldEvent};
 use crate::model::{Align, Block, BlockId, BlockKind, InlineKind, Marks, RichText};
@@ -21,7 +21,7 @@ pub fn code_name(caption: Option<&str>, lang: &str) -> String {
     match caption {
         Some(c) => c.to_string(),
         None if !lang.trim().is_empty() && lang != fdl_core::lang::PLAIN => lang.to_string(),
-        None => crate::settings::text(CODE_CAPTION).into(),
+        None => crate::l10n::text(CODE_CAPTION).into(),
     }
 }
 
@@ -36,7 +36,7 @@ pub(super) enum CaptionKind {
 
 /// The placeholder of an empty table caption.
 pub(super) fn table_caption_placeholder() -> &'static str {
-    crate::settings::tr("输入表格标题", "Table caption")
+    crate::l10n::tr("输入表格标题", "Table caption")
 }
 
 /// The text a caption field shows for a block, if the block has one.
@@ -151,6 +151,7 @@ fn caption_label(id: BlockId, text: &str) -> RichTextElement {
         line_select: false,
         highlight: None,
         found: vec![],
+        kept: vec![],
         spelling: vec![],
         comments: vec![],
         eq_counter: 0,
@@ -386,8 +387,8 @@ mod tests {
         assert_eq!(rich.text, "图 1 \u{fffc} 示意");
         assert!(rich.runs.iter().map(|r| r.len).sum::<usize>() == rich.text.len());
         // KaTeX 拒绝的公式保留源码显示，不进入公式排版。
-        assert!(!super::math::valid("x^"));
-        assert!(super::math::valid("x^2"));
+        assert!(!crate::rich_text::math::valid("x^"));
+        assert!(crate::rich_text::math::valid("x^2"));
     }
 
     #[test]

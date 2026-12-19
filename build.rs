@@ -7,29 +7,8 @@ use std::path::Path;
 // The interface's other languages (src/l10n/): compiled in everywhere but the web, where each is a
 // file of its own beside the page, fetched for the language in use (src/l10n.rs `load`).
 #[allow(dead_code)]
-#[path = "src/l10n/zh_tw.rs"]
-mod zh_tw;
-#[allow(dead_code)]
-#[path = "src/l10n/ja.rs"]
-mod ja;
-#[allow(dead_code)]
-#[path = "src/l10n/ko.rs"]
-mod ko;
-#[allow(dead_code)]
-#[path = "src/l10n/fr.rs"]
-mod fr;
-#[allow(dead_code)]
-#[path = "src/l10n/es.rs"]
-mod es;
-#[allow(dead_code)]
-#[path = "src/l10n/ar.rs"]
-mod ar;
-#[allow(dead_code)]
-#[path = "src/l10n/tr.rs"]
-mod tr;
-#[allow(dead_code)]
-#[path = "src/l10n/vi.rs"]
-mod vi;
+#[path = "src/l10n/strings/mod.rs"]
+mod strings;
 
 fn main() {
     // `cfg(mobile)`: a phone or tablet build (iOS, Android), for what both have in common.
@@ -64,7 +43,7 @@ fn main() {
     if web { guides_bundle(words, &pictures); }
     embed("assets", "assets.rs", &skip, late, pictures);
     println!("cargo:rerun-if-changed=src/l10n");
-    if web { languages(&[("zh-TW", zh_tw::STRINGS), ("ja", ja::STRINGS), ("ko", ko::STRINGS), ("fr", fr::STRINGS), ("es", es::STRINGS), ("ar", ar::STRINGS), ("tr", tr::STRINGS), ("vi", vi::STRINGS)]); }
+    if web { let lists: Vec<(&str, Vec<(&str, &str)>)> = strings::LANGS.iter().enumerate().map(|(i, code)| (*code, strings::of(i).collect())).collect(); languages(&lists.iter().map(|(c, l)| (*c, l.as_slice())).collect::<Vec<_>>()); }
     // rc.exe comes with the MSVC toolchain; the windows-gnu target is only type-checked (CI's quick job), never shipped.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") { windows_resources(); }
 }
@@ -144,7 +123,7 @@ fn embed(source: &str, output: &str, skip: &[&str], late: &[&str], extra_late: V
     }
     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     // Beside the binary too (target/<target>/<profile>/), where web/build.sh picks it up.
-    if !later.is_empty() && let Some(dir) = out_dir.ancestors().nth(3) { std::fs::write(dir.join("assets-late.bin"), &bundle).unwrap(); }
+    if !later.is_empty() && let Some(dir) = beside_binary() { std::fs::write(dir.join("assets-late.bin"), &bundle).unwrap(); }
     std::fs::write(out_dir.join("assets-late.bin"), bundle).unwrap();
     let mut out = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
     for (rel, abs) in files {
@@ -155,11 +134,18 @@ fn embed(source: &str, output: &str, skip: &[&str], late: &[&str], extra_late: V
     std::fs::write(dest, out).unwrap();
 }
 
+/// Where the binary goes (target/<target>/<profile>/): the parent of the `build` folder that holds
+/// OUT_DIR, `build/<pkg>-<hash>/out` before Cargo 1.100 and `build/<pkg>/<hash>/out` from it.
+fn beside_binary() -> Option<std::path::PathBuf> {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    out.ancestors().find(|p| p.file_name().is_some_and(|n| n == "build")).and_then(Path::parent).map(Path::to_path_buf)
+}
+
 /// `guides.bin` beside the binary (web/build.sh copies it): the guides' words, as assets-late.bin is laid
 /// out, and `guides/.late`, a line per picture that comes in assets-late.bin, `<path>\t<width>\t<height>`
 /// (sizes empty for one not a PNG or JPEG), so a guide shows each at its size before it is here.
 fn guides_bundle(words: Vec<(String, String)>, pictures: &[(String, String)]) {
-    let Some(dir) = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).ancestors().nth(3).map(Path::to_path_buf) else { return };
+    let Some(dir) = beside_binary() else { return };
     let mut late = String::new();
     for (rel, abs) in pictures {
         let (w, h) = pixel_size(&std::fs::read(abs).unwrap()).map_or((String::new(), String::new()), |(w, h)| (w.to_string(), h.to_string()));
@@ -193,7 +179,7 @@ fn pixel_size(b: &[u8]) -> Option<(u32, u32)> {
 
 /// `l10n-<code>.bin` beside the binary (web/build.sh copies them), as src/l10n.rs reads them.
 fn languages(tables: &[(&str, &[(&str, &str)])]) {
-    let Some(dir) = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).ancestors().nth(3).map(Path::to_path_buf) else { return };
+    let Some(dir) = beside_binary() else { return };
     for (code, strings) in tables {
         let mut b = vec![];
         for s in strings.iter().flat_map(|(k, v)| [k, v]) { b.extend((s.len() as u32).to_le_bytes()); b.extend(s.as_bytes()); }

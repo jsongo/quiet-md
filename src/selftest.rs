@@ -13,15 +13,14 @@
 //! time; a failed scenario adds a PNG of the window beside it. Exit code 0
 //! means everything passed.
 
-use crate::app::{View, Workspace};
+use crate::app::Workspace; use crate::shell::View;
 use gpui::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 use web_time::Instant;
 
-const PHASE_ENV: &str = "QUIET_MD_SELF_TEST";
+use crate::devtools::SELFTEST_PHASE_ENV as PHASE_ENV;
 const DIR_ENV: &str = "QUIET_MD_SELF_TEST_DIR";
 /// Seconds one launch may take before it counts as hung (default 180).
 const TIMEOUT_ENV: &str = "QUIET_MD_SELF_TEST_TIMEOUT";
@@ -32,11 +31,8 @@ const BODY: &str = "Quick brown fox 敏捷的狐狸 selftestneedle";
 /// What 复制为 Markdown makes of that document.
 const MARKDOWN: &str = "# Self-test 自检\n\nQuick brown fox 敏捷的狐狸 selftestneedle\n";
 
-/// This run's launch (1 or 2), when it is one.
-fn phase() -> Option<u8> {
-    static PHASE: OnceLock<Option<u8>> = OnceLock::new();
-    *PHASE.get_or_init(|| std::env::var(PHASE_ENV).ok().and_then(|p| p.parse().ok()).filter(|p| (1..=2).contains(p)))
-}
+/// This run's launch (1 or 2), when it is one (read where scripts are told apart: `devtools`).
+fn phase() -> Option<u8> { crate::devtools::selftest_phase() }
 
 /// A self-test launch: like a scripted run, other apps, dialogs, the
 /// global shortcut and the real updater stay out of it.
@@ -224,7 +220,7 @@ impl Run {
             self.draw();
             if Instant::now() > end {
                 // What the window said went wrong, if it did.
-                let said = self.ws(|w, _, _| match &w.status { crate::app::SaveStatus::Failed(m) => format!(" ({m})"), _ => String::new() }).unwrap_or_default();
+                let said = self.ws(|w, _, _| match &w.status { crate::shell::SaveStatus::Failed(m) => format!(" ({m})"), _ => String::new() }).unwrap_or_default();
                 return Err(format!("timed out after {secs}s waiting for {what}{said}"))
             }
             self.cx.background_executor().timer(Duration::from_millis(20)).await;
@@ -335,7 +331,7 @@ impl Run {
         for q in ["selftestneedle", "敏捷的狐狸"] {
             self.ws(move |w, window, cx| { w.open_search(window, cx); w.search.update(cx, |s, cx| s.set_text(q, cx)); })?;
             let d = doc.clone();
-            self.until(&format!("a hit for {q}"), 5, move |w, _, cx| w.search_results(cx).iter().any(|e| e.id == d)).await?;
+            self.until(&format!("a hit for {q}"), 5, move |w, _, cx| w.search_dlg.read(cx).search_results(cx).iter().any(|e| e.id == d)).await?;
             self.ws(|w, window, cx| w.close_search(window, cx))?;
         }
         Ok(())

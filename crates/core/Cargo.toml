@@ -2,7 +2,7 @@
 # disk, import and export. No GPUI, so it builds and tests on its own.
 [package]
 name = "fdl_core"
-version = "0.2.12"
+version = "0.2.13"
 edition = "2024"
 description = "The document engine behind Quiet.md: model, DocxXML, editing core, library"
 license = "MIT"
@@ -14,6 +14,17 @@ authors = ["s1dashu"]
 # build, which fetches crates/web-parts for it the first time a page has a diagram.
 default = ["mermaid"]
 mermaid = ["dep:pele-rs"]
+# 数据表 in the web client (webapp/packages/table): `table::sqlite` on SQLite compiled to wasm
+# (sqlite-wasm-rs), its files in the library's own file system (`table::sqlite_vfs`).
+web-sqlite = ["dep:rusqlite", "dep:sqlite-wasm-rs"]
+# What the tests make end-to-end encrypted libraries with, as 0.2.8–0.2.13 did (the keys set up, a
+# folder encrypted): for the web client's tests of making them plaintext. Goes with the migration.
+e2ee-fixtures = []
+
+# Needs the fixtures that make an encrypted library (`--features e2ee-fixtures`).
+[[test]]
+name = "cloud_decrypt_staging"
+required-features = ["e2ee-fixtures"]
 
 [dependencies]
 anyhow = "1.0.104"
@@ -47,9 +58,6 @@ sha3 = "0.10"
 x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
 ed25519-dalek = { version = "2", features = ["zeroize"] }
 ml-kem = { version = "0.2", features = ["deterministic", "zeroize"] }
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
-spake2 = { version = "0.4", default-features = false }
-rand_core = "0.6"
 bip39 = { version = "2", default-features = false, features = ["std", "chinese-simplified"] }
 zeroize = "1"
 getrandom = "0.3"
@@ -87,8 +95,8 @@ sha2 = "0.10.9"
 
 # file_ids: a file's NTFS index (GetFileInformationByHandle), what an inode is elsewhere.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp"] }
-# Which agent runs the CLI: the processes above it (`provenance::ancestors`).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+# Which agent runs the CLI: the processes above it (`provenance::ancestors`); whether an app runs (`control`).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
@@ -96,6 +104,8 @@ libc = "0.2"
 uuid = { version = "1.28.0", features = ["v4", "js"] }
 js-sys = "0.3"
 getrandom = { version = "0.3", features = ["wasm_js"] }
+rusqlite = { version = "0.43", optional = true }
+sqlite-wasm-rs = { version = "0.6.3", optional = true, features = ["wasm-bindgen"] }
 
 [lints]
 workspace = true

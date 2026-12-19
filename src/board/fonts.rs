@@ -187,7 +187,7 @@ mod tests {
     /// CJK takes Xiaolai's full-width glyphs.
     #[test]
     fn fonts_register_and_measure() {
-        let ts = std::rc::Rc::new(gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(Arc::new(gpui_apple::AppleTextSystem::new())))));
+        let ts = std::rc::Rc::new(gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new())))));
         ts.add_fonts(BUNDLED.iter().map(|b| Cow::Borrowed(bytes(b.0).unwrap())).collect()).unwrap();
         XIAOLAI_ADDED.with(|a| a.set(true));
         let m = super::super::render::GpuiMeasure(ts.clone());

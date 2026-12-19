@@ -80,7 +80,7 @@ by `scripts/publish-web-panel.sh` to download.quiet.md, whenever the panel shoul
 - `web-panel/<channel>.json` and its `.minisig`: which build `quiet` takes (cached 5 minutes). The channel is
   `a<API>-f<FORMAT>`: `API` in `crates/cli/src/panel/mod.rs` (what the web build and this server agree on: the
   routes below, `/boot`, the page's globals; raise it when an older side would misread the newer) and the
-  library format, `store::FORMAT`. A build must work with every `quiet` of its channel; a `quiet` takes the
+  library format, `library_paths::FORMAT`. A build must work with every `quiet` of its channel; a `quiet` takes the
   newest build of its own, so the panel improves without a release, and a release that raises either number
   needs a build published first (`scripts/publish-downloads.sh` refuses to go on without one). The list
   (`web/manifest.py`) gives `channel`, `build`, `version`, `commit`, `files` (path → SHA-256; plain relative
@@ -209,36 +209,39 @@ and gives the app `window.quietHost`:
 
 | `window.quietHost.…` | host call |
 |---|---|
-| `draft(blocks)` | `blocks` is JSON `[{ text, title? }]`. `ui/message` `{ role: "user", content: [{ type: "text", text, _meta?: { "openai/title": title } }], _meta: { "openai/message": { send: false } } }`: into the composer, not sent. A titled block is one removable label in the composer (the spec's "Titles": untitled text is typed text): 问 Codex sends the quote as one labelled item (`Quiet · 周报 #3`), 批注 the quote's item and then the note as untitled text. Only when the host says it drafts (`hostCapabilities.experimental["openai/message"]`, or a Codex / ChatGPT `hostInfo.name`); else it returns false and sends nothing (a host without the extension would send it) |
+| `draft(blocks)` | `blocks` is JSON `[{ text, title? }]`. `ui/message` `{ role: "user", content: [{ type: "text", text, _meta?: { "openai/title": title } }], _meta: { "openai/message": { send: false } } }`: into the composer, not sent. A titled block is one removable label in the composer (the spec's "Titles": untitled text is typed text); the app no longer calls it (问 Codex went, the user 2026-12-14: what is selected is the context as it is made). Only when the host says it drafts (`hostCapabilities.experimental["openai/message"]`, or a Codex / ChatGPT `hostInfo.name`); else it returns false and sends nothing (a host without the extension would send it) |
 | `send(blocks)` | the same with `send: true` (the default), sent |
-| `context(blocks)` | `ui/update-model-context` `{ content: [{ type: "text", text, _meta: { "openai/title": title, "openai/group": { title } } }] }`: which document is open, under its own label (`Quiet：周报`, not the default "Context" group), never the selection; each call replaces the last (the host may hold it until the user's next message) |
+| `context(blocks)` | `ui/update-model-context` `{ content: [{ type: "text", text, _meta: { "openai/title": title, "openai/group": { title } } }] }`: the open document under its own label (not the default "Context" group), `Quiet：周报`, then each passage attached, one chip each: text by its start on one line (40 characters at most, `…` when cut; the host's chip cuts it shorter), a table's rows `书单 · 2 行`, a board's elements `草图 · 3 个元素`; each call replaces the last (the host may hold it until the user's next message) |
 | `openApp(target)` | `tools/call` `{ name: "open_in_quiet", arguments: { path: target } }` |
 | `available()` | whether a host answered `ui/initialize` |
 
 Each returns whether it was sent; answers are not waited for. The app calls them through
-`src/agent_panel.rs` (`available`, `draft`, `send`, `context`; no-ops off the panel), which
+`src/agent_panel.rs` (`available`, `send`, `context`; no-ops off the panel), which
 also sets `window.quietPanel = { open(target), theme("light" | "dark") }`: `open` takes a `quietmd://`
 link or a document path as the CLI takes it (`工作/周报`, `工作/周报#3~k7f2`, a title) and goes through
 the app's own link handling (`Workspace::open_link`); the page queues both until `quietPanel` is there.
 
 What the app does with them, in the panel only (`agent_panel::available()`; the desktop draws none of it):
 
-- **Model context**, every 700 ms when it changed: `Quiet：<title>`, the document's CLI path, the
-  selected blocks' refs (`#3~k7f2`) and the selected text (up to 2000 characters, as a blockquote).
-- **问 Codex** (selection toolbar): a draft with a line naming the document, the selection as a
-  blockquote and `位置：<path>#<ref>`.
-- **批注** (selection toolbar): a box under the selection; Enter drafts
-  `在 <path>#<ref> 处：<note>` / `原文：> …` / `（用 quiet CLI 定位并修改）`. It is an instruction for the
-  agent, not a stored comment: nothing is written to the document or beside it.
+- **Model context**, every 700 ms when it changed: the open document's title and CLI path, then what
+  is attached. There is no button to ask (问 Codex went, the user 2026-12-14): what is selected goes
+  along as it is selected (设置 › 编辑 › 划选自动作为上下文, on by default, only in the panel; the first
+  selection says so once).
+  - A plain selection replaces what was attached; with ⌘ (Ctrl elsewhere) held it adds a passage; a
+    click elsewhere or Esc lets it all go. Passages kept by ⌘ are tinted in the page (the selection's
+    tint, half as strong). While the host has the focus (the user writing in its composer) nothing
+    changes.
+  - **Text**: up to 1200 characters as a blockquote and where it is (`位置：工作/周报#3~k7f2`); its chip
+    is the selection's start (user, 2026-12-16).
+  - **数据表**: ticked rows, or columns, or two cells or more: the picked columns and rows as a Markdown
+    table (at most 50 rows, cells cut at 200 characters) and `位置：<path>[#<block ref>] · 表「<table>」·
+    行 r12、r15` (row ids as `quiet table` takes them); chip `<table> · <n> 行`.
+  - **画板**: the elements selected, their words as a blockquote (texts, labels bound to shapes, frame
+    names), then a line for each: its kind, its id in backticks, its words (at most 50), and
+    `位置：<path>[#<block ref>] · 元素 <id>、…` for `quiet board`; chip `<title> · <n> 个元素`.
+  - **Claude** shows none of the model context, so the panel's foot says 已附给 Claude：N 段; a click
+    lists the passages, each with × to let it go, and 全部清除. Codex shows the chips on its composer.
 - **数据表**: open and edited as on the desktop, the server doing the SQLite work (HTTP, "数据表").
-- **问 Codex from a 数据表**: ticked rows (the bar for them ends in it), or two or more cells, or columns
-  (a bar of their own: 已选 6 个单元格 | 问 Codex). One titled item, `Quiet · <table> · <n> 行`: the
-  picked columns and rows as a Markdown table (at most 50 rows, cells cut at 200 characters) and
-  `位置：<path>[#<block ref>] · 表「<table>」· 行 r12、r15` (row ids as `quiet table` takes them).
-- **问 Codex from a 画板**: elements selected, a bar beside help. One titled item,
-  `Quiet · <title> · <n> 个元素`: the elements' words as a blockquote (texts, labels bound to shapes,
-  frame names), then a line for each: its kind, its id in backticks, its words (at most 50), and
-  `位置：<path>[#<block ref>] · 元素 <id>、…` for `quiet board`.
 
 ## Codex extensions (from the spec)
 

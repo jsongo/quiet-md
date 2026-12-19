@@ -20,7 +20,7 @@ pub enum Job {
 /// Lays out `html` and runs the job; `Ok(false)` when the user cancelled
 /// the print panel. With 编辑 › 页码 on, each page has its number at the bottom centre (#689).
 pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut AsyncApp) -> Result<bool, String> {
-    let numbers = crate::settings::prefs().page_numbers;
+    let numbers = crate::prefs::prefs().page_numbers;
     #[cfg(target_os = "macos")]
     {
         native::run(html, title, job, numbers, parent, cx).await
@@ -34,18 +34,7 @@ pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (html, title, job, numbers, parent, cx);
-        Err(crate::settings::tr("打印和导出 PDF 需要 macOS 或 Windows", "Printing and PDF export need macOS or Windows").into())
-    }
-}
-
-/// The GPUI window's native handle: its NSView on macOS (the print panel
-/// opens as its sheet), its HWND on Windows (owner of the print dialog).
-pub fn parent_of(window: &Window) -> usize {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()) {
-        Some(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr() as usize,
-        Some(RawWindowHandle::Win32(h)) => h.hwnd.get() as usize,
-        _ => 0,
+        Err(crate::l10n::tr("打印和导出 PDF 需要 macOS 或 Windows", "Printing and PDF export need macOS or Windows").into())
     }
 }
 
@@ -213,7 +202,7 @@ pub(crate) mod native {
     pub async fn run(html: String, title: String, job: Job, numbers: bool, ns_view: usize, cx: &mut AsyncApp) -> Result<bool, String> {
         if !numbers { return lay_out(html, title, job, ns_view, cx).await }
         let print = matches!(job, Job::Print);
-        let fail = || crate::settings::text(if print { "打印失败，请重试" } else { "导出失败，请重试" }).to_string();
+        let fail = || crate::l10n::text(if print { "打印失败，请重试" } else { "导出失败，请重试" }).to_string();
         let temp = |s: &str| fdl_core::vfs::temp_dir().join(format!("quiet-md-print-{}-{s}.pdf", fdl_core::vfs::process_id()));
         let (bare, numbered) = (temp("bare"), temp("numbered"));
         let to = match &job { Job::Pdf(path) => path.clone(), Job::Print => numbered.clone() };
@@ -239,7 +228,7 @@ pub(crate) mod native {
             }
             if started.elapsed() > LOAD_TIMEOUT {
                 cleanup();
-                return Err(crate::settings::text("打印超时，请稍后重试").into());
+                return Err(crate::l10n::text("打印超时，请稍后重试").into());
             }
         }
         // Let images decode and the page settle before it is paginated.
@@ -288,7 +277,7 @@ pub(crate) mod native {
             let doc: *mut Object = msg_send![doc, initWithURL: url];
             if doc.is_null() || ns_view == 0 {
                 if !doc.is_null() { let _: () = msg_send![doc, release]; }
-                return Err(crate::settings::text("打印失败，请重试").into());
+                return Err(crate::l10n::text("打印失败，请重试").into());
             }
             let shared: *mut Object = msg_send![class!(NSPrintInfo), sharedPrintInfo];
             let info: *mut Object = msg_send![shared, copy];
@@ -303,7 +292,7 @@ pub(crate) mod native {
             let _: () = msg_send![info, release];
             if op.is_null() {
                 let _: () = msg_send![doc, release];
-                return Err(crate::settings::text("打印失败，请重试").into());
+                return Err(crate::l10n::text("打印失败，请重试").into());
             }
             let _: () = msg_send![op, setShowsPrintPanel: YES];
             let _: () = msg_send![op, setShowsProgressPanel: NO];
@@ -554,7 +543,7 @@ pub(crate) mod webview2 {
                 }
             }
         }
-        shown.map_err(|_| crate::settings::text("打印失败，请重试").to_string())?;
+        shown.map_err(|_| crate::l10n::text("打印失败，请重试").to_string())?;
         Ok(choice)
     }
 
@@ -576,7 +565,7 @@ pub(crate) mod webview2 {
         let _ = title; // WebView2 names the print job after the page's <title>.
         let owner = HWND(parent as *mut std::ffi::c_void);
         let print = matches!(job, Job::Print);
-        let fail = || crate::settings::text(if print { "打印失败，请重试" } else { "导出失败，请重试" }).to_string();
+        let fail = || crate::l10n::text(if print { "打印失败，请重试" } else { "导出失败，请重试" }).to_string();
         // Ask first, so cancelling never starts a browser process.
         let choice = match job {
             Job::Print => match ask_printer(owner)? {
@@ -630,7 +619,7 @@ pub(crate) mod webview2 {
                 })),
             )
         };
-        let missing = || Some(crate::settings::text("需要 Microsoft Edge WebView2 运行时").to_string());
+        let missing = || Some(crate::l10n::text("需要 Microsoft Edge WebView2 运行时").to_string());
         made.map_err(|_| missing())?;
         let env = wait(&env_slot, Some(LOAD_TIMEOUT), cx).await.ok_or(None)?.map_err(|_| missing())?;
 
@@ -684,7 +673,7 @@ pub(crate) mod webview2 {
         match wait(&nav_slot, Some(LOAD_TIMEOUT), cx).await {
             Some(true) => {}
             Some(false) => return Err(None),
-            None => return Err(Some(crate::settings::text("打印超时，请稍后重试").to_string())),
+            None => return Err(Some(crate::l10n::text("打印超时，请稍后重试").to_string())),
         }
         // Let images decode and the page settle before it is paginated.
         cx.background_executor().timer(Duration::from_millis(300)).await;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::table::field::date_ms;
+use crate::table_model::field::date_ms;
 
 /// 2026-11-17 10:30, a Tuesday.
 const NOW: i64 = 1_794_911_400_000;

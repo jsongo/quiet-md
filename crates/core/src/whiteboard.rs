@@ -7,37 +7,14 @@
 
 use crate::board::export_svg::{SvgExportOpts, export_to_svg};
 use crate::board::json::{serialize_as_json, serialize_scene};
-use crate::board::restore::{ExportedAppState, RestoreOpts, load_file, load_scene};
+use crate::board_model::ExportedAppState;
+use crate::board::restore::{RestoreOpts, load_file, load_scene};
 use crate::board::text_measure::{Font, Measure};
-use crate::board::types::{Element, FileData};
-use std::collections::BTreeMap;
+use crate::board_model::types::FileData;
 
-/// A new block's height in the page, px.
-pub const DEFAULT_HEIGHT: f32 = 360.;
-/// What `.excalidraw` files we write say made them (`source`).
-pub const FILE_SOURCE: &str = "https://quiet.md";
-
-/// One scene: `elements`, `files` and `app` (canvas color, grid, locked
-/// groups), in a document or a `.excalidraw` file. `height` is the block's
-/// height in the page (files ignore it).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Board {
-    /// Non-deleted, in z-order (fractional-index order).
-    pub elements: Vec<Element>,
-    pub files: BTreeMap<String, FileData>,
-    pub app: ExportedAppState,
-    pub height: f32,
-}
-
-impl Default for Board {
-    fn default() -> Self { Board { elements: vec![], files: BTreeMap::new(), app: ExportedAppState::default(), height: DEFAULT_HEIGHT } }
-}
+pub use crate::board_model::{Board, DEFAULT_HEIGHT, FILE_SOURCE};
 
 impl Board {
-    fn new(elements: Vec<Element>, files: BTreeMap<String, FileData>, app: ExportedAppState, height: f32) -> Board {
-        Board { elements: elements.into_iter().filter(|e| !e.is_deleted).collect(), files, app, height }
-    }
-
     /// The document form (`{"elements":[…],"files":{…}}`); None when it isn't
     /// scene JSON (the element then stays as it came).
     pub fn from_scene(json: &str, height: f32) -> Option<Board> {
@@ -54,22 +31,6 @@ impl Board {
     }
 
     pub fn file_json(&self) -> String { serialize_as_json(&self.elements, &self.app, &self.files, FILE_SOURCE) + "\n" }
-
-    /// `getSceneVersion` plus the count: changes whenever an element does.
-    /// Caches (thumbnails, `hash_block`) key on it.
-    pub fn version(&self) -> u64 {
-        self.elements.iter().fold(self.elements.len() as u64, |n, e| n.wrapping_mul(31).wrapping_add(e.version as u64 ^ e.version_nonce as u64))
-    }
-
-    /// What search sees: text elements' original text and frame names.
-    pub fn plain_text(&self) -> String {
-        let mut out: Vec<&str> = vec![];
-        for e in &self.elements {
-            if let Some(t) = e.text() && !t.original_text.trim().is_empty() { out.push(&t.original_text); }
-            if let Some(n) = e.frame_name().filter(|n| !n.trim().is_empty()) { out.push(n); }
-        }
-        out.join("\n")
-    }
 
     /// A standalone SVG (Markdown / HTML export): `href` turns an image file
     /// into what its `<image href>` says (None: left out).
@@ -117,7 +78,7 @@ impl Board {
     /// document's body: a board block holding those elements (and the file's
     /// canvas). None for any other text, or JSON without elements.
     pub fn from_clipboard(text: &str) -> Option<Board> {
-        use crate::board::consts::{EXPORT_DATA_TYPE_CLIPBOARD, EXPORT_DATA_TYPE_EXCALIDRAW};
+        use crate::board_model::consts::{EXPORT_DATA_TYPE_CLIPBOARD, EXPORT_DATA_TYPE_EXCALIDRAW};
         let t = text.trim();
         if !t.starts_with('{') { return None; }
         let v: serde_json::Value = serde_json::from_str(t).ok()?;
@@ -134,10 +95,6 @@ impl Board {
         (!b.elements.is_empty()).then_some(b)
     }
 
-    /// The image files that hold their picture inline (`dataURL`) and have
-    /// no library file yet: what a paste or an opened file brings in, to go
-    /// into `.assets` (`store_inline_files`).
-    pub fn inline_file_ids(&self) -> Vec<String> { self.files.iter().filter(|(_, f)| f.data_url.is_some()).map(|(k, _)| k.clone()).collect() }
 }
 
 /// The image export dialog's choices (`appState.export*`, `exportingFrame`).
@@ -163,8 +120,8 @@ impl Default for ImageExport {
 pub fn data_url_in(root: &std::path::Path, f: &FileData) -> Option<String> {
     use base64::Engine;
     if let Some(u) = &f.data_url { return Some(u.clone()); }
-    let p = crate::store::export_path_in(root, f.path.as_deref()?)?;
-    let bytes = crate::store::read_bounded(&p, crate::store::EXPORT_FILE_LIMIT).ok()?;
+    let p = crate::library_paths::export_path_in(root, f.path.as_deref()?)?;
+    let bytes = crate::vfs::read_bounded(&p, crate::vfs::EXPORT_FILE_LIMIT).ok()?;
     Some(format!("data:{};base64,{}", f.mime_type, base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 

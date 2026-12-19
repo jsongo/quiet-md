@@ -33,6 +33,20 @@ thread_local! {
     static EAT_UP: Cell<bool> = const { Cell::new(false) };
     /// The roving group (`Roving`) being laid out: its members check in (`member`).
     static GROUP: RefCell<Option<Group>> = const { RefCell::new(None) };
+    /// The control whose ring shows, where it was last drawn (`ringed`).
+    static RINGED: RefCell<Option<(Bounds<Pixels>, WeakFocusHandle)>> = const { RefCell::new(None) };
+}
+
+/// Where the control with the keys and its ring showing was last drawn: its tooltip shows as the
+/// pointer's would (Base UI's `Tooltip.Trigger` opens on `:focus-visible` too, `ui::TipExt`).
+pub fn ringed(window: &Window) -> Option<Bounds<Pixels>> {
+    if !visible() { return None }
+    RINGED.with(|r| r.borrow().as_ref().filter(|(_, h)| h.upgrade().is_some_and(|h| h.is_focused(window))).map(|(b, _)| *b))
+}
+/// Notes where a ringed control is (`ringed`): a child the size of the control.
+fn ring_mark(h: &FocusHandle) -> impl IntoElement {
+    let h = h.downgrade();
+    canvas(move |b, _, _| RINGED.with(|r| *r.borrow_mut() = Some((b, h))), |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// The keyboard moved the focus last: focused controls show their ring.
@@ -49,12 +63,22 @@ fn set_visible(on: bool, window: &mut Window) {
 /// band just outside a box with corners `r`, drawn as a hollow overlay so a control without a fill
 /// (ghost, link) shows a ring, not a blot (a spread shadow under a clear box fills it). Its parent
 /// must be positioned (`relative` or `absolute`).
-pub fn ring(r: f32) -> Div {
-    let w = RING_W;
-    div().absolute().top(px(-w)).left(px(-w)).right(px(-w)).bottom(px(-w)).rounded(px(r + w)).border(px(w)).border_color(super::color::focus_ring())
+pub fn ring(r: f32) -> Div { halo(r, false, super::color::focus_ring(), RING_W) }
+/// A `w` wide band of `c` round a box with corners `r`, from its outer edge (shadcn's `ring-N`, the
+/// focus ring and `aria-invalid`'s). GPUI places an absolute child from the padding box, so round a
+/// `bordered` box (1pt) it starts one further out.
+pub fn halo(r: f32, bordered: bool, c: Hsla, w: f32) -> Div {
+    let o = w + if bordered { 1. } else { 0. };
+    div().absolute().top(px(-o)).left(px(-o)).right(px(-o)).bottom(px(-o)).rounded(px(r + w)).border(px(w)).border_color(c)
 }
 /// The ring's width (`ring-[3px]`).
 pub const RING_W: f32 = 3.;
+
+/// A focused control's colours: the ring, and a bordered control's edge (`border-ring`, `ring-ring/50`;
+/// a destructive button's `border-destructive/40`, `ring-destructive/20`).
+#[derive(Clone, Copy)]
+pub struct Tint { pub ring: Hsla, pub edge: Hsla }
+impl Default for Tint { fn default() -> Self { Tint { ring: super::color::focus_ring(), edge: super::color::ring() } } }
 
 /// The focus handle of the control `id` (a tab stop), kept while it is drawn.
 pub fn handle(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
@@ -65,15 +89,22 @@ pub fn handle(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle 
 /// it (`visible`), `bordered` controls with a `ring` border too, and no focus from a pointer click
 /// (the click still runs; ↩ and space click it from the keyboard, GPUI's own). `autofocus` asks
 /// for the focus when the layer around it opens. Needs the element's id.
-pub fn control(mut e: Stateful<Div>, r: f32, bordered: bool, autofocus: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+pub fn control(e: Stateful<Div>, r: f32, bordered: bool, autofocus: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    control_tinted(e, r, bordered, autofocus, Tint::default(), window, cx)
+}
+/// `control` in other colours (a destructive button's).
+pub fn control_tinted(mut e: Stateful<Div>, r: f32, bordered: bool, autofocus: bool, tint: Tint, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let Some(id) = e.interactivity().element_id.clone() else { return e };
     let h = handle(&id, window, cx);
-    control_with(e, h, r, bordered, autofocus, window)
+    with(e, h, r, bordered, autofocus, tint, window)
 }
 
 /// `control` with a handle its owner keeps (a group whose arrows move the focus, Radix's
 /// `RovingFocusGroup`: the owner says which member is the tab stop, `FocusHandle::tab_stop`).
 pub fn control_with(e: Stateful<Div>, h: FocusHandle, r: f32, bordered: bool, autofocus: bool, window: &mut Window) -> Stateful<Div> {
+    with(e, h, r, bordered, autofocus, Tint::default(), window)
+}
+fn with(e: Stateful<Div>, h: FocusHandle, r: f32, bordered: bool, autofocus: bool, tint: Tint, window: &mut Window) -> Stateful<Div> {
     if autofocus { self::autofocus(&h); }
     let shown = visible() && h.is_focused(window);
     let mut e = e.track_focus(&h).key_context("Button")
@@ -82,7 +113,7 @@ pub fn control_with(e: Stateful<Div>, h: FocusHandle, r: f32, bordered: bool, au
     if !shown { return e }
     let positioned = e.style().position.is_some();
     // a button that shows on hover only (a row's 「…」 and "+") shows while it has the keys
-    e.when(!positioned, |d| d.relative()).opacity(1.).when(bordered, |d| d.border_color(super::color::ring())).child(ring(r))
+    e.when(!positioned, |d| d.relative()).opacity(1.).when(bordered, |d| d.border_color(tint.edge)).child(halo(r, bordered, tint.ring, RING_W)).child(ring_mark(&h))
 }
 
 /// Whether the control `id` (`control`) has the keys with its ring showing.
@@ -195,7 +226,8 @@ impl Scope {
             self.prev = window.focused(cx).filter(|f| *f != self.handle);
             window.focus(&self.handle, cx);
             let (scope, first) = (self.handle.clone(), self.first);
-            window.on_next_frame(move |window, cx| if scope.contains_focused(window, cx) { enter(&scope, first, window, cx) });
+            // once this frame is drawn (the layer's controls known), as the frame's effects run
+            window.defer(cx, move |window, cx| if scope.contains_focused(window, cx) { enter(&scope, first, window, cx) });
         } else if let Some(p) = self.prev.take() && (self.handle.contains_focused(window, cx) || window.focused(cx).is_none()) {
             window.focus(&p, cx);
         }
@@ -239,46 +271,56 @@ pub fn trap<E: InteractiveElement>(e: E, scope: &FocusHandle) -> E {
 /// A focusable wrapper for a clickable box that draws a control the caller's box takes the click for
 /// (a `Switch`, a checkbox row): in the tab order, ↩ / space click it, the ring round it (`control`).
 #[derive(IntoElement)]
-pub struct Focusable { base: Stateful<Div>, r: f32, on: bool, off: bool, pick: Option<Pick> }
+pub struct Focusable { base: Stateful<Div>, r: f32, on: bool, off: bool, space: bool, pick: Option<Pick> }
 use super::base::element;
 element!(Focusable, parent);
 /// `e` with the focus of a control, corners `r` for its ring.
-pub fn focusable(e: Stateful<Div>, r: f32) -> Focusable { Focusable { base: e, r, on: false, off: false, pick: None } }
+pub fn focusable(e: Stateful<Div>, r: f32) -> Focusable { Focusable { base: e, r, on: false, off: false, space: false, pick: None } }
 impl Focusable {
     /// The picked one of a `Roving` group (a radio that is on): its tab stop.
     pub fn picked(mut self, on: bool) -> Self { self.on = on; self }
     /// Out of the tab order and the arrows' way (its click is the caller's to leave off).
     pub fn disabled(mut self, off: bool) -> Self { self.off = off; self }
+    /// A checkbox or a radio (Base UI's `Checkbox`, `Radio`): only space clicks it; ↩ goes on to the
+    /// dialog or form around it, whose default it answers.
+    pub fn space_only(mut self) -> Self { self.space = true; self }
     /// Its click, which the arrow keys also run when they land on it in a group that picks.
-    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        let f: Pick = std::rc::Rc::new(f);
-        let g = f.clone();
-        self.base = self.base.on_click(move |ev, window, cx| g(ev, window, cx));
-        self.pick = Some(f);
-        self
-    }
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self { self.pick = Some(std::rc::Rc::new(f)); self }
 }
 impl RenderOnce for Focusable {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { member(self.base, self.r, self.on, self.off, self.pick, window, cx) }
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (space, mut base) = (self.space, self.base);
+        if let Some(f) = self.pick.clone() {
+            base = base.on_click(move |ev, window, cx| if !(space && by_enter(ev)) { f(ev, window, cx) });
+        }
+        let e = member(base, self.r, self.on, self.off, self.pick, window, cx);
+        // not a "Button": a dialog's ↩ is its default here
+        if space { e.key_context("Choice") } else { e }
+    }
 }
+
+/// The keyboard's ↩ click.
+pub fn by_enter(ev: &ClickEvent) -> bool { matches!(ev, ClickEvent::Keyboard(KeyboardClickEvent { button: KeyboardButton::Enter, .. })) }
 
 /// What a member's click does, for a group that picks as the focus moves (`Roving::picks`).
 pub type Pick = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 struct Member { handle: FocusHandle, on: bool, off: bool, pick: Option<Pick> }
 #[derive(Default)]
-struct Members { now: Vec<Member>, picks: bool, had_on: bool, had_focus: bool }
+struct Members { now: Vec<Member>, picks: bool, across: bool, had_on: bool, had_focus: bool }
 type Group = std::rc::Rc<RefCell<Members>>;
 
 /// A group with one tab stop that the arrow keys move through (Radix's roving focus, as in
 /// `RadioGroup`, `ToggleGroup` and `Tabs`): Tab reaches its picked member (else the first), ← → ↑ ↓
 /// go to the previous or next member that isn't disabled, round the end, Home and End to the first
-/// and last. With `picks` the member the keys land on is picked as well (Tabs' and RadioGroup's
-/// automatic activation); without, ↩ / space pick (ToggleGroup). Its members are the controls
-/// inside (`member`: a `Segment`, a `Focusable`).
-pub struct Roving { id: ElementId, child: AnyElement, picks: bool }
+/// and last. With `picks` the member the keys land on is picked as well (RadioGroup: Base UI's radio
+/// is picked as it takes the focus); without, ↩ / space pick (ToggleGroup, Tabs). `across`: a row
+/// (Base UI's ToggleGroup and Tabs, `orientation="horizontal"`) answers only ← →, leaving ↑ ↓ to
+/// the page. Its members are the controls inside (`member`: a `Segment`, a `Focusable`).
+pub struct Roving { id: ElementId, child: AnyElement, picks: bool, across: bool }
 impl Roving {
-    pub fn new(id: impl Into<ElementId>, child: impl IntoElement) -> Self { Roving { id: id.into(), child: child.into_any_element(), picks: false } }
+    pub fn new(id: impl Into<ElementId>, child: impl IntoElement) -> Self { Roving { id: id.into(), child: child.into_any_element(), picks: false, across: false } }
     pub fn picks(mut self) -> Self { self.picks = true; self }
+    pub fn across(mut self) -> Self { self.across = true; self }
 }
 impl Element for Roving {
     type RequestLayoutState = ();
@@ -292,6 +334,7 @@ impl Element for Roving {
             m.had_on = m.now.iter().any(|x| x.on && !x.off);
             m.had_focus = m.now.iter().any(|x| x.handle.is_focused(window));
             m.picks = self.picks;
+            m.across = self.across;
             m.now.clear();
         }
         let prev = GROUP.with(|c| c.replace(Some(g)));
@@ -304,15 +347,18 @@ impl Element for Roving {
 }
 
 /// The member a key moves to from `at` (`next_row`'s rules: `step` 1, -1, `i32::MIN`, `i32::MAX`).
-fn rove(key: &str) -> Option<i32> {
-    Some(match key { "right" | "down" => 1, "left" | "up" => -1, "home" => i32::MIN, "end" => i32::MAX, _ => return None })
+fn rove(key: &str, across: bool) -> Option<i32> {
+    Some(match key { "up" | "down" if across => return None, "right" | "down" => 1, "left" | "up" => -1, "home" => i32::MIN, "end" => i32::MAX, _ => return None })
 }
 
 /// A control's focus (`control`), or inside a `Roving` group one of its members: a tab stop only
 /// when picked (`on`; else the group's first, unless another member has the keys), the arrows
 /// moving on. `pick` is its click, for a group that picks as the keys move.
-pub fn member(mut e: Stateful<Div>, r: f32, on: bool, off: bool, pick: Option<Pick>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-    let Some(group) = GROUP.with(|c| c.borrow().clone()) else { return if off { e } else { control(e, r, false, false, window, cx) } };
+pub fn member(e: Stateful<Div>, r: f32, on: bool, off: bool, pick: Option<Pick>, window: &mut Window, cx: &mut App) -> Stateful<Div> { member_with(e, r, false, on, off, pick, window, cx) }
+/// `member` for a `bordered` control (a `Segment`): its edge turns `ring` with the ring.
+#[allow(clippy::too_many_arguments)]
+pub fn member_with(mut e: Stateful<Div>, r: f32, bordered: bool, on: bool, off: bool, pick: Option<Pick>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let Some(group) = GROUP.with(|c| c.borrow().clone()) else { return if off { e } else { control(e, r, bordered, false, window, cx) } };
     let Some(id) = e.interactivity().element_id.clone() else { return e };
     let h = handle(&id, window, cx);
     let at = { let mut g = group.borrow_mut(); g.now.push(Member { handle: h.clone(), on, off, pick }); g.now.len() - 1 };
@@ -332,8 +378,8 @@ pub fn member(mut e: Stateful<Div>, r: f32, on: bool, off: bool, pick: Option<Pi
         .on_key_down(move |ev: &KeyDownEvent, window, cx| {
             let k = &ev.keystroke;
             if k.modifiers.modified() { return }
-            let Some(step) = rove(k.key.as_str()) else { return };
             let g = g2.borrow();
+            let Some(step) = rove(k.key.as_str(), g.across) else { return };
             let on: Vec<bool> = g.now.iter().map(|m| !m.off).collect();
             let at = g.now.iter().position(|m| m.handle.is_focused(window));
             let Some(to) = super::menu::next_row(&on, at, step) else { return };
@@ -348,7 +394,7 @@ pub fn member(mut e: Stateful<Div>, r: f32, on: bool, off: bool, pick: Option<Pi
         });
     if !shown { return e }
     let positioned = e.style().position.is_some();
-    e.when(!positioned, |d| d.relative()).child(ring(r))
+    e.when(!positioned, |d| d.relative()).when(bordered, |d| d.border_color(super::color::ring())).child(halo(r, bordered, super::color::focus_ring(), RING_W)).child(ring_mark(&h))
 }
 
 #[cfg(test)]

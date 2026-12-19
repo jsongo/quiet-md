@@ -20,7 +20,7 @@ impl Fail {
     pub fn exit(&self) -> i32 {
         match self.code.as_ref() {
             "usage" | "bad_args" | "bad_formula" => 2,
-            "not_found" | "bad_ref" | "stale_ref" | "ambiguous" | "ambiguous_ref" => 3,
+            "not_found" | "no_match" | "no_change" | "bad_ref" | "stale_ref" | "ambiguous" | "ambiguous_ref" => 3,
             "stale_rev" | "conflict" => 4,
             _ => 1,
         }
@@ -36,7 +36,19 @@ impl Fail {
 }
 
 impl From<anyhow::Error> for Fail {
-    fn from(e: anyhow::Error) -> Self { fail("io", format!("{e:#}")) }
+    fn from(e: anyhow::Error) -> Self { Fail::at(e, "") }
+}
+
+impl Fail {
+    /// A library write's error, `at` (a path, a title) before it: something 锁定 refusing it is
+    /// `locked`, with what to unlock.
+    pub fn at(e: anyhow::Error, at: &str) -> Fail {
+        if let Some(l) = e.downcast_ref::<fdl_core::api::library::store::Locked>() {
+            let what = if l.folder.is_empty() { l.title.clone() } else { l.folder.clone() };
+            return fail("locked", l.to_string()).hint(format!("`quiet unlock` the {} {what:?} first", if l.folder.is_empty() { "item" } else { "folder" }));
+        }
+        fail("io", if at.is_empty() { format!("{e:#}") } else { format!("{at}: {e:#}") })
+    }
 }
 
 impl From<std::io::Error> for Fail {

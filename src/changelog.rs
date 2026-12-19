@@ -64,12 +64,12 @@ fn clause(s: &'static str) -> &'static str {
 /// before this launch and was last opened by an older version gets the card.
 /// Records this version either way, so it shows only once.
 pub fn startup(existed: bool) {
-    let mut p = crate::settings::prefs();
+    let mut p = crate::prefs::prefs();
     if p.seen_version == VERSION { return }
     let upgraded = existed && (p.seen_version.is_empty() || crate::update::newer(VERSION, &p.seen_version));
     PENDING.store(upgraded && notes().is_some(), Ordering::Relaxed);
     p.seen_version = VERSION.into();
-    if let Err(e) = crate::settings::save(&p) { log::warn!("changelog: {e:#}"); }
+    if let Err(e) = crate::prefs::save(&p) { log::warn!("changelog: {e:#}"); }
 }
 
 /// The card, while it has not been closed: this version's notes, and the
@@ -80,7 +80,7 @@ pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_
     let notes = notes().filter(|_| PENDING.load(Ordering::Relaxed));
     let moved = *MIGRATED.lock().unwrap();
     if notes.is_none() && moved.is_none() { return None }
-    let title: String = if notes.is_some() { crate::localized_format!("已更新到 {}", "Updated to {}", VERSION) } else { crate::settings::tr("文档库已改为真实文件夹", "Your library now uses real folders").into() };
+    let title: String = if notes.is_some() { crate::localized_format!("已更新到 {}", "Updated to {}", VERSION) } else { crate::l10n::tr("文档库已改为真实文件夹", "Your library now uses real folders").into() };
     // the notes are the card's body: in the dark `muted-foreground` (#a3a3a3, about 6:1 on the card)
     // rather than the caption grey, which sank to 3.7:1 there
     let body = if crate::theme::dark() { crate::design::color::muted_foreground() } else { Theme::text_caption() };
@@ -100,17 +100,17 @@ pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_
     let mut list = div().pt(px(6.)).w_full().min_w_0().flex().flex_col().gap(px(4.));
     if let Some((docs, folders)) = moved {
         let s = |n: usize| if n == 1 { "" } else { "s" };
-        let lang = crate::settings::lang();
+        let lang = crate::l10n::lang();
         let text = if cfg!(target_os = "macos") {
-            crate::settings::localized(lang, "文档库改为真实文件夹：访达里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）",
+            crate::l10n::localized(lang, "文档库改为真实文件夹：访达里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）",
                 || format!("文档库改为真实文件夹：访达里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）"),
                 || format!("The library now uses real folders: Finder shows what the sidebar shows, files named by title ({docs} document{}, {folders} folder{})", s(docs), s(folders)))
         } else if cfg!(target_os = "windows") {
-            crate::settings::localized(lang, "文档库改为真实文件夹：文件资源管理器里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）",
+            crate::l10n::localized(lang, "文档库改为真实文件夹：文件资源管理器里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）",
                 || format!("文档库改为真实文件夹：文件资源管理器里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）"),
                 || format!("The library now uses real folders: File Explorer shows what the sidebar shows, files named by title ({docs} document{}, {folders} folder{})", s(docs), s(folders)))
         } else {
-            crate::settings::localized(lang, "文档库改为真实文件夹：文件管理器里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）",
+            crate::l10n::localized(lang, "文档库改为真实文件夹：文件管理器里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）",
                 || format!("文档库改为真实文件夹：文件管理器里看到的就是侧栏，文件以标题命名（{docs} 篇文档、{folders} 个文件夹）"),
                 || format!("The library now uses real folders: your file manager shows what the sidebar shows, files named by title ({docs} document{}, {folders} folder{})", s(docs), s(folders)))
         };
@@ -134,7 +134,7 @@ pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_
             // A line cut by the card's bottom edge fades out instead; gone once the list is at its end.
             .when(more, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(24.))
                 .bg(linear_gradient(180., linear_color_stop(face.opacity(0.), 0.), linear_color_stop(face, 1.))))))
-        .when(more_link, |c| c.child(div().flex_none().pt(px(6.)).child(Button::link("changelog-more").label(crate::settings::tr("查看完整更新日志", "See the full changelog")).sized(ButtonSize::Xs)
+        .when(more_link, |c| c.child(div().flex_none().pt(px(6.)).child(Button::link("changelog-more").label(crate::l10n::tr("查看完整更新日志", "See the full changelog")).sized(ButtonSize::Xs)
             .relative().children(crate::devtools::anchor_probe("changelog-more"))
             .on_click(move |e, w, cx| { PENDING.store(false, Ordering::Relaxed); on_more(e, w, cx); }))))
         .into_any_element())

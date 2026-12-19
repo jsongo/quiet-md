@@ -77,9 +77,9 @@ fn handle(msg: &Value, library: &[String], panel: Option<&Panel>) -> Option<Valu
         "initialize" => {
             // The client is who writes: a page open in Quiet whose save merges its change names it.
             let client = params.pointer("/clientInfo/name").and_then(Value::as_str).unwrap_or("");
-            let mut actor = fdl_core::provenance::Actor::cli(fdl_core::provenance::ActorKind::Mcp);
+            let mut actor = fdl_core::api::util::provenance::Actor::cli(fdl_core::api::util::provenance::ActorKind::Mcp);
             if actor.name.is_empty() { actor.name = pretty_client(client); }
-            fdl_core::provenance::set_actor(actor);
+            fdl_core::api::util::provenance::set_actor(actor);
             let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
             let mut caps = json!({ "tools": {} });
             // The composer's @-mentions search the library (openai/mcp-extensions: `extensions`, older hosts `experimental`).

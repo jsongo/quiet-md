@@ -7,8 +7,12 @@
 //! go out at most once an hour, in a background `quiet` that posts them with
 //! `curl` (as the app's update check fetches) and forgets them once accepted.
 //! Off with `quiet telemetry off`, `DO_NOT_TRACK` or `QUIET_NO_TELEMETRY`,
-//! in CI, and when 匿名使用统计 is off in the app's 设置 › 通用 (untouched, it
-//! follows 自动检查更新): then nothing is written either.
+//! in CI, and when 匿名使用统计 is off in the app's 设置 › 网络与隐私 (its own switch, #771;
+//! missing from an older file, 自动检查更新's value): then nothing is written either.
+//!
+//! A newer release (`notice`, the user's plan of 2026-12-18) asks nothing more of the network: it is
+//! one the app has downloaded already (`updates/<version>/manifest.json`, src/update.rs), or the one
+//! the stats server names in its reply to a send. One line on stderr, a version once a day.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,17 +27,18 @@ const KEEP: usize = 31;
 /// The commands counted by name; anything else counts as `other`.
 const NAMES: &[&str] = &["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set",
     "rename", "mv", "rm", "table", "table add", "table update", "table delete", "table import", "table field", "table view", "table new", "table rename", "table remove", "board", "board add", "board rm", "history", "restore", "trash",
-    "untrash", "import", "run", "call", "skill", "help", "telemetry", "mcp", "folders", "folders add", "folders remove", "open", "pin", "unpin", "duplicate", "guide import",
+    "untrash", "import", "run", "call", "skill", "help", "telemetry", "mcp", "folders", "folders add", "folders remove", "open", "pin", "unpin", "lock", "unlock", "duplicate", "guide import",
     "sync", "sync login", "sync logout", "sync devices", "sync status", "sync check", "sync on", "sync off", "sync now", "sync list-remote", "sync clone", "sync history", "sync restore", "sync export", "sync space",
+    "feishu", "feishu login", "feishu logout", "feishu whoami", "feishu spaces", "feishu tree", "feishu link", "feishu unlink", "feishu sync", "feishu status", "feishu pull", "feishu open",
     "folders rename", "folders order", "trash purge", "trash empty", "settings", "assets", "assets clean", "history save", "history label", "history delete", "history copy",
     "info", "props", "convert", "export", "replace-text", "tidy-spacing", "table duplicate", "table move", "board set", "board duplicate", "board front", "board back",
-    "board forward", "board backward", "board group", "board ungroup", "board align", "board distribute", "board flip", "board lock", "board unlock", "batch", "templates", "template save"];
+    "board forward", "board backward", "board group", "board ungroup", "board align", "board distribute", "board flip", "board lock", "board unlock", "batch", "templates", "template save", "window", "render"];
 
 const NOTICE: &str = "quiet counts how often its commands run (which ones and how many, under a random id; never your notes or arguments) and sends those counts once a day to telemetry.quiet.md. Turn it off with `quiet telemetry off` or in Quiet's Settings › General › Anonymous usage statistics; `quiet telemetry status` shows what is sent.";
 
 fn file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("QUIET_TELEMETRY_FILE") { return Some(PathBuf::from(p)); }
-    Some(fdl_core::app_dirs::data_local()?.join("quiet-md").join("cli-usage.json"))
+    Some(fdl_core::api::util::app_dirs::data_local()?.join("quiet-md").join("cli-usage.json"))
 }
 
 fn url() -> String { std::env::var("QUIET_TELEMETRY_URL").unwrap_or_else(|_| URL.to_string()) }
@@ -46,10 +51,10 @@ fn blocked() -> Option<&'static str> {
     if env("DO_NOT_TRACK") { return Some("DO_NOT_TRACK is set"); }
     if env("QUIET_NO_TELEMETRY") { return Some("QUIET_NO_TELEMETRY is set"); }
     if env("CI") { return Some("running in CI"); }
-    // The app's 设置 › 通用 › 匿名使用统计 off; untouched, it follows
-    // 自动检查更新 (off: the user wants the app to stay offline).
+    // The app's 设置 › 网络与隐私 › 匿名使用统计 off. Its own switch (#771); missing only from a file the
+    // app has not opened since, where it is what the app will fix it to: 自动检查更新's value then.
     // 应用级设置 since there are several top-level folders; before, the library's `.quiet/`.
-    let prefs = [fdl_core::store::Store::settings_dir(), fdl_core::store::Store::legacy_dir().join(".quiet")].map(|d| d.join("preferences.json"));
+    let prefs = [fdl_core::api::library::store::Store::settings_dir(), fdl_core::api::library::store::Store::legacy_dir().join(".quiet")].map(|d| d.join("preferences.json"));
     if let Some(p) = prefs.iter().find_map(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
         match p.get("usage_stats").and_then(Value::as_bool) {
             Some(false) => return Some("匿名使用统计 (Anonymous usage statistics) is off in Quiet's settings"),
@@ -68,7 +73,7 @@ fn write(path: &Path, v: &Value) {
     if std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).is_ok() { let _ = std::fs::rename(&tmp, path); }
 }
 
-fn now() -> u64 { fdl_core::time::now() }
+fn now() -> u64 { fdl_core::api::util::time::now() }
 
 /// `YYYY-MM-DD` in UTC.
 fn day(secs: u64) -> String {
@@ -141,20 +146,89 @@ pub fn send() -> i32 {
     let proto = if testing { "=https,http" } else { "=https" };
     let mut c = Command::new("curl");
     c.args(["-fsS", "--proto", proto, "--max-time", "15", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", &url()])
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
     let Ok(mut child) = c.spawn() else { return 1 };
     if let Some(mut stdin) = child.stdin.take() { use std::io::Write; let _ = stdin.write_all(body.to_string().as_bytes()); }
-    if !child.wait().is_ok_and(|s| s.success()) { return 1; }
-    // Forget what was sent; days counted meanwhile (today) stay.
+    let Ok(o) = child.wait_with_output() else { return 1 };
+    if !o.status.success() { return 1; }
+    // Forget what was sent; days counted meanwhile (today) stay. The reply may name the newest release.
     let mut now_v = read(&path);
+    if let Some(v) = serde_json::from_slice::<Value>(&o.stdout).ok().and_then(|r| r.get("latest")?.as_str().map(String::from)).filter(|v| plausible(v)) {
+        now_v["latest"] = json!(v);
+    }
     if let Some(days) = now_v.get_mut("days").and_then(Value::as_object_mut) {
         for d in &done { if let Some(k) = d["day"].as_str() { days.remove(k); } }
     }
     write(&path, &now_v);
     0
 }
+
+/// `a` is a later version than `b`, as the app's updater compares them (src/update.rs `newer`).
+fn newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Option<(Vec<u64>, bool)> {
+        let (numbers, suffix) = v.split_once('-').unwrap_or((v, ""));
+        Some((numbers.split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u64>>>()?, suffix.is_empty()))
+    };
+    let (Some((mut a, ar)), Some((mut b, br))) = (parts(a), parts(b)) else { return false };
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    (a, ar) > (b, br)
+}
+
+fn plausible(v: &str) -> bool { v.len() < 32 && newer(v, "0") }
+
+/// Where the app keeps the releases it has downloaded (src/update.rs `updates_dir`).
+fn updates_dir() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("QUIET_UPDATES_DIR") { return Some(PathBuf::from(p)); }
+    let base = fdl_core::api::util::app_dirs::cache()?;
+    Some(if cfg!(target_os = "macos") { base.join("com.s1dashu.quietmd") } else { base.join("quiet.md") }.join("updates"))
+}
+
+/// The newest release later than this `quiet`: (its version, whether the app has downloaded it).
+fn newest() -> Option<(String, bool)> {
+    let me = env!("CARGO_PKG_VERSION");
+    let staged = std::fs::read_dir(updates_dir()?).into_iter().flatten().flatten()
+        .filter(|e| e.path().join("manifest.json").is_file())
+        .filter_map(|e| e.file_name().into_string().ok()).filter(|v| newer(v, me))
+        .reduce(|a, b| if newer(&b, &a) { b } else { a });
+    let told = file().map(|p| read(&p)).and_then(|v| v.get("latest")?.as_str().map(String::from)).filter(|v| newer(v, me));
+    match (staged, told) {
+        (Some(s), Some(t)) if newer(&t, &s) => Some((t, false)),
+        (Some(s), _) => Some((s, true)),
+        (None, t) => t.map(|t| (t, false)),
+    }
+}
+
+fn says(version: &str, downloaded: bool) -> String {
+    let me = env!("CARGO_PKG_VERSION");
+    match (crate::library::app_language() == "zh", downloaded) {
+        (true, true) => format!("Quiet {version} 已经下载好，重启 Quiet 完成更新（quiet 命令随之更新）。"),
+        (true, false) => format!("quiet 有新版本 {version}（当前 {me}），到 https://quiet.md 下载。"),
+        (false, true) => format!("Quiet {version} is downloaded: restart Quiet to finish updating (quiet updates with it)."),
+        (false, false) => format!("quiet {version} is out (you have {me}): get it at https://quiet.md"),
+    }
+}
+
+/// After a command: a line on stderr when a newer release is known, each version once a UTC day.
+/// Not in CI, with DO_NOT_TRACK, QUIET_NO_TELEMETRY or QUIET_NO_UPDATE_NOTICE, nor in `quiet mcp` (its
+/// stdio is the protocol).
+pub fn notice() {
+    let env = |k: &str| std::env::var(k).is_ok_and(|v| set(&v));
+    if ["CI", "DO_NOT_TRACK", "QUIET_NO_TELEMETRY", "QUIET_NO_UPDATE_NOTICE"].into_iter().any(env) { return; }
+    let (Some((version, downloaded)), Some(path)) = (newest(), file()) else { return };
+    let mut v = read(&path);
+    let seen = json!({ "version": version, "day": day(now()) });
+    if v.get("notice") == Some(&seen) { return; }
+    v["notice"] = seen;
+    write(&path, &v);
+    eprintln!("{}", says(&version, downloaded));
+}
+
+/// `quiet version`'s line about updates, when a newer release is known.
+pub fn version_line() -> Option<String> { newest().map(|(v, d)| says(&v, d)) }
 
 /// `quiet telemetry [on|off|status]`.
 pub fn command(arg: Option<&str>) -> R<String> {
@@ -198,6 +272,13 @@ mod tests {
         assert_eq!(super::day(0), "1970-01-01");
         assert_eq!(super::day(951_782_400), "2000-02-29");
         assert_eq!(super::day(1_795_320_000), "2026-11-22");
+    }
+
+    #[test]
+    fn versions_compare_as_the_updater_does() {
+        use super::newer;
+        assert!(newer("0.2.14", "0.2.13") && newer("0.10.0", "0.9.9") && newer("0.3", "0.2.99") && newer("0.3.0", "0.3.0-rc.1"));
+        assert!(!newer("0.2.13", "0.2.13") && !newer("0.3.0-rc.2", "0.3.0-rc.1") && !newer("junk", "0.1") && !newer("0.2.13", "0.2.14"));
     }
 
     #[test]

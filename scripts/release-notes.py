@@ -36,7 +36,7 @@ for name, h in (('中文', zh), ('English', en)):
         elif (sum(1 if ord(c) > 0x2e80 else 0.55 for c in m.group(1) + card.group(1)) > 21) if name == '中文' else len(m.group(1) + card.group(1)) > 40: long.append(f'{name}: {m.group(1)}：{card.group(1)}')
 if missing: sys.exit(f'{notes}: these points have no "<!-- card: … -->" line under them (the update card shows it):\n  ' + '\n  '.join(missing))
 for l in long: print(f'note: a long card line, cut with an ellipsis in a narrow sidebar: {l}', file=sys.stderr)
-fmt = re.search(r'pub const FORMAT: u32 = (\d+);', (root / 'crates/core/src/store.rs').read_text()).group(1)
+fmt = re.search(r'pub const FORMAT: u32 = (\d+);', (root / 'crates/core/src/library_paths.rs').read_text()).group(1)
 out = root / 'assets' / 'releases' / f'{version}.md'
 out.write_text(f'---\nversion: {version}\ndate: {date}\nformat: {fmt}\n---\n\n## 中文\n\n{zh.group(1).strip()}\n\n## English\n\n{en.group(1).strip()}\n')
 print(f'{out.relative_to(root)}: {len(re.findall(r"^- ", zh.group(1), re.M))} points, format {fmt}, {date}')

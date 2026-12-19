@@ -119,7 +119,7 @@ pub fn row_tint(slot: u8) -> Hsla {
 /// A select option's tag (`design::Badge` in the slot's colours).
 pub fn tag(name: &str, slot: u8) -> Badge {
     // the design system's ten chips; the deeper row files may also hold keeps 飞书's fills
-    match slot as usize % SLOTS { s @ 0..10 => Badge::chip(name.to_string(), s), _ => Badge::colored(name.to_string(), tag_colors(slot)) }
+    (match slot as usize % SLOTS { s @ 0..10 => Badge::chip(name.to_string(), s), _ => Badge::colored(name.to_string(), tag_colors(slot)) }).max_w(px(180.))
 }
 
 /// A small square tool: a glyph on a ghost button (`icon-xs`, 24).
@@ -135,7 +135,7 @@ pub fn person(name: &str, slot: u8) -> Div {
 }
 
 /// A 关联 chip: the linked record's title, a grey badge.
-pub fn link_chip(title: &str) -> Badge { Badge::new(title.to_string()) }
+pub fn link_chip(title: &str) -> Badge { Badge::secondary(title.to_string()).max_w(px(180.)) }
 
 pub fn field_glyph(ty: FieldType) -> &'static str {
     use FieldType::*;
@@ -200,7 +200,7 @@ pub fn inset_list(id: impl Into<ElementId>) -> Stateful<Div> {
     div().id(id).py(px(g.menu_pad)).rounded(px(g.menu_r)).bg(color::popover()).flex().flex_col().shadow(vec![shadow::ring(color::border(), 0.5)])
 }
 
-pub fn switch(on: bool, enabled: bool) -> Switch { Switch::new(on).disabled(!enabled) }
+pub fn switch(id: impl Into<ElementId>, on: bool, enabled: bool) -> Switch { Switch::new(id, on).disabled(!enabled) }
 
 /// A select-like box around anything (a glyph and a name, tags), with a chevron.
 pub fn pick_box(id: impl Into<ElementId>, body: Div) -> Field {
@@ -216,7 +216,7 @@ pub fn panel_title(s: impl Into<SharedString>) -> Label { Label::new(s) }
 pub fn close_btn(id: impl Into<ElementId>) -> Button { Button::ghost(id).icon("x").sized(ButtonSize::Xs) }
 
 /// A segmented control's track and its segments (`design::Segmented`, `design::Segment`).
-pub fn seg_track() -> Segmented { Segmented::new() }
+pub fn seg_track(id: impl Into<ElementId>) -> Segmented { Segmented::new(id) }
 pub fn segment(id: impl Into<ElementId>, on: bool, label: impl Into<SharedString>) -> Segment { Segment::new(id, label).selected(on) }
 
 /// A colour swatch to pick (the option colours, 填色), `size` square: picked, a `ring` round it

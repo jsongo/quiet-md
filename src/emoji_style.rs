@@ -73,7 +73,7 @@ pub fn available() -> bool { STATE.load(Ordering::Acquire) != 0 }
 pub fn apply(cx: &App) {
     let state = STATE.load(Ordering::Acquire);
     if state == 0 { return }
-    let fluent = crate::settings::prefs().emoji_style != "system";
+    let fluent = crate::prefs::prefs().emoji_style != "system";
     if (state == 2) == fluent { return }
     let emoji = fluent.then(|| BitmapEmoji { family: FAMILY.into(), clusters: Arc::new(clusters), image: Arc::new(image), pictured: Arc::new(pictured) });
     match cx.text_system().set_bitmap_emoji(emoji) {
@@ -159,11 +159,11 @@ mod tests {
     fn the_platform_shapes_the_pictures() {
         if pack().is_none() { return }
         #[cfg(target_os = "macos")]
-        let (platform, family): (Arc<dyn gpui::PlatformTextSystem>, &str) = (Arc::new(gpui_apple::AppleTextSystem::new()), "Helvetica");
+        let (platform, family): (Arc<dyn gpui::PlatformTextSystem>, &str) = (Arc::new(gpui_platform_apple::AppleTextSystem::new()), "Helvetica");
         #[cfg(target_os = "windows")]
-        let (platform, family): (Arc<dyn gpui::PlatformTextSystem>, &str) = (Arc::new(gpui_windows::DirectWriteTextSystem::new().unwrap()), "Segoe UI");
+        let (platform, family): (Arc<dyn gpui::PlatformTextSystem>, &str) = (Arc::new(gpui_platform_windows::DirectWriteTextSystem::new().unwrap()), "Segoe UI");
         #[cfg(target_os = "linux")]
-        let (platform, family): (Arc<dyn gpui::PlatformTextSystem>, &str) = (Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts("Inter")), "Inter");
+        let (platform, family): (Arc<dyn gpui::PlatformTextSystem>, &str) = (Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Inter")), "Inter");
         let ts = Arc::new(gpui::TextSystem::new(platform));
         ts.add_fonts(vec![std::borrow::Cow::Borrowed(crate::assets::get(FONT).unwrap())]).unwrap();
         #[cfg(target_os = "linux")]

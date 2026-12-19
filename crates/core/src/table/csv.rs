@@ -1,8 +1,8 @@
 //! CSV / TSV in and out, the clipboard's grid, a view as Markdown, and a
 //! table's text for search.
 
-use super::field;
-use super::model::*;
+use crate::table_model::field;
+use crate::table_model::*;
 
 /// RFC 4180: quoted cells may hold the separator, line breaks and `""` for a
 /// quote. A leading BOM is dropped; `\r\n`, `\n` and `\r` all end a row. A
@@ -88,7 +88,7 @@ pub(super) fn safe_name(want: &str, fallback: &str, taken: impl Fn(&str) -> bool
     let w = want.replace('\0', "");
     let w = w.trim().trim_start_matches('_').trim_start();
     let w = if w.is_empty() { fallback.to_string() } else if w.to_ascii_lowercase().starts_with("sqlite_") { format!("{fallback} {w}") } else { w.to_string() };
-    free_name(&w, |n| super::sqlite_name_ok(n) && !taken(n))
+    free_name(&w, |n| crate::table_model::sqlite_name_ok(n) && !taken(n))
 }
 
 /// `,`, tab or `;`: whichever the first line has most of.
@@ -125,7 +125,7 @@ pub fn import(base: &mut Base, name: &str, text: &str) -> Table {
     }
     let now = field::now();
     let mut ids = base.take_ids();
-    for (row, ord) in rows.iter().zip(super::order::keys_between(None, None, rows.len())) {
+    for (row, ord) in rows.iter().zip(crate::table_model::order::keys_between(None, None, rows.len())) {
         let by = Some(base.writer.0.clone());
         let mut r = Record { id: ids.fresh(), created: now, modified: now, created_by: by.clone(), updated_by: by, auto: t.next_auto, ord, ..Default::default() };
         for (f, cell) in t.fields.iter_mut().zip(row) { r.set(f.id, field::parse_new(f, cell, &mut ids)); }
@@ -239,7 +239,7 @@ mod tests {
         assert!(ids.iter().all(|i| !before.contains(i) && (1..ID_LIMIT).contains(i)) && ids.len() == ids.iter().collect::<std::collections::HashSet<_>>().len());
         let names: Vec<&str> = t.fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["书名", "状态", "页数", "开始", "读完", "链接", "状态 2", "字段8", "内部", "id 2", "占比"]);
-        assert!(names.iter().all(|n| crate::table::sqlite_name_ok(n)));
+        assert!(names.iter().all(|n| crate::table_model::sqlite_name_ok(n)));
         let types: Vec<FieldType> = t.fields.iter().map(|f| f.ty).collect();
         use FieldType::*;
         assert_eq!(types, [Text, SingleSelect, Number, Date, Checkbox, Url, Text, SingleSelect, SingleSelect, Number, Number]);

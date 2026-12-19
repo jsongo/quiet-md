@@ -2,9 +2,9 @@
 //! every change the lot is computed again, in dependency order across
 //! tables; a column that feeds itself shows `#循环引用`.
 
-use super::field;
+use crate::table_model::field;
 use super::formula;
-use super::model::*;
+use crate::table_model::*;
 use super::ops::Dirty;
 use std::collections::HashMap;
 

@@ -42,8 +42,8 @@ pub(crate) fn on() -> bool {
         if std::env::var_os("FDL_SCRIPT").is_some() || std::env::var_os("QUIET_MD_HOME").is_some() || cfg!(debug_assertions) || cfg!(feature = "devtools") { return false }
         if std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains("dist-preview")) { return false }
     }
-    let p = crate::settings::prefs();
-    p.usage_stats.unwrap_or(p.auto_update)
+    let p = crate::prefs::prefs();
+    p.usage_stats()
 }
 
 fn read() -> Value {
@@ -123,7 +123,7 @@ fn pending() -> Option<(Value, Vec<(String, u64)>)> {
 /// `curl` posting the report, started and fed; the caller waits for it or not.
 fn post(body: &Value) -> Option<std::process::Child> {
     let testing = std::env::var_os("QUIET_TELEMETRY_URL").is_some();
-    let mut c = crate::update::curl_command(testing);
+    let mut c = crate::curl::curl_command(testing);
     c.args(["--max-time", "20", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", &url()])
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().ok()?;

@@ -101,7 +101,7 @@ impl RenderOnce for Grid {
                             let mut y = px(0.);
                             let box_bounds = Bounds::new(o + clip.origin, clip.size);
                             for l in lines.iter() {
-                                let rtl = crate::editor::bidi::rtl_line(&l.text);
+                                let rtl = crate::bidi::rtl_line(&l.text);
                                 let _ = l.paint(o + *at + point(px(0.), y), *lh, if rtl { TextAlign::Right } else { TextAlign::Left }, rtl.then_some(box_bounds), window, cx);
                                 y += l.size(*lh).height;
                             }
@@ -135,7 +135,7 @@ fn look() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
     for c in [Theme::text(), Theme::bg_body(), header_bg(), line(), tag_colors(0).0, Theme::link()] { for v in [c.h, c.s, c.l, c.a] { v.to_bits().hash(&mut h); } }
-    crate::settings::english().hash(&mut h);
+    crate::l10n::english().hash(&mut h);
     h.finish()
 }
 
@@ -245,7 +245,7 @@ impl Pen<'_> {
                 let other = f.opts.link_table.and_then(|t| base.table(t));
                 for id in ids {
                     let title = other.and_then(|t| t.record(*id).map(|r| t.title(r))).unwrap_or_default();
-                    let title = if title.is_empty() { crate::settings::text("未命名记录").to_string() } else { title };
+                    let title = if title.is_empty() { crate::l10n::text("未命名记录").to_string() } else { title };
                     chips.push(Box::new(move |p, x, y, max| p.badge(&title, (crate::design::color::secondary(), crate::design::color::secondary_foreground()), x, y, max)));
                 }
             }
@@ -287,7 +287,7 @@ impl Pen<'_> {
                         }
                     }
                     None => {
-                        let rtl = crate::editor::bidi::rtl_line(s.split('\n').next().unwrap_or(""));
+                        let rtl = crate::bidi::rtl_line(s.split('\n').next().unwrap_or(""));
                         if rtl {
                             let tw = self.shape(&s, text_sm(), FontWeight::NORMAL, Theme::text()).width.min(w);
                             self.text(&s, x + w - tw, y_mid, w, text_sm(), FontWeight::NORMAL, Theme::text());
@@ -371,7 +371,7 @@ fn lay_out(th: &Thumb, heights: &[f32], k: f32, room: Size<Pixels>, window: &Win
                     (Value::Select(ids), Some(f)) if !ids.is_empty() => for o in ids.iter().filter_map(|id| f.option(*id)) {
                         x += if f.ty == FieldType::Person { p.person(&o.name, o.color, x, mid, w_room - x) } else { p.badge(&o.name, tag_colors(o.color), x, mid, w_room - x) } + s(4.);
                     },
-                    _ if g.label.is_empty() => x += p.text(crate::settings::label("空").as_ref(), x, mid, w_room - x, text_sm(), FontWeight::NORMAL, Theme::text_placeholder()) + s(6.),
+                    _ if g.label.is_empty() => x += p.text(crate::l10n::label("空").as_ref(), x, mid, w_room - x, text_sm(), FontWeight::NORMAL, Theme::text_placeholder()) + s(6.),
                     _ => x += p.text(&g.label, x, mid, w_room - x, text_sm(), FontWeight::NORMAL, Theme::text()) + s(6.),
                 }
                 p.text(&g.count.to_string(), x + s(2.), mid, w_room - x, 12., FontWeight::NORMAL, Theme::text_placeholder());

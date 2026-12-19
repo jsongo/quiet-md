@@ -2,9 +2,9 @@
 
 GPUI's Android backend, the platform layer Quiet's Android app runs on (docs/design/android.md).
 
-Source: [holool/gpui_android](https://github.com/holool/gpui_android) at `7f1bc62e` (2026-10-27), Apache-2.0 (`LICENSE-APACHE`, `NOTICE`). It is built against the GPUI in `vendor/zed/crates` (the same pinned Zed snapshot as the desktop), so `Cargo.toml` points at those path crates instead of Holool's GPUI fork.
+Source: [holool/gpui_android](https://github.com/holool/gpui_android) at `7f1bc62e` (2026-10-27), Apache-2.0 (`LICENSE-APACHE`, `NOTICE`). It is built against the GPUI the desktop uses (0.3.0 with Quiet's patches, `vendor/gpui/crates`), so `Cargo.toml` asks for `gpui = "=0.3.0"`, which the root's `[patch.crates-io]` points there, instead of Holool's GPUI fork.
 
-What it does: the Activity (`android/.../GpuiActivity.kt`) owns the run loop (Choreographer frames) and hosts one `SurfaceView`; Rust renders into it through `gpui_wgpu` (Vulkan, GLES as fallback), shapes text with cosmic-text, and talks to the Activity over JNI (`src/ffi.rs`): touches, keys, the input method (`InputConnection` ↔ `PlatformInputHandler`, `src/input.rs`), insets and the keyboard's height, lifecycle, back, accessibility.
+What it does: the Activity (`android/.../GpuiActivity.kt`) owns the run loop (Choreographer frames) and hosts one `SurfaceView`; Rust renders into it through `gpui_renderer_wgpu` (Vulkan, GLES as fallback), shapes text with cosmic-text, and talks to the Activity over JNI (`src/ffi.rs`): touches, keys, the input method (`InputConnection` ↔ `PlatformInputHandler`, `src/input.rs`), insets and the keyboard's height, lifecycle, back, accessibility.
 
 ## Local changes
 
@@ -12,8 +12,8 @@ Each is marked with a `quiet.md:` comment.
 
 | Where | Change | Why |
 |---|---|---|
-| `Cargo.toml` | GPUI and `gpui_wgpu` from `vendor/zed/crates` | One GPUI for every platform |
-| `src/backend.rs` | Text system `CosmicTextSystem::new_android` (vendor patch in `gpui_wgpu`) with the system's language | The system fonts (Roboto, Noto CJK by language) instead of bundled ones |
+| `Cargo.toml` | GPUI and `gpui_renderer_wgpu` 0.3.0, patched from `vendor/gpui/crates` | One GPUI for every platform |
+| `src/backend.rs` | Text system `CosmicTextSystem::new_android` (vendor patch in `gpui_renderer_wgpu`) with the system's language | The system fonts (Roboto, Noto CJK by language) instead of bundled ones |
 | `src/backend.rs`, `src/ffi.rs`, `GpuiActivity.kt` | Light and dark from the system, live (`appearance`) | Upstream always reported light |
 | `src/backend.rs`, `GpuiActivity.kt` | `set_system_bars_light`, `haptic`, `font_scale` | Status bar icons follow the app's theme; haptics; the system's text size |
 | `src/ffi.rs` | A committed `"\n"` from the input method is the Enter key | Gboard and most input methods send return as text: a paragraph splits instead of taking a newline (iOS does the same, vendor patch 0040) |

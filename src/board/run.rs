@@ -23,6 +23,11 @@ use gpui::*;
 pub fn run(me: &mut BoardView, a: BoardAction, window: &mut Window, cx: &mut Context<BoardView>) {
     // view mode runs only its own (`ActionManager`: `viewMode: true`)
     if me.app.view_mode_enabled && !a.in_view_mode() { return; }
+    // a locked page's board is only looked at: view mode stays on
+    if me.locked && matches!(a, BoardAction::ToggleViewMode) {
+        cx.emit(super::BoardEvent::Toast(crate::design::ToastTone::Info, crate::l10n::tr("已锁定，解锁后才能编辑", "Locked. Unlock it to edit").into()));
+        return;
+    }
     // the preferences kept in the app's (`prefs.rs`)
     let pref = matches!(a, BoardAction::ToggleSnap | BoardAction::ToggleGrid | BoardAction::ToggleArrowBinding | BoardAction::ToggleShowHints | BoardAction::ToggleMidpointSnapping
         | BoardAction::ToggleZenMode | BoardAction::ToggleStats | BoardAction::ToggleStatsPanel(_) | BoardAction::BoxSelection(_) | BoardAction::InputDevice(_));
@@ -55,7 +60,7 @@ pub fn run(me: &mut BoardView, a: BoardAction, window: &mut Window, cx: &mut Con
         BoardAction::LoadScene => return super::chrome::export::pick_scene(me, window, cx),
         // `actionToggleTheme`: the app's 外观 (its own ⌘⇧D handler). Through the window, which hands it on
         // once this click is over: `cx.dispatch_action` wants the window at once, while the click holds it.
-        BoardAction::ToggleAppearance => { window.dispatch_action(Box::new(crate::app::ToggleDarkMode), cx); return; }
+        BoardAction::ToggleAppearance => { window.dispatch_action(Box::new(crate::shell::ToggleDarkMode), cx); return; }
         _ => {}
     }
     let m = me.m.clone();
@@ -224,9 +229,15 @@ pub fn run(me: &mut BoardView, a: BoardAction, window: &mut Window, cx: &mut Con
     let mut r = r;
     if me.sliding() { r.capture_update = CaptureUpdateAction::Eventually; }
     me.apply(r, cx);
-    if pref && let Err(e) = super::prefs::store(&me.app) { cx.emit(super::BoardEvent::Toast(crate::design::ToastTone::Error, format!("{}: {e}", crate::settings::tr("设置保存失败", "Saving settings failed")))); }
+    if pref && let Err(e) = super::prefs::store(&me.app) { cx.emit(super::BoardEvent::Toast(crate::design::ToastTone::Error, format!("{}: {e}", crate::l10n::tr("设置保存失败", "Saving settings failed")))); }
     // the editor follows style changes
     if style && let Some(t) = &mut me.text { t.restyle = true; }
+}
+
+/// 锁定 (lock_ui.rs): a locked page's board goes into view mode and stays there; unlocked, back.
+pub fn set_locked(me: &mut BoardView, on: bool, cx: &mut Context<BoardView>) {
+    me.locked = on;
+    if me.app.view_mode_enabled != on { let r = view_mode(me, cx); me.apply(r, cx); }
 }
 
 /// `actionToggleViewMode` (⌥R): what's going on ends (`App.tsx`
@@ -447,7 +458,7 @@ fn copy_picture(me: &mut BoardView, png: bool, cx: &mut Context<BoardView>) {
         let _ = this.update(cx, |me, cx| {
             write_picture(me, &bd, png, cx);
             if crate::font_downloads::font(XL).is_none() {
-                cx.emit(super::BoardEvent::Toast(crate::design::ToastTone::Info, crate::settings::tr("中文手写字体还没下载好，已用系统字体代替", "The CJK handwriting font isn't downloaded yet, so the system font was used.").into()));
+                cx.emit(super::BoardEvent::Toast(crate::design::ToastTone::Info, crate::l10n::tr("中文手写字体还没下载好，已用系统字体代替", "The CJK handwriting font isn't downloaded yet, so the system font was used.").into()));
             }
         });
     }).detach();
@@ -463,7 +474,7 @@ fn write_picture(me: &mut BoardView, bd: &crate::whiteboard::Board, png: bool, c
     let href = |f: &super::types::FileData| -> Option<String> {
         use base64::Engine;
         if let Some(u) = &f.data_url { return Some(u.clone()); }
-        let bytes = fdl_core::vfs::read(crate::store::image_path_in(&root, f.path.as_deref()?)?).ok()?;
+        let bytes = fdl_core::vfs::read(fdl_core::library_paths::image_path_in(&root, f.path.as_deref()?)?).ok()?;
         Some(format!("data:{};base64,{}", f.mime_type, base64::engine::general_purpose::STANDARD.encode(bytes)))
     };
     let scene = super::json::serialize_as_json(&bd.elements, &bd.app, &bd.files, crate::whiteboard::FILE_SOURCE);
@@ -592,7 +603,7 @@ pub(crate) fn mermaid_scene(me: &BoardView, def: &str, quotes: bool) -> Result<(
     let parse = |d: &str| super::mermaid::parse_mermaid_to_excalidraw(d, m.clone());
     // the web: in Mermaid's own part, fetched with the dialog (`chrome::mermaid::open`)
     #[cfg(target_family = "wasm")]
-    let parse = |d: &str| crate::web_parts::mermaid_board(d, m.clone()).unwrap_or_else(|| Err(crate::settings::tr("正在载入 Mermaid…", "Loading Mermaid…").into()));
+    let parse = |d: &str| crate::web_parts::mermaid_board(d, m.clone()).unwrap_or_else(|| Err(crate::l10n::tr("正在载入 Mermaid…", "Loading Mermaid…").into()));
     let parsed = match parse(def) {
         Err(e) if quotes && def.contains('"') => parse(&def.replace('"', "'")).map_err(|_| e),
         r => r,
@@ -644,7 +655,7 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
     let data = parse_clipboard(text.as_deref(), html.as_deref(), plain);
     let mimes: Vec<&str> = images.iter().map(|i| i.format.mime_type()).collect();
     let at = if me.bounds.get().contains(&me.pointer) { me.scene_point(me.pointer) } else { view_center(me) };
-    if images.is_empty() && !plain && !paths.is_empty() && paths.iter().all(|p| crate::editor::image::is_local_image_file(p)) {
+    if images.is_empty() && !plain && !paths.is_empty() && paths.iter().all(|p| crate::pictures::is_local_image_file(p)) {
         super::tools::image::insert_files(me, paths, at, window, cx);
         return;
     }
@@ -666,7 +677,7 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
                 return;
             }
             let imgs: Vec<(Vec<u8>, String, Option<String>)> = ix.iter().filter_map(|i| images.get(*i)).filter_map(|img| {
-                crate::editor::image::clipboard_image_data(img).ok().map(|(b, ext)| (b.into_owned(), ext.to_string(), None))
+                crate::pictures::clipboard_image_data(img).ok().map(|(b, ext)| (b.into_owned(), ext.to_string(), None))
             }).collect();
             // `errors.imageInsertError`: none of them could be read
             if imgs.is_empty() && !ix.is_empty() { return toast(Tone::Error, tr("无法插入图像。请稍后再试……", "Couldn't insert image. Try again later..."), cx); }
@@ -739,7 +750,7 @@ fn paste_text(me: &mut BoardView, t: &str, plain: bool, at: [f64; 2], cx: &mut C
 static PLAIN_PASTE_TOAST_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 use crate::design::ToastTone as Tone;
-use crate::settings::tr;
+use crate::l10n::tr;
 
 /// A toast over the board (`appState.toast`, an `errorMessage` as `Tone::Error`).
 pub(crate) fn toast(tone: Tone, msg: &str, cx: &mut Context<BoardView>) { cx.emit(super::BoardEvent::Toast(tone, msg.to_string())); }

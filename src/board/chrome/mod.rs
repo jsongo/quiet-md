@@ -30,6 +30,7 @@ pub(crate) mod color_picker;
 pub mod colors;
 mod context_menu;
 mod controls;
+pub(crate) use controls::ask_items;
 pub(crate) mod convert;
 pub(crate) mod export;
 mod help;
@@ -203,7 +204,7 @@ pub(crate) fn legend(t: &'static str) -> Div {
 
 /// The key names upstream's `getShortcutKey` writes ("Cmd+Shift+Z").
 pub(crate) fn shortcut(s: &str) -> String {
-    use crate::settings::tr;
+    use crate::l10n::tr;
     let mac = cfg!(target_os = "macos");
     s.split('+').map(|k| match k {
         "CtrlOrCmd" => if mac { "Cmd" } else { "Ctrl" },

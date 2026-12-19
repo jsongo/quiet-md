@@ -61,7 +61,7 @@
   - `quiet run`：沙箱，60 秒超时，512MB 内存。整个脚本是一次事务。
   - 脚本的 `lib` API 和命令一一对应。
 - **给 Agent：**
-  - 配套 skill 在仓库根的 `skills/quiet-md/`（`SKILL.md` 加 `references/guide.md`），用社区通用的 skills CLI 安装：`npx skills add s1dashu/quiet-md`（Claude Code 装到 `~/.claude/skills/`，Codex 装到 `~/.agents/skills/`）。`references/guide.md` 也编进二进制，`quiet guide` 输出它，是唯一来源；原来的 `quiet skill install` 删掉了。SKILL.md 先教 Agent 检查和安装 CLI（见下面「分发」），再教用法，不提 MCP。只有一个 skill，不按功能拆分：触发描述覆盖「笔记、笔记库、周报、待办」等说法，正文是核心用法和在别人库里干活的规矩（先读后写、少改多加、批量改先 dry-run、写完告诉用户改了哪些路径、改错用 history 撤销）。
+  - 配套 skill 在仓库根的 `skills/quiet-md/`（`SKILL.md` 加 `references/guide.md`），用社区通用的 skills CLI 安装：`npx skills add s1dashu/quiet-md`（Claude Code 装到 `~/.claude/skills/`，Codex 装到 `~/.agents/skills/`）。`references/guide.md` 也编进二进制，`quiet guide` 输出它，是唯一来源；原来的 `quiet skill install` 删掉了。SKILL.md 是薄入口（2026-12-18 起）：触发描述、检查和安装 CLI（见下面「分发」）、「先运行 `quiet skill`，照它做」，和几条最要紧的规矩；命令、注意事项、在别人库里干活的规矩都在 `references/guide.md`，由本机 quiet 输出（第一行是它的版本号），所以永远和装着的 quiet 一致。SKILL.md 写明需要 quiet 0.2.13 或更新。插件（Codex、Claude）不带技能文件，MCP 的 instructions 先调 `quiet skill`；`launch.sh` 发现本机 quiet 比插件需要的旧，在 stderr 提示更新 Quiet。只有一个 skill，不按功能拆分，不提 MCP。
   - `quiet guide`（完整指南，`quiet skill` 是它的别名）和 `quiet help CMD`
   - `quiet mcp`（两个工具）
 - **和应用共存：**
@@ -102,12 +102,12 @@
 - 已知限制：CLI 和应用在同一个 2 秒窗口里各自改列表，后写的一方会覆盖先写的一方（应用没有合并文件里的改动）。
 
 **`quiet open`**
-- `quiet open DOC[#REF]`：CLI 先在磁盘上解析文档和块（REF 和 `read` 的一样：`#3~k7f2`、`#2.1`、标题文字），把块换成带指纹的位置 ref，拼成 `quietmd://open?top=<key>&doc=<id>&block=%233~k7f2`，交给系统打开（macOS `open`，Windows `rundll32 url.dll,FileProtocolHandler`（`start` 是 cmd 内建命令，链接里的 `&` 会被当成命令分隔符），Linux `xdg-open`）；应用没开就会被启动。`--dry-run` 只打印链接。
+- `quiet open DOC[#REF]`：CLI 先在磁盘上解析文档和块（REF 和 `read` 的一样：`#3~k7f2`、`#2.1`、标题文字），把块换成带指纹的位置 ref，拼成 `quietmd://open?top=<key>&doc=<id>&block=%233~k7f2`，交给系统打开（macOS `open`，Windows `rundll32 url.dll,FileProtocolHandler`（`start` 是 cmd 内建命令，链接里的 `&` 会被当成命令分隔符），Linux `xdg-open`）；应用没开就会被启动。`--dry-run` 只打印链接。默认不抢焦点（用户 2026-12-18：Agent 打开文档时用户可能正在别的应用里打字）：链接带 `bg=1`（`fdl_core::app_url::BACKGROUND`），macOS 用 `open -g` 启动；应用收到这种链接不激活、不拿键盘，按 设置 › Agent › 打开文档时显示在（`show_aside`，用户 2026-12-18 补充：要看得见）把窗口放到用户没在用的那块屏（避开鼠标和前台窗口所在的屏；只有一块屏就在这块；已经在空闲屏上就不动）并提到前面：macOS `orderFrontRegardless` 加一次性的 moveToActiveSpace，不 makeKey；Windows `SW_SHOWNOACTIVATE` 加 `SetWindowPos(HWND_TOP, SWP_NOACTIVATE)`；「只在后台切换」一档只切文档。同时 macOS 的 Dock 图标跳一下，Windows 任务栏按钮闪，为它启动时新窗口不拿键盘（Windows `SW_SHOWNOACTIVATE`），也不调 `activate`。Linux 上窗口焦点由窗口管理器决定，应用不主动要焦点。`--focus` 去掉 `bg=1`，照旧切到前台。MCP 的 `open_in_quiet` 同理，`focus: true` 时才切到前台。
 - `quiet open --folder FOLDER`：`quietmd://open?top=<key>&folder=<id>`，打开文件夹页；只给顶层文件夹时打开它自己的页（`quiet open 工作` 不是文档时也按文件夹处理）。`quiet open --trash`：`quietmd://open?view=trash`。`quiet new … --open` 写完后打开新文档。
 - `--library DIR` 时，那个文件夹要在应用的列表里（按路径找应用用的 key），否则报 `not_open`。
 - 测试设 `QUIET_MD_OPEN_LOG=<文件>`：链接追加写进这个文件，不交给系统（各平台一样）。
 - **链接格式和安全**（`fdl_core::app_url`）：只有 `open` 一种动作，只做导航，不写、不执行任何东西。参数只认 `top`、`doc`、`block`、`folder`、`view`，每个最多一次；`top`、`doc`、`folder` 只能是 id 字符（字母数字和 `._:-`，最长 200）；`block` 必须是 ref 格式；`view` 只认 `trash`；链接最长 2048。有任何一项不对，整条拒绝，应用提示「无法打开链接」。找不到文档或文件夹（被移走、文件夹不在侧栏）给出提示，不崩。
-- **应用端**（`local_files.rs`）：macOS 的 `on_open_urls`，Windows / Linux 的命令行参数，都进 `Incoming`；等窗口列完文件夹再处理链接（`Workspace::open_link`）。文档按 id 找（跨文件夹唯一），`try_open` 打开后用 `block_ref::locate` 找块：位置上的块指纹对得上就用它，否则用全文唯一同指纹的块（块被挪过），再找不到就打开文档并提示「找不到那个块」。找到的块滚到可见（`scroll_to_block`）并进入块选中（`select_block`），和反向链接跳转同一套。块的 ref 规则从 CLI 挪进了 core 的 `block_ref.rs`，两边共用。
+- **应用端**（`local_files.rs`）：macOS 的 `on_open_urls`，Windows / Linux 的命令行参数（应用已开着时由 `single_instance` 转给正在运行的那份），都进 `Incoming`；等窗口列完文件夹再处理链接（`Workspace::open_link`）。链接在最前面的窗口里跳转，不开新窗口；同样从外面来的 Markdown 文件，应用已开着时各开一个新窗口（`Landing::Window`，tabs-and-splits.md 第 2 节）。文档按 id 找（跨文件夹唯一），`try_open` 打开后用 `block_ref::locate` 找块：位置上的块指纹对得上就用它，否则用全文唯一同指纹的块（块被挪过），再找不到就打开文档并提示「找不到那个块」。找到的块滚到可见（`scroll_to_block`）并进入块选中（`select_block`），和反向链接跳转同一套。块的 ref 规则从 CLI 挪进了 core 的 `block_ref.rs`，两边共用。
 - **注册 scheme：**
   - macOS：只有 `scripts/release.sh` 生成的正式包在 Info.plist 里声明 `CFBundleURLTypes`（`quietmd`）。`scripts/preview.sh` 的预览包不声明（2026-11-27 定）：预览包和正式包同时存在时，链接只会交给正式版，`quiet open` 不会把用户带到一个开发版上。实测（LaunchServices 里注册两个按这两份 Info.plist 做的空壳包，问 `NSWorkspace URLsForApplicationsToOpenURL`）：候选只有正式包；换成改之前的预览 plist，两个都是候选。旧的预览包重新跑一次 `preview.sh` 就会被重新注册，不再认领 `quietmd`。
   - Windows：`packaging/windows/quiet-md.iss` 在 `HKA\Software\Classes\quietmd` 下注册 `URL Protocol`，命令是 `"quiet_md.exe" "%1"`，卸载时删除。验证：装好后在 PowerShell 跑 `Start-Process 'quietmd://open?view=trash'`，或 `quiet open --trash`，应用应打开回收站；`reg query HKCU\Software\Classes\quietmd\shell\open\command`（全局安装时是 HKLM）能看到命令。
@@ -123,7 +123,7 @@
       ```
       测完重新跑一次 `scripts/preview.sh`（重写 Info.plist 并重新注册），预览包就不再认领 `quietmd`。同一台机器上还装着正式版时，两个都声明了 `quietmd`，系统挑哪个不固定（和是否在运行无关），在没装正式版的机器上测最确定。
     - 用正式包测：`SIGNING_IDENTITY=- scripts/release.sh` 生成一个 ad-hoc 签名、不公证的正式包（`dist-release.*/Quiet.app`），`lsregister -f` 注册后再 `quiet open …`。注意它就是正式版：从系统启动时没有 `QUIET_MD_HOME`，打开的是默认文档库。测完 `lsregister -u` 并删掉这个目录，链接回到装好的 Quiet。装着正式版时同样有两个候选。
-  - 应用没有单实例：Windows 和 Linux 上，应用开着时再打开链接会另起一个进程（macOS 由系统交给正在运行的那个）。做单实例转发之前，这两个平台上的 `quiet open` 会多开一个窗口。
+  - 单实例：Windows 和 Linux 上，应用开着时再打开链接会另起一个进程，它把链接转给正在运行的那份后退出（`single_instance.rs`；macOS 由系统交给正在运行的那个），所以 `quiet open` 不会多开窗口。
 
 ## GUI 操作 → CLI 命令
 
@@ -189,6 +189,8 @@
 | 设置 › 编辑 | 退格回到标题、中英空格、Markdown 快捷输入、自动配对、智能标点、插入菜单、Vim、快捷新建、代码块自动换行和缩进、页码、粘贴方式、平滑光标、打字机和段落聚焦、图片宽度和对齐、评论栏、拼写和语法 | `quiet settings` 显示，`--set KEY=VALUE` 修改（写应用的 preferences.json，应用回到前台时读到） | 有 |
 | 设置 › 同步 | 迁移旧版布局 | — | 只属于界面（要用户在应用里同意；CLI 打开旧布局时照样能读写） |
 | 设置 › 同步 | 登录、退出、设备列表、文件夹同步开关、立即同步、云端文件夹、版本历史、导出 | `quiet sync login\|logout\|devices\|status\|on\|off\|now\|list-remote\|clone\|history\|restore\|export` | 有 |
+| 设置 › 同步 › 飞书 | 连接飞书（扫码注册个人应用 / 自带应用）、断开、同步列表和状态、添加同步（含预览和损失清单）、立即同步、断开同步 | `quiet feishu login [--lark] [--app ID]\|logout\|whoami\|status\|spaces\|tree PLACE\|link FOLDER PLACE… [--dry-run]\|unlink\|sync [--all] [--watch]` | 有（账号和钥匙串与桌面共用 `remote::feishu::local`，连接存在顶层文件夹的 `_root`，页面走 `feishu_pages::StorePages`） |
+| 新建菜单 / 文档的 ⋯ | 从飞书链接新建、在飞书中打开 | `quiet feishu pull URL [FOLDER]`、`quiet feishu open DOC` | 有 |
 | 设置 › 关于 | 导入最新的开始指南 | `quiet guide import` | 有 |
 | 设置 › 其他 | 语言、主题、字体、动画、快捷键、检查更新、匿名统计 | `quiet telemetry` 管 CLI 自己的统计 | 只属于界面 |
 | 文件操作撤销 | ⌘Z 撤销移动、删除 | `--dry-run`、`untrash`、`history`/`restore` | 只属于界面（撤销栈在窗口里） |
@@ -324,12 +326,18 @@ CLI 能做应用里数据表的大部分事：读视图、按条件查、改字�
 **怎么发：**
 - 每次运行只在本地计数（`<数据目录>/quiet-md/cli-usage.json`）。
 - 已经结束的日子，至多每小时一次，由后台的 `quiet __send-usage` 用系统 `curl` 发到 `POST telemetry.quiet.md/v1/cli`，不拖慢命令本身。
-- 服务端是 `services/stats` Worker：存进 `cli_reports`，每天 00:30 UTC 汇总成 `cli.*` 指标。
+- 服务端是 `services/stats` Worker：存进 `cli_reports`，每天 00:30 UTC 汇总成 `cli.*` 指标。回复里带 `latest`（这台电脑所在平台的更新清单里的版本，Cloudflare 缓存一小时），命令行记进 `cli-usage.json`。
+
+**新版本提示**（用户 2026-12-18 批的方案，照 lark-cli）：
+- 不新增任何请求。版本只从两处来：应用已经下载好的更新包（`updates/<版本>/manifest.json`，和 `src/update.rs` 同一个文件夹），或者上面统计回复里的 `latest`。两处都没有（统计关了、应用也不检查更新）就不提示。
+- 比当前 quiet 新时，命令结束后在 stderr 打一行，stdout 和 `--json` 不受影响；同一版本每天（UTC）最多一次，记在 `cli-usage.json` 的 `notice`。已下载：「重启 Quiet 完成更新（quiet 命令随之更新）」；没下载：「到 https://quiet.md 下载」。跟随应用的界面语言（简体中文用中文，其余英文）。
+- `quiet version` 多一行写同样的话。`CI`、`DO_NOT_TRACK`、`QUIET_NO_TELEMETRY`、`QUIET_NO_UPDATE_NOTICE`、`quiet mcp` 和 `__send-usage` 不提示。
+- 不做 `quiet update`：quiet 没有单独的发行渠道，跟着应用一起更新。
 
 **默认开启**（用户 2026-11-22 定的）：
 - 第一次运行时在 stderr 说明一次。
 - `quiet telemetry off` 关闭并忘掉 id，`quiet telemetry status` 查看本地记了什么。
-- 以下情况完全不计数：设置了 `DO_NOT_TRACK` 或 `QUIET_NO_TELEMETRY`；在 CI 里；应用「设置 › 网络与隐私」里关了「匿名使用统计」（没动过这个开关时跟随「自动检查更新」）。
+- 以下情况完全不计数：设置了 `DO_NOT_TRACK` 或 `QUIET_NO_TELEMETRY`；在 CI 里；应用「设置 › 网络与隐私」里关了「匿名使用统计」（独立开关，新装默认开；老版本设置里没动过它的，第一次打开 0.2.13 时固定成当时「自动检查更新」的值，#771）。
 - 应用设置里这个开关旁写明发什么、不发什么，用户在应用里就能看到并关掉（CLI 多数由 Agent 调用，首次提示用户本人看不到）。
 - README 的隐私说明相应写明了这一点。
 

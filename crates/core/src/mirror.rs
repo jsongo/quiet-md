@@ -57,7 +57,7 @@ impl Place {
     pub fn save(&self, key: &str, m: &Mirror) -> Result<()> {
         let d = self.folder(key);
         crate::vfs::create_dir_all(&d)?;
-        crate::store::write_atomic(&d.join("mirror.json"), &serde_json::to_vec_pretty(m)?)
+        crate::disk::write_atomic(&d.join("mirror.json"), &serde_json::to_vec_pretty(m)?)
     }
 
     /// Stop mirroring `key`: its settings, local repository and token go; the remote is left as it is.
@@ -71,7 +71,7 @@ impl Place {
     #[cfg(any(target_family = "wasm", target_os = "ios", target_os = "android"))]
     fn entry(&self, _url: &str) -> Option<NoKeychain> { None }
 
-    fn token_file(&self, url: &str) -> PathBuf { self.dir.join("tokens").join(crate::sync_base::blob_sha(url.as_bytes())) }
+    fn token_file(&self, url: &str) -> PathBuf { self.dir.join("tokens").join(crate::hash::blob_sha(url.as_bytes())) }
 
     pub fn token(&self, url: &str) -> Option<String> {
         if let Some(e) = self.entry(url) && let Ok(t) = e.get_password() && !t.is_empty() { return Some(t) }
@@ -82,7 +82,7 @@ impl Place {
         if let Some(e) = self.entry(url) && e.set_password(token).is_ok() { return Ok(()) }
         let p = self.token_file(url);
         if let Some(d) = p.parent() { crate::vfs::create_dir_all(d)?; }
-        crate::store::write_atomic(&p, token.as_bytes())?;
+        crate::disk::write_atomic(&p, token.as_bytes())?;
         #[cfg(unix)]
         { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)); }
         Ok(())

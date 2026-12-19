@@ -2,8 +2,8 @@
 //! (`Sieve`), sort and group keys computed once per record, so a pass over
 //! a large table allocates per row only what its text columns need.
 
-use super::field;
-use super::model::*;
+use crate::table_model::field;
+use crate::table_model::*;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

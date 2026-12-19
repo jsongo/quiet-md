@@ -1,6 +1,6 @@
 # Spanish (es) glossary
 
-Reference for translating Quiet's interface into Spanish (`src/l10n/es.rs`). Add new entries the way this table does. Sources, in order of priority: the Spanish macOS system UI (menus, Finder, Trash, Settings), then Notion, Obsidian and Lark in Spanish, and Microsoft Word / Windows for Windows-only strings (e.g. *Explorador de archivos*). The variety is neutral Spanish that leans on Apple's es-ES wording (*Ajustes*, *ordenador*, *vídeo*, *Cuenta atrás*).
+Reference for translating Quiet's interface into Spanish (the Español column of `src/l10n/strings/`). Add new entries the way this table does. Sources, in order of priority: the Spanish macOS system UI (menus, Finder, Trash, Settings), then Notion, Obsidian and Lark in Spanish, and Microsoft Word / Windows for Windows-only strings (e.g. *Explorador de archivos*). The variety is neutral Spanish that leans on Apple's es-ES wording (*Ajustes*, *ordenador*, *vídeo*, *Cuenta atrás*).
 
 ## Conventions
 

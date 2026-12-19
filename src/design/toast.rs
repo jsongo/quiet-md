@@ -2,8 +2,11 @@
 //! description under it in `muted-foreground`, an optional action (「撤销」), cancel (「稍后」) and close button. Each
 //! window keeps its own stack, the newest in front: three show, the ones behind peeking out under
 //! the front one until the pointer comes onto the stack, which spreads them out and stops every
-//! clock. A toast shows 4s (6s with an action, to leave time to reach it) and fades over its last
-//! .3s. Esc closes the front one only while the keyboard is on the stack (Radix: "When focus is on a
+//! clock, as the window going to the background does (Sonner pauses while the page is hidden). A
+//! toast shows 4s (6s with an action, to leave time to reach it). It comes in from the edge, a whole
+//! card's height, fading in, and goes back out the same way over its last .4s (Sonner's
+//! `translateY(100%)`, 400ms); dragged 45 towards the edge or the side, it goes (Sonner's swipe).
+//! Spreading out and gathering in jump (Sonner eases them over 400ms: DESIGN_SYSTEM.md C). Esc closes the front one only while the keyboard is on the stack (Radix: "When focus is on a
 //! Toast, Escape closes it"; Sonner's Toaster): a click on it takes the focus, and it goes back to
 //! whoever had it once no toast is left. Esc elsewhere stays with the editor, the menus and so on.
 //!
@@ -24,25 +27,27 @@ use web_time::Instant;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ToastTone { Success, Error, Info }
 
-/// Sonner's `width`, `gap` and `visibleToasts`; how far each toast behind peeks out and how much
-/// narrower it is (Sonner scales it by 5% a step).
+/// Sonner's `width`, `gap` and `visibleToasts`; each toast behind is lifted a `gap` and scaled 5%
+/// smaller a step about its centre (`scale(1 - 0.05 i)`), so it peeks out `GAP - 2.5% of its height`.
 const WIDTH: f32 = 356.;
 const GAP: f32 = 14.;
 const SHOWN: usize = 3;
-const PEEK: f32 = 10.;
-const NARROW: f32 = 9.;
-/// The title and the description wrap, each to this many lines, then end in an ellipsis.
-const LINES: usize = 3;
+const SCALE: f32 = 0.05;
+/// Sonner's `SWIPE_THRESHOLD`.
+const SWIPE: f32 = 45.;
+/// `[data-title]` line-height 1.5, `[data-description]` 1.4, at 13.
+const TITLE_LINE: f32 = 19.5;
+const DESCRIPTION_LINE: f32 = 18.2;
 const LIFE: f32 = 4.;
 const LIFE_ACTION: f32 = 6.;
 /// `lasting`: until a button closes it (Sonner's `duration: Infinity`), an hour in effect.
 const LIFE_LASTING: f32 = 3600.;
-const FADE: f32 = 0.3;
+/// Sonner's 400ms out (`motion::TOAST`).
+const FADE: f32 = 0.4;
 /// A phone's: below the window's header (and the status bar above it), clear of the path in it (a toast over the breadcrumbs hid
 /// where a move went), above the keyboard.
-const TOP: f32 = crate::app::HEADER_H + 8.;
-/// Elsewhere at the bottom, Sonner's `bottom-center` and its offset: under the header a toast
-/// still covered a folder page's first cards.
+const TOP: f32 = crate::design::HEADER_H + 8.;
+/// Elsewhere Sonner's `bottom-right` (shadcn's `Toaster` keeps it), its offset 24 from both edges.
 const BOTTOM: Option<f32> = if super::touch() { None } else { Some(24.) };
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -69,35 +74,32 @@ impl Toast {
     fn life(&self) -> f32 { if self.lasting { LIFE_LASTING } else if self.action.is_some() { LIFE_ACTION - if super::touch() { 2. } else { 0. } } else { LIFE - if super::touch() { 1. } else { 0. } } }
 
     /// The card. `close` closes it (the ✕, and after the action); `id` keeps its buttons apart.
-    fn card(&self, id: u64, close: Option<Run>, window: &Window) -> Stateful<Div> {
+    fn card(&self, id: u64, close: Option<Run>, _: &Window) -> Stateful<Div> {
         let g = geo();
         let mark = match self.tone { ToastTone::Success => "circle-check", ToastTone::Error => "octagon-x", ToastTone::Info => "info" };
-        // the text's column: the card less its padding, the mark and the action's button
-        let button_w = |b: &Option<(SharedString, Run)>| b.as_ref().map_or(0., |(name, _)| line_w(&crate::settings::label(name), g.text_xs, window) + 16. + 6.);
-        let action_w = button_w(&self.action) + button_w(&self.cancel);
-        let width = WIDTH - 2. * g.toast_px - 16. - 6. - action_w;
-        let text = |s: &SharedString| div().min_w_0().child(clamped(&crate::settings::label(s), width, window));
+        // wrapping as long as it runs, as Sonner's does
+        let text = |s: &SharedString, line: f32| div().min_w_0().line_height(px(line)).child(SharedString::from(crate::l10n::label(s).to_string()));
         div().id(("toast", id as usize)).relative().w(px(WIDTH)).flex().items_center().gap(px(6.)).px(px(g.toast_px)).py(px(g.toast_py)).rounded(px(g.toast_r))
             .bg(color::popover()).shadow(shadow::toast())
             .font_family(crate::theme::ui_family()).text_size(px(13.)).line_height(px(super::text::SM_LINE)).text_color(color::foreground())
             .when(super::touch(), |d| { let close = close.clone(); d.on_click(move |_, window, cx| if let Some(c) = &close { c(window, cx) }) })
             .child(icon(mark, 16., color::foreground()).flex_none())
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                .child(text(&self.title))
-                .when_some(self.description.as_ref(), |d, s| d.child(text(s).text_color(color::muted_foreground()))))
+                .child(text(&self.title, TITLE_LINE))
+                .when_some(self.description.as_ref(), |d, s| d.child(text(s, DESCRIPTION_LINE).text_color(color::muted_foreground()))))
             .when_some(self.cancel.clone(), |d, (name, run)| {
                 let close = close.clone();
-                d.child(Button::secondary(("toast-cancel", id as usize)).sized(ButtonSize::Xs).label(crate::settings::label(&name))
+                d.child(Button::secondary(("toast-cancel", id as usize)).sized(ButtonSize::Xs).label(crate::l10n::label(&name))
                     .on_click(move |_, window, cx| { cx.stop_propagation(); run(window, cx); if let Some(c) = &close { c(window, cx) } }))
             })
             .when_some(self.action.clone(), |d, (name, run)| {
                 let close = close.clone();
-                d.child(Button::primary(("toast-action", id as usize)).sized(ButtonSize::Xs).label(crate::settings::label(&name))
+                d.child(Button::primary(("toast-action", id as usize)).sized(ButtonSize::Xs).label(crate::l10n::label(&name))
                     .on_click(move |_, window, cx| { cx.stop_propagation(); run(window, cx); if let Some(c) = &close { c(window, cx) } }))
             })
             .when(self.close, |d| {
                 let close = close.clone();
-                d.child(div().id(("toast-close", id as usize)).absolute().top(px(-6.)).left(px(-6.)).size(px(20.)).rounded_full().flex().items_center().justify_center()
+                d.child(div().id(("toast-close", id as usize)).absolute().top(px(-7.)).left(px(-7.)).size(px(20.)).rounded_full().flex().items_center().justify_center()
                     .bg(color::popover()).border_1().border_color(color::border()).cursor_control().hover(|d| d.bg(color::muted()))
                     .child(icon("x", 12., color::foreground()))
                     .on_click(move |_, window, cx| { cx.stop_propagation(); if let Some(c) = &close { c(window, cx) } }))
@@ -108,36 +110,6 @@ impl Toast {
 /// Drawn where it is put (the 组件库's samples): its action runs, its ✕ does nothing.
 impl RenderOnce for Toast {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement { self.card(0, None, window) }
-}
-
-fn style(size: f32, window: &Window) -> TextStyle {
-    let mut style = window.text_style();
-    style.font_family = crate::theme::ui_family().into();
-    style.font_size = px(size).into();
-    style
-}
-
-fn line_w(s: &str, size: f32, window: &Window) -> f32 {
-    let run = style(size, window).to_run(s.len());
-    f32::from(window.text_system().shape_line(s.to_string().into(), px(size), &[run], None).width)
-}
-
-/// `s` as at most `LINES` lines of the toast's text `width` wide, ending in "…" when cut (GPUI's
-/// `line_clamp` cuts at `LINES` widths, not at where the lines wrap).
-fn clamped(s: &str, width: f32, window: &Window) -> SharedString {
-    let lines = |s: &str| {
-        let run = style(13., window).to_run(s.len());
-        window.text_system().shape_text(s.to_string().into(), px(13.), &[run], Some(px(width)), None)
-            .map(|ls| ls.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>()).unwrap_or(1)
-    };
-    if lines(s) <= LINES { return s.to_string().into(); }
-    let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).collect();
-    let (mut lo, mut hi) = (0, ends.len());
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2;
-        if lines(&format!("{}…", &s[..ends[mid]])) <= LINES { lo = mid } else { hi = mid }
-    }
-    format!("{}…", s[..ends[lo]].trim_end()).into()
 }
 
 /// A toast's clock: what has run, and since when it runs again (None: stopped).
@@ -161,7 +133,7 @@ struct Live { id: u64, toast: Toast, clock: Clock }
 /// A window's toasts, the newest first; whether the pointer is over them; the stack's focus and
 /// whoever had the focus before a click took it.
 #[derive(Default)]
-struct Stack { live: Vec<Live>, over: bool, focus: Option<FocusHandle>, prev: Option<FocusHandle> }
+struct Stack { live: Vec<Live>, over: bool, focus: Option<FocusHandle>, prev: Option<FocusHandle>, away: bool, drag: Option<Point<Pixels>> }
 
 impl Stack {
     /// Once no toast is left to take Esc and the keyboard is still here: where it goes back to
@@ -193,7 +165,7 @@ pub fn show(window: AnyWindowHandle, t: Toast, cx: &mut App) {
     toaster.stacks.retain(|_, s| s.live.iter().any(|l| !l.clock.over()));
     let s = toaster.stacks.entry(window.window_id()).or_default();
     let mut clock = Clock { life: t.life(), ran: Duration::ZERO, since: Some(Instant::now()), closing: false };
-    if s.over { clock.stop(); }
+    if s.over || s.away { clock.stop(); }
     let stack = &mut s.live;
     // The same note again (a key typed in 阅读模式) starts over in front rather than piling up.
     let id = match stack.iter().position(|l| !l.clock.closing && l.toast.same(&t)) { Some(i) => stack.remove(i).id, None => id };
@@ -249,8 +221,26 @@ fn hover(window: AnyWindowHandle, on: bool, cx: &mut App) {
     if super::touch() { return }
     let Some(s) = cx.default_global::<Toaster>().stacks.get_mut(&window.window_id()) else { return };
     s.over = on;
-    for l in s.live.iter_mut().filter(|l| !l.clock.closing) { if on { l.clock.stop() } else { l.clock.go() } }
+    let stop = on || s.away;
+    for l in s.live.iter_mut().filter(|l| !l.clock.closing) { if stop { l.clock.stop() } else { l.clock.go() } }
     wake(window, cx);
+}
+
+/// A press on the stack and the pointer dragged on: `SWIPE` towards the edge, or to either side,
+/// closes the front toast (Sonner's swipe to dismiss).
+fn drag(window: &mut Window, at: Option<Point<Pixels>>, cx: &mut App) {
+    let handle = window.window_handle();
+    let Some(s) = cx.default_global::<Toaster>().stacks.get_mut(&handle.window_id()) else { return };
+    let Some(p) = at else { s.drag = None; return };
+    let Some(from) = s.drag else { s.drag = Some(p); return };
+    let (dx, dy) = (f32::from(p.x - from.x), f32::from(p.y - from.y));
+    let towards = if BOTTOM.is_some() { dy } else { -dy };
+    if towards < SWIPE && dx.abs() < SWIPE { return }
+    s.drag = None;
+    if let Some(l) = s.live.iter_mut().find(|l| !l.clock.closing && !l.clock.over()) { l.clock.close(); }
+    let to = s.release(window);
+    give_back(to, window, cx);
+    wake(handle, cx);
 }
 
 /// Draws `window` again now and when the next fade starts (the fade's own frames carry it on).
@@ -280,14 +270,29 @@ pub fn toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     }
     if s.focus.is_none() { let f = cx.focus_handle(); cx.default_global::<Toaster>().stacks.get_mut(&id)?.focus = Some(f); }
     let s = cx.default_global::<Toaster>().stacks.get_mut(&id)?;
+    // the window gone to the background: every clock waits for it
+    let away = !window.is_window_active() && !crate::devtools::scripted();
+    if away != s.away {
+        s.away = away;
+        let stop = away || s.over;
+        for l in s.live.iter_mut().filter(|l| !l.clock.closing) { if stop { l.clock.stop() } else { l.clock.go() } }
+        if !stop { cx.defer(move |cx| wake(handle, cx)); }
+    }
+    let s = cx.default_global::<Toaster>().stacks.get_mut(&id)?;
     let (over, focus) = (s.over, s.focus.clone()?);
     if s.live.iter().any(|l| l.clock.fading()) { window.request_animation_frame(); }
     let shown: Vec<_> = s.live.iter().take(SHOWN).map(|l| (l.id, l.toast.clone(), l.clock.opacity())).collect();
     let closer = |id: u64| -> Run { Rc::new(move |window, cx| close(window, id, cx)) };
+    // in from the edge and back out to it, a whole card's way, fading (Sonner's `translateY(100%)`)
+    let side = if BOTTOM.is_some() { super::motion::Side::Top } else { super::motion::Side::Bottom };
+    let moving = |id: u64, card: Stateful<Div>, op: f32| {
+        let e = super::motion::Enter::new(("toast-in", id as usize), card, super::motion::TOAST).side(Some(side)).whole();
+        if op < 1. { e.at(op) } else { e }
+    };
     let stack_el = if over {
         // spread out: each whole, the newest nearest the edge
         div().flex().map(|d| if BOTTOM.is_some() { d.flex_col_reverse() } else { d.flex_col() }).gap(px(GAP))
-            .children(shown.into_iter().map(|(id, t, op)| t.card(id, Some(closer(id)), window).opacity(op)))
+            .children(shown.into_iter().map(|(id, t, op)| moving(id, t.card(id, Some(closer(id)), window), op)))
     } else {
         // the ones behind as bare cards peeking out past the front one (away from the edge), drawn first so it covers them
         let mut it = shown.into_iter();
@@ -295,18 +300,22 @@ pub fn toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let behind: Vec<_> = it.enumerate().map(|(i, (id, t, op))| (i + 1, id, t, op)).collect();
         div().relative()
             .children(behind.into_iter().rev().map(|(i, id, _, op)| {
-                let (dy, dx) = (if BOTTOM.is_some() { -PEEK } else { PEEK } * i as f32, NARROW * i as f32);
-                div().id(("toast-behind", id as usize)).absolute().top(px(dy)).bottom(px(-dy)).left(px(dx)).right(px(dx)).rounded(px(geo().toast_r))
-                    .bg(color::popover()).shadow(shadow::toast()).opacity(op)
+                // lifted a gap a step, in the front one's place, then shrunk about its centre: an
+                // inner box `SCALE / 2` of the front's height in from the top and the bottom
+                let (dy, k) = (if BOTTOM.is_some() { -GAP } else { GAP } * i as f32, SCALE / 2. * i as f32);
+                div().absolute().top(px(dy)).bottom(px(-dy)).left_0().right_0().child(
+                    div().id(("toast-behind", id as usize)).absolute().top(relative(k)).bottom(relative(k)).left(px(WIDTH * k)).right(px(WIDTH * k)).rounded(px(geo().toast_r))
+                        .bg(color::popover()).shadow(shadow::toast()).opacity(op))
             }))
-            .child(front.card(fid, Some(closer(fid)), window).opacity(fop))
+            .child(moving(fid, front.card(fid, Some(closer(fid)), window), fop))
     };
     let vw = window.viewport_size().width;
     let area = div().id("toaster").track_focus(&focus).occlude().on_hover(move |on, _, cx| hover(handle, *on, cx))
         .capture_any_mouse_down(|_, window, cx| take_focus(window, cx))
+        .when(!super::touch(), |d| d.on_mouse_move(|e, window, cx| drag(window, e.dragging().then_some(e.position), cx)))
         .on_key_down(|e, window, cx| if e.keystroke.key == "escape" && dismiss_front(window, cx) { cx.stop_propagation() })
         .child(stack_el);
     let at = match BOTTOM { Some(b) => anchored().anchor(Anchor::BottomLeft).position(point(px(0.), window.viewport_size().height - px(b))), None => anchored().position(point(px(0.), px(TOP) + window.insets().safe_area.top)) };
     Some(deferred(at.position_mode(AnchoredPositionMode::Window)
-        .child(div().w(vw).flex().justify_center().child(area))).with_priority(20).into_any_element())
+        .child(div().w(vw).flex().map(|d| match BOTTOM { Some(b) => d.justify_end().pr(px(b)), None => d.justify_center() }).child(area))).with_priority(crate::design::layer::TOAST).into_any_element())
 }

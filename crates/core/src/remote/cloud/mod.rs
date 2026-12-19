@@ -14,7 +14,7 @@
 //! sync on a folder kept in memory, with the browser's HTTP and WebSocket.
 //!
 //! The same client syncs with a server someone deployed on their own Cloudflare
-//! account (cloud-self-host.md): [`local::Connection`] and [`local::connect`]
+//! account (cloud-self-host.md): [`crate::app_url::Connection`] and [`local::connect`]
 //! pair with it, [`deploy`] puts it there.
 
 pub mod api;

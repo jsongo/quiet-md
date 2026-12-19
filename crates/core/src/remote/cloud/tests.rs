@@ -51,7 +51,7 @@ fn vector_objects() -> Vec<(&'static str, Kind, Vec<u8>)> {
     ]);
     let commit = Commit {
         v: 1, tree: object::object_sha(Kind::Tree, &tree), parent: None, device: "d1".into(), device_name: "Mac \u{1f600}".into(),
-        time: 1764000000000, message: "周报 (Mac)".into(), enc: "none".into(), format: 6, app: "0.2.1/macos".into(),
+        time: 1764000000000, message: "周报 (Mac)".into(), enc: "none".into(), format: 6, app: "0.2.1/macos".into(), migrated_from: vec![],
     };
     let chunks = Chunks { size: 3, sha: blob_sha(b"abc"), chunks: vec![blob_sha(b"ab"), blob_sha(b"c")] };
     vec![("blob", Kind::Blob, "中文\n".as_bytes().to_vec()), ("tree", Kind::Tree, tree), ("commit", Kind::Commit, commit.encode()), ("chunks", Kind::Chunks, chunks.encode())]
@@ -119,7 +119,7 @@ fn big_files_are_chunked() {
 #[derive(Default)]
 struct Trees(std::cell::RefCell<BTreeMap<String, Vec<u8>>>);
 impl Trees {
-    fn fetch(&self, s: &str) -> crate::remote::Result<Vec<Item>> { object::decode_tree(self.0.borrow().get(s).ok_or(Error::NotFound(s.into()))?) }
+    fn fetch(&self, s: &str) -> crate::remote::Result<Vec<Item>> { Ok(object::decode_tree(self.0.borrow().get(s).ok_or(Error::NotFound(s.into()))?)?) }
     fn build(&self, base: Option<&str>, edits: &[(&str, Option<&str>)]) -> String {
         let f = |s: &str| self.fetch(s);
         let mut n = Node::open(base, &f).unwrap();
@@ -339,7 +339,7 @@ fn the_service_holds_its_rules() {
     assert!(matches!(a.head("main"), Err(Error::Offline(_))));
     cloud.set_offline(false);
     // A head can't move to a commit whose objects aren't there.
-    let fake_commit = Commit { v: 1, tree: blob_sha(b"no such tree"), parent: Some(c.clone()), device: "d".into(), device_name: "d".into(), time: 0, message: String::new(), enc: "none".into(), format: 6, app: String::new() };
+    let fake_commit = Commit { v: 1, tree: blob_sha(b"no such tree"), parent: Some(c.clone()), device: "d".into(), device_name: "d".into(), time: 0, message: String::new(), enc: "none".into(), format: 6, app: String::new(), migrated_from: vec![] };
     let bytes = fake_commit.encode();
     let sha = object::object_sha(Kind::Commit, &bytes);
     let send = |method: &str, path: &str, body: Vec<u8>, kind: Option<&str>| {
@@ -534,8 +534,7 @@ fn status_and_records_round_trip() {
         known: vec!["https://sync.example.com".into()],
         sync_off: true,
         space: None,
-        e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true, via: "recovery".into(), since: 7 }], joins: vec![E2eeJoin { id: "p1".into(), since: 1 }], password: true,
-            pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false, request: Some("p2".into()), needs_app: false, recovering: true, recover_error: Some("x".into()) },
+        e2ee: E2ee { recovering: true, recover_error: Some("x".into()) },
     };
     let j = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap().e2ee, s.e2ee);
@@ -565,7 +564,7 @@ fn status_and_records_round_trip() {
     assert!(!j.contains("server") && !j.contains("setup"), "{j}");
 
     let data = temp("appdata");
-    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), theirs_device_id: String::new(), regions: vec![], time: 5, reverse: false, outside: false };
+    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), theirs_device_id: String::new(), regions: vec![], time: 5, reverse: false, outside: false, unkept: false };
     let f = conflict::save(&data, "k2", &c).unwrap();
     assert_eq!(conflict::count(&data, "k2"), 1);
     assert_eq!(conflict::load(&data, "k2", "周报.xml"), [(f.clone(), c)]);
@@ -744,7 +743,7 @@ fn sessions_list_and_sign_out() {
 #[test]
 fn marker_records_go_by_themselves() {
     let data = temp("marker-records");
-    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome".into(), theirs_device_id: String::new(), regions: vec![], time, reverse: false, outside: false };
+    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome".into(), theirs_device_id: String::new(), regions: vec![], time, reverse: false, outside: false, unkept: false };
     conflict::save(&data, "k", &c(".quiet/format.json", 1)).unwrap();
     conflict::save(&data, "k", &c(".quiet/format.json", 2)).unwrap();
     conflict::save(&data, "k", &c("周报.xml", 3)).unwrap();
@@ -760,7 +759,7 @@ fn records_against_oneself_go_by_themselves() {
     let data = temp("own-records");
     let home = local::Home::at(&data, "https://api.test");
     home.update(|c| c.device_id = "me-1".into()).unwrap();
-    let c = |path: &str, id: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome on macOS".into(), theirs_device_id: id.into(), regions: vec![], time, reverse: false, outside: false };
+    let c = |path: &str, id: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome on macOS".into(), theirs_device_id: id.into(), regions: vec![], time, reverse: false, outside: false, unkept: false };
     conflict::save(&data, "k", &c(".quiet/meta/me-1/0e.json", "", 1)).unwrap();
     conflict::save(&data, "k", &c("段落.xml", "me-1", 2)).unwrap();
     conflict::save(&data, "k", &c(".quiet/meta/other/0e.json", "other", 3)).unwrap();
@@ -778,7 +777,7 @@ fn records_against_oneself_go_by_themselves() {
 fn a_page_knows_itself_by_its_device_file() {
     let data = temp("own-records-page");
     std::fs::write(data.join("device.json"), br#"{"id":"web-1","name":"Chrome on macOS","platform":"web"}"#).unwrap();
-    let c = |path: &str, id: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome on macOS".into(), theirs_device_id: id.into(), regions: vec![], time, reverse: false, outside: false };
+    let c = |path: &str, id: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome on macOS".into(), theirs_device_id: id.into(), regions: vec![], time, reverse: false, outside: false, unkept: false };
     conflict::save(&data, "k", &c(".quiet/meta/web-1/0e.json", "", 1)).unwrap();
     conflict::save(&data, "k", &c("段落.xml", "web-1", 2)).unwrap();
     conflict::save(&data, "k", &c("段落.xml", "other", 3)).unwrap();
@@ -866,7 +865,7 @@ fn pending_records_follow_moved_files_and_settle_gone_ones() {
     vfs::create_dir_all(root.join("新")).unwrap();
     std::fs::write(root.join("新/周报.md"), "mine\n").unwrap();
     std::fs::write(root.join("留着.md"), "mine\n").unwrap();
-    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"theirs\n".to_vec(), theirs_device: "iPhone".into(), theirs_device_id: String::new(), regions: vec![], time, reverse: false, outside: false };
+    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"theirs\n".to_vec(), theirs_device: "iPhone".into(), theirs_device_id: String::new(), regions: vec![], time, reverse: false, outside: false, unkept: false };
     conflict::save(&data, "k", &c("旧/周报.md", 1)).unwrap();
     conflict::save(&data, "k", &c("删掉的.md", 2)).unwrap();
     conflict::save(&data, "k", &c("删掉的2.md", 3)).unwrap();
@@ -1107,97 +1106,35 @@ fn encrypted_vectors_open_and_hold_no_plaintext() {
 
 fn key_api(cloud: &Arc<FakeCloud>, token: &str) -> local::Api { local::Api { http: cloud.clone(), base: "https://api.test".into(), token: Some(token.into()), app: "0.0.0/test".into() } }
 
-struct Screen { shown: std::sync::Mutex<Option<String>>, digits: std::sync::Mutex<Option<String>>, agree: bool }
-impl Screen {
-    fn new(agree: bool) -> Arc<Screen> { Arc::new(Screen { shown: Default::default(), digits: Default::default(), agree }) }
-    fn code(&self) -> String { loop { if let Some(c) = self.shown.lock().unwrap().clone() { return c } std::thread::sleep(std::time::Duration::from_millis(20)) } }
-}
-impl e2ee::account::PairUi for Screen {
-    fn show(&self, code: &str) { *self.shown.lock().unwrap() = Some(code.into()) }
-    fn confirm(&self, digits: &str) -> bool { *self.digits.lock().unwrap() = Some(digits.into()); self.agree }
-}
-
-/// Pairs a new device with `holder`'s keys over the mailbox, QR or typed: both run at once, as two devices do.
-fn pair(cloud: &Arc<FakeCloud>, token: &str, holder: &mut e2ee::account::Unlocked, id: &str, qr: bool) -> e2ee::account::Unlocked {
-    use e2ee::account::{DeviceKeys, Hold, Join, hold, join};
-    let (sh, sn) = (Screen::new(true), Screen::new(true));
-    // The new device signs in on its own session, as a real one does (the mailbox is bound to the two).
-    let email = cloud.inner_email(token);
-    let (c2, t2, sh2, sn2, id2) = (cloud.clone(), cloud.sign_in(&email), sh.clone(), sn.clone(), id.to_string());
-    let newcomer = std::thread::spawn(move || {
-        let code = sh2.code();
-        join(&key_api(&c2, &t2), DeviceKeys::generate(&id2), "New device", if qr { Join::Qr(code) } else { Join::Code(code) }, &*sn2)
-    });
-    let added = hold(&key_api(cloud, token), holder, if qr { Hold::Qr } else { Hold::Code }, &*sh).unwrap();
-    let joined = newcomer.join().unwrap().unwrap();
-    assert_eq!(added, id);
-    assert_eq!(sh.digits.lock().unwrap().clone(), sn.digits.lock().unwrap().clone(), "both screens show the same digits");
-    joined
-}
-
+/// What is left of the keys (cloud-e2ee-removal.md): a device on the log opens them from what it keeps,
+/// and the recovery code typed loosely opens them on one that has nothing, with nothing written (no
+/// device added, the log as it was); another account's code opens nothing. Both read the library.
 #[test]
-fn keys_set_up_pair_recover_and_remove() {
-    use e2ee::account::{DeviceKeys, recover, setup, unlock};
+fn keys_open_from_the_device_or_the_recovery_code_and_write_nothing() {
+    use e2ee::account::{DeviceKeys, open_held, setup, unlock};
     let cloud = Arc::new(FakeCloud::new());
     let token = cloud.sign_in("keys@example.com");
     let api = key_api(&cloud, &token);
-    let (mut a, rk) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
-    assert!(setup(&api, DeviceKeys::generate("dev-2"), "Again").is_err(), "once per account");
+    let (a, rk) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
     assert_eq!(a.device_name("dev-Mac").as_deref(), Some("Mac"));
-    // The keys come back on the same device from what it keeps (its own keys, the last entry seen).
-    let kept = a.device.encode();
-    let trusted = a.trusted();
-    let again = unlock(&api, DeviceKeys::decode(&kept).unwrap(), &trusted).unwrap();
+    let again = unlock(&api, DeviceKeys::decode(&a.device.encode()).unwrap(), &a.trusted()).unwrap();
     assert_eq!(again.epoch(), 1);
 
-    // A library made on A, its name sealed.
     let (lib, va) = api.create_encrypted(&a, "机密计划").unwrap();
-    assert_eq!(lib.name, "");
     assert_eq!(a.open_name(&va, lib.meta.as_deref().unwrap()).unwrap(), "机密计划");
     let dev_a = Dev::sealed(&cloud, &token, &lib.id, "Mac", &Arc::new(va));
     dev_a.write("x.md", "from A");
     dev_a.sync().unwrap();
 
-    // B pairs by QR, C by a typed code: both read it.
-    let mut b = pair(&cloud, &token, &mut a, "dev-PC", true);
-    let c = pair(&cloud, &token, &mut a, "dev-Phone", false);
-    assert_eq!(b.device_name("dev-PC").as_deref(), Some("New device"));
-    let dev_b = Dev::sealed(&cloud, &token, &lib.id, "PC", &Arc::new(b.vault(&api, &lib.id).unwrap()));
-    assert_eq!(dev_b.sync().unwrap().downloaded, ["x.md"]);
-    let dev_c = Dev::sealed(&cloud, &token, &lib.id, "Phone", &Arc::new(c.vault(&api, &lib.id).unwrap()));
-    dev_c.sync().unwrap();
-    assert_eq!(dev_c.files()["x.md"], "from A");
-
-    // The recovery code on a fresh device, typed loosely (lower case, no dashes, O for 0, l for 1).
+    let log = e2ee::account::KeyService::key_log(&api, 0).unwrap();
     let words = rk.code().unwrap().to_lowercase().replace('-', " ").replace('0', "o").replace('1', "l");
-    let d = recover(&api, &e2ee::recovery::RecoveryKey::parse(&words).unwrap(), DeviceKeys::generate("dev-Restored"), "Restored").unwrap();
+    let d = open_held(&api, &e2ee::recovery::RecoveryKey::parse(&words).unwrap()).unwrap();
+    assert!(d.held());
+    assert_eq!(e2ee::account::KeyService::key_log(&api, 0).unwrap(), log, "nothing written");
     let dev_d = Dev::sealed(&cloud, &token, &lib.id, "Restored", &Arc::new(d.vault(&api, &lib.id).unwrap()));
     dev_d.sync().unwrap();
     assert_eq!(dev_d.files()["x.md"], "from A");
-    assert!(recover(&api, &e2ee::recovery::RecoveryKey::generate(), DeviceKeys::generate("dev-X"), "X").is_err(), "another account's words");
-
-    // C is removed (from A): the keys rotate past it.
-    a.revoke(&api, "dev-Phone").unwrap();
-    assert_eq!(a.epoch(), 2);
-    // A writes with the new key; B (still on the list) catches up and reads it.
-    let va2 = Arc::new(a.vault(&api, &lib.id).unwrap());
-    assert_eq!(va2.current, 2);
-    let dev_a = Dev { remote: device(&cloud, &token, &lib.id, "Mac").with_vault(va2), ..dev_a };
-    dev_a.write("x.md", "after C left");
-    dev_a.sync().unwrap();
-    b.refresh(&api).unwrap();
-    let dev_b = Dev { remote: device(&cloud, &token, &lib.id, "PC").with_vault(Arc::new(b.vault(&api, &lib.id).unwrap())), ..dev_b };
-    dev_b.sync().unwrap();
-    assert_eq!(dev_b.files()["x.md"], "after C left");
-    // C can't: not on the list any more, no key for the new epoch; its old vault fails on the new objects.
-    assert!(unlock(&api, DeviceKeys::decode(&c.device.encode()).unwrap(), &c.trusted()).is_err());
-    assert!(c.vault(&api, &lib.id).is_err(), "it has no key for the new epoch");
-    assert!(dev_c.sync().is_err(), "a removed device reads nothing written since");
-    assert_eq!(dev_c.files()["x.md"], "from A");
-    // Nor can it move the head: its commits aren't taken.
-    let base = State::load(&dev_a.state).unwrap().commit;
-    let _ = dev_c.remote.commit("main", base.as_deref(), &[("y.md".into(), Some(b"c".to_vec()))], "x");
-    assert!(dev_b.sync().is_err() || !dev_b.files().contains_key("y.md"));
+    assert!(open_held(&api, &e2ee::recovery::RecoveryKey::generate()).is_err(), "another account's code");
 }
 
 #[test]
@@ -1217,46 +1154,11 @@ fn a_root_key_the_service_sealed_itself_is_refused() {
     assert!(e.0.contains("isn't the one the device log names"), "{}", e.0);
 }
 
+/// By name another app on this computer, never in a browser: `Chrome on macOS` is every Mac's Chrome.
 #[test]
-fn digits_that_differ_share_nothing() {
-    use e2ee::account::{DeviceKeys, Hold, Join, hold, join, setup};
-    let cloud = Arc::new(FakeCloud::new());
-    let token = cloud.sign_in("mitm@example.com");
-    let api = key_api(&cloud, &token);
-    let (mut a, _) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
-    let (sh, sn) = (Screen::new(false), Screen::new(true));
-    let (c2, t2, sh2, sn2) = (cloud.clone(), token.clone(), sh.clone(), sn.clone());
-    let newcomer = std::thread::spawn(move || join(&key_api(&c2, &t2), DeviceKeys::generate("dev-X"), "X", Join::Code(sh2.code()), &*sn2));
-    assert!(hold(&api, &mut a, Hold::Code, &*sh).is_err());
-    assert!(newcomer.join().unwrap().is_err());
-    assert_eq!(a.members.devices.len(), 1, "no one added");
-}
-
-/// The recovery password (cloud-e2ee.md §6.4, off by default): turned on from a device, it lets a
-/// new one in with nothing else (its parameters read from the log, signed); a wrong one doesn't;
-/// the others see how it came in; turned off, it lets in nothing.
-#[test]
-fn a_recovery_password_lets_a_new_device_in() {
-    use e2ee::account::{DeviceKeys, recover_with_password, setup};
-    let cloud = Arc::new(FakeCloud::new());
-    let token = cloud.sign_in("pw@example.com");
-    let api = key_api(&cloud, &token);
-    let (mut a, _) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
-    assert!(!a.has_password());
-    assert_eq!(a.members.devices["dev-Mac"].via, "device", "the first device: there from the start");
-    assert!(recover_with_password(&api, "a long enough password", DeviceKeys::generate("dev-X"), "X").is_err(), "none set");
-    assert!(a.set_password(&api, Some("short")).is_err());
-    a.set_password(&api, Some("correct horse battery staple")).unwrap();
-    assert!(a.has_password());
-    assert!(recover_with_password(&api, "correct horse battery stapler", DeviceKeys::generate("dev-X"), "X").is_err(), "a wrong password");
-    let b = recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-PC"), "PC").unwrap();
-    assert_eq!(b.epoch(), a.epoch());
-    a.refresh(&api).unwrap();
-    assert_eq!(a.members.devices["dev-PC"].via, "password");
-    // Used again (unlike the escrow key, it isn't spent), then off.
-    assert!(recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-Phone"), "Phone").is_ok());
-    a.refresh(&api).unwrap();
-    a.set_password(&api, None).unwrap();
-    assert!(!a.has_password());
-    assert!(recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-Y"), "Y").is_err(), "off");
+fn browsers_of_one_name_are_not_one_computer() {
+    assert!(conflict::same_computer("sida-m5-pro", "sida-m5-pro", false));
+    assert!(!conflict::same_computer("Chrome on macOS", "Chrome on macOS", true));
+    assert!(!conflict::same_computer("", "", false));
+    assert!(!conflict::same_computer("PC", "Mac", false));
 }

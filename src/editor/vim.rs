@@ -9,7 +9,7 @@ use super::core::{Pos, Selection};
 use super::view::{Editor, EditorEvent};
 use crate::design::{self, color, geo};
 use crate::model::{BlockId, RichText};
-use crate::settings::tr;
+use crate::l10n::tr;
 use fdl_core::editor::vim::{FlashKeyResult, Operator, PendingPrefix, VimKey, VimMode, VimViewCmd};
 use gpui::*;
 use std::ops::Range;
@@ -23,15 +23,6 @@ const WHICH_KEY_DELAY: std::time::Duration = std::time::Duration::from_millis(10
 const WHICH_KEY_DELAY_SPACE: std::time::Duration = std::time::Duration::from_millis(400);
 
 pub fn bind_keys(cx: &mut App) { cx.bind_keys([KeyBinding::new("cmd-shift-j", ToggleVim, None)]); }
-
-impl crate::app::Workspace {
-    /// ⌘⇧J: flips 设置's Vim 编辑模式 (preferences.json) and says what it did.
-    pub fn toggle_vim(&mut self, cx: &mut Context<Self>) {
-        let on = !crate::settings::vim();
-        self.set_pref(|p| p.vim = on, cx);
-        self.show_toast(if on { tr("Vim 编辑模式已打开", "Vim mode on") } else { tr("Vim 编辑模式已关闭", "Vim mode off") }, cx);
-    }
-}
 
 /// The which-key card's delay for what waits for a key (Flash, a prefix, an operator).
 fn which_key_delay(flash: bool, prefix: Option<PendingPrefix>, op: Option<Operator>) -> Option<std::time::Duration> {
@@ -47,14 +38,14 @@ fn sticky_goal(goal: Option<Pixels>, vertical: bool, moved: bool, dollar: bool) 
 }
 
 impl Editor {
-    pub fn vim_enabled(&self) -> bool { crate::settings::vim() && !self.read_only }
+    pub fn vim_enabled(&self) -> bool { crate::prefs::vim() && !self.read_only }
 
     /// The platform input handler is registered (typing reaches `replace_text_in_range`): off Vim,
     /// or in Insert. Elsewhere letters are commands and arrive as key-downs.
     pub(super) fn vim_accepts_text(&self) -> bool { !self.vim_enabled() || (self.vim.mode == VimMode::Insert && !self.vim.flash.active) }
 
     /// 自动切换输入法: outside Insert the system input method steps aside.
-    pub(super) fn vim_wants_ime_off(&self) -> bool { self.vim_enabled() && crate::settings::vim_ime() && !self.vim_accepts_text() && !self.vim_overlay_busy() }
+    pub(super) fn vim_wants_ime_off(&self) -> bool { self.vim_enabled() && crate::prefs::vim_ime() && !self.vim_accepts_text() && !self.vim_overlay_busy() }
 
     pub(super) fn vim_block_caret(&self) -> bool { self.vim_enabled() && (self.vim.mode != VimMode::Insert || self.vim.flash.active) }
 
@@ -165,11 +156,11 @@ impl Editor {
                 }
             }
             VimViewCmd::StartFlash => { self.refresh_flash_targets(); cx.notify(); }
-            VimViewCmd::JumpHistory { forward } => window.dispatch_action(if forward { Box::new(crate::nav_history::GoForward) } else { Box::new(crate::nav_history::GoBack) }, cx),
+            VimViewCmd::JumpHistory { forward } => window.dispatch_action(if forward { Box::new(crate::shell::GoForward) } else { Box::new(crate::shell::GoBack) }, cx),
             VimViewCmd::OpenBufferSwitcher => cx.emit(EditorEvent::Search(String::new())),
             VimViewCmd::ToggleCatalogue => { let on = !self.cat_pinned; self.set_cat_pinned(on, cx); }
-            VimViewCmd::ToggleSidebar => window.dispatch_action(Box::new(crate::app::ToggleSidebar), cx),
-            VimViewCmd::ToggleShortcuts => window.dispatch_action(Box::new(crate::modes::ToggleShortcuts), cx),
+            VimViewCmd::ToggleSidebar => window.dispatch_action(Box::new(crate::shell::ToggleSidebar), cx),
+            VimViewCmd::ToggleShortcuts => window.dispatch_action(Box::new(crate::shell::ToggleShortcuts), cx),
         }
         true
     }
@@ -361,6 +352,14 @@ fn to_vim_key(ks: &Keystroke) -> Option<VimKey> {
         None
     };
     Some(VimKey { key, ch, ctrl, shift, alt })
+}
+
+/// ⌘⇧J: flips 设置's Vim 编辑模式 (preferences.json) and says what it did in `window`.
+pub fn toggle(window: &mut gpui::Window, cx: &mut gpui::App) {
+    let on = !crate::prefs::vim();
+    if crate::typewriter::set_pref(|p| p.vim = on, window, cx) {
+        crate::ui::toast(window, crate::ui::ToastKind::Success, if on { crate::l10n::tr("Vim 编辑模式已打开", "Vim mode on") } else { crate::l10n::tr("Vim 编辑模式已关闭", "Vim mode off") }, cx);
+    }
 }
 
 #[cfg(test)]

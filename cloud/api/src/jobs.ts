@@ -57,7 +57,7 @@ const inList = (n: number) => Array(n).fill("?").join(",");
 
 /** A folder of the account being encrypted (cloud-e2ee.md §8): a key made in the last week, still plaintext. Its encrypted copy goes up as 未完成的上传. */
 export async function migrating(env: Env, user: string): Promise<boolean> {
-  return !!(await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+  return !!(await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none' AND l.decrypted_at IS NULL
       AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, Date.now() - 7 * DAY).first());
 }
 

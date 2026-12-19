@@ -24,7 +24,7 @@
 | 直接打开库 | 添加顶层文件夹（`top_folders.rs`） | 原地编辑 `.md`；库里新增 `.quiet/`（自带 `.gitignore`）。插图先放进 `.assets/`，保存时复制到 Obsidian 的附件文件夹，文件里链接的是那份副本 |
 | 复制导入 | 从其他应用导入 → Obsidian（`src/import_sources.rs`，`ImportKind::Folder`） | 复制进 Quiet 的库，原库不动 |
 
-库里能看到的文件：`.md` / `.markdown` / `.mdown` / `.mdx`、图片、PDF 等白名单类型（`shown::LIBRARY_FILES`）。`.canvas` 不显示（缺失，见下）；`.base` 显示，打开是表格（部分，见下）。
+库里能看到的文件：`.md` / `.markdown` / `.mdown` / `.mdx`、图片、PDF 等白名单类型（`doc_kind::LIBRARY_FILES`）。`.canvas` 不显示（缺失，见下）；`.base` 显示，打开是表格（部分，见下）。
 
 ## 语法矩阵
 

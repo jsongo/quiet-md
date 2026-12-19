@@ -13,7 +13,9 @@
 
 use super::{Error, Result, Sha, SyncRemote, blob_sha, safe_path};
 use crate::merge_file::{FileMerge, Kind, merge_file};
-use crate::vfs::{self, KindExt, PathExt};
+pub use crate::library_files::{FOLDER_MARK, Local, marked_folder, placeholder, synced};
+use crate::library_files::is_document;
+use crate::vfs::{self, PathExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -46,73 +48,16 @@ pub const BATCH_COUNT: usize = 6 * 32;
 
 // ------------------------------------------------------------ what is synced
 
-/// The file an iCloud placeholder stands for: `.<name>.icloud` is `<name>`, its contents left in
-/// iCloud ("Optimize Mac Storage", macOS 13 and earlier; later ones keep the name and fetch on read).
-/// Never uploaded itself, and never taken as its file gone ([`scan`]).
-pub fn placeholder(path: &str) -> Option<String> {
-    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
-    let real = name.strip_prefix('.')?.strip_suffix(".icloud").filter(|r| !r.is_empty())?;
-    Some(if dir.is_empty() { real.to_string() } else { format!("{dir}/{real}") })
-}
 
-fn stub_of(path: &str) -> String {
-    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
-    if dir.is_empty() { format!(".{name}.icloud") } else { format!("{dir}/.{name}.icloud") }
-}
 
-/// Whether `path` (relative to the library, with `/`) is a file Quiet
-/// manages and so goes to the remote (D10): what a folder lists or a page shows,
-/// by the app's one list of file types (`crate::shown`: documents, and the pictures
-/// and PDFs pages show wherever they are, an Obsidian vault's `attachments/` as much
-/// as `.assets/`), `.assets/` but its thumbnails, and the shared parts of `.quiet/`
-/// (format, per-device metadata, trash, themes). Never the history (D3), locks,
-/// temporary files, system litter, folders that never hold notes (`node_modules` …,
-/// `shown::skips_name`) or anything in a folder of another app (`.git/`, `.obsidian/` …)
-/// but an Obsidian vault's `.obsidian/app.json`: where the vault keeps attachments, and
-/// what makes `![[…]]` look for them across the whole vault on the other device too.
-pub fn synced(path: &str) -> bool {
-    if placeholder(path).is_some() { return false }
-    if let Some(dir) = marked_folder(path) { return !dir.split('/').any(|p| p.starts_with('.') || crate::shown::skips_name(p)) }
-    let parts: Vec<&str> = path.split('/').collect();
-    let name = parts[parts.len() - 1];
-    if matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || [".lock", ".tmp", ".sqlite-journal"].iter().any(|s| name.ends_with(s)) { return false }
-    match parts[..] {
-        [".gitignore"] => true,
-        [".quiet", "format.json"] => true,
-        // FORMAT 5's whole file per device; FORMAT 6's shards in a folder per
-        // device. Not a conversion's `<id>.tmp/` or the `<id>.json.single` it keeps.
-        [".quiet", "meta", file] => file.ends_with(".json"),
-        [".quiet", "meta", dev, file] => !dev.ends_with(".tmp") && file.ends_with(".json"),
-        // Markdown pages' 评论, a folder per device (comments.md 3).
-        [".quiet", "comments", dev, file] => !dev.ends_with(".tmp") && file.ends_with(".json"),
-        // FORMAT 5's shared trash index and the copy FORMAT 6 keeps of it are this computer's.
-        [".quiet", "trash", "index.json" | "index.json.v5"] => false,
-        [".quiet", "trash" | "themes", _, ..] => true,
-        [".quiet", ..] => false,
-        [".assets", "thumbs", ..] => false,
-        [".assets", _, ..] => true,
-        [.., ".obsidian", "app.json"] => !parts[..parts.len() - 2].iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
-        _ => !parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)) && (is_document(name) || crate::shown::is_attachment(name)),
-    }
-}
 
-/// An empty folder goes to the remote as this file in it (`<folder>/.quiet-folder`, empty), so the
-/// folder is there on every device: git and the cloud keep files, not folders. On disk there is
-/// no such file ([`Dir`] lists one for each empty folder, writing it makes the folder, removing it
-/// takes the folder away if it is still empty); builds before it skip the name (a dot), leaving
-/// the remote's as it is.
-pub const FOLDER_MARK: &str = ".quiet-folder";
 
 /// Where `path` comes in a first download (`round`'s order, which the browser's fetching ahead
 /// follows): the library's own records first, then pages and tables, pictures and attachments
 /// ([`attachment`], in batches of their own) last, empty folders' marks after everything.
 pub fn take_order(path: &str) -> (bool, bool, bool) { (marked_folder(path).is_some(), !path.starts_with(".quiet/"), attachment(path)) }
 
-/// The folder `path` marks ([`FOLDER_MARK`]), if it is one's mark.
-pub fn marked_folder(path: &str) -> Option<&str> { path.strip_suffix(FOLDER_MARK)?.strip_suffix('/').filter(|d| !d.is_empty()) }
 
-/// What a folder may hold and still be empty: what the system leaves (Finder's, Explorer's).
-fn litter(name: &str) -> bool { matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") }
 
 /// Quiet's own bookkeeping, there as soon as a device opens a library: its marker and the
 /// devices' metadata (not the trash, nor themes: someone put those there).
@@ -140,26 +85,11 @@ fn merge_format(ours: &[u8], theirs: &[u8]) -> Vec<u8> {
     serde_json::to_vec_pretty(&Value::Object(t)).unwrap_or_else(|_| theirs.to_vec())
 }
 
-/// A folder nothing under which is synced, so a scan need not go in.
-fn skipped_dir(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    match parts[..] {
-        [".quiet", "meta", dev, ..] if dev.ends_with(".tmp") => true,
-        [".quiet"] | [".assets"] | [".quiet", "meta" | "trash" | "themes" | "comments", ..] => false,
-        [".assets", "thumbs", ..] => true,
-        [".assets", ..] => false,
-        // An Obsidian vault's settings, for its `app.json` alone.
-        [.., ".obsidian"] => parts[..parts.len() - 1].iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
-        _ => parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
-    }
-}
 
 /// A picture or attachment, in `.assets/` or wherever a page keeps it (an Obsidian vault's `attachments/`):
 /// a first download brings them after the pages.
 pub fn attachment(path: &str) -> bool { path.starts_with(".assets/") || crate::shown::is_attachment(path.rsplit('/').next().unwrap_or(path)) }
 
-/// A document a folder lists (`shown::LIBRARY_FILES`, `.markdown` and `.mdown` too).
-fn is_document(name: &str) -> bool { crate::shown::kind_of_name(name).is_some() }
 
 /// The titles of the documents among `paths`, for a commit message
 /// (`周报、提案 (MacBook)`): file names without extension, each once.
@@ -174,51 +104,10 @@ pub fn titles(paths: &[String]) -> Vec<String> {
     out
 }
 
-const GITIGNORE_START: &str = "# >>> Quiet.md（自动生成，请勿修改这一段）";
-const GITIGNORE_END: &str = "# <<< Quiet.md";
-/// What a clone of the repository should leave alone (2.4); mostly older
-/// layouts' local files, since FORMAT 5 keeps them outside the library.
-const GITIGNORE: &[&str] = &[
-    ".quiet/.lock", ".quiet/index.json", ".quiet/index.json.bak", ".quiet/*.corrupt-*", ".quiet/settings.json",
-    ".quiet/history/", ".quiet/history-trash/", ".quiet/before-folders-*/", ".quiet/trash/index.json", ".quiet/trash/index.json.v5", ".assets/thumbs/",
-    ".quiet/meta/*.json.single", ".quiet/meta/*.tmp/", ".quiet/moving/", ".quiet/removed-assets/", ".quiet/migration.json", ".quiet/migration.json.rejected",
-    "*.sqlite-journal", "*.tmp", ".DS_Store", "Thumbs.db",
-];
-
-/// `.quiet/.gitignore`, written once when a library is made: `GITIGNORE`'s
-/// rules for `.quiet/` and for any folder, so a vault already in git (an
-/// Obsidian one) keeps Quiet's local files out without a rule of its own.
-pub fn quiet_gitignore() -> String {
-    let rules = GITIGNORE.iter().filter_map(|r| r.strip_prefix(".quiet/").or((!r.contains('/')).then_some(*r)));
-    format!("# Quiet.md：本机文件，不进 git\n{}\n", rules.collect::<Vec<_>>().join("\n"))
-}
-
-/// `.gitignore` with Quiet's marked part put in or brought up to date;
-/// everything outside the markers stays as the person wrote it.
-pub fn gitignore(existing: &str) -> String {
-    let block = format!("{GITIGNORE_START}\n{}\n{GITIGNORE_END}\n", GITIGNORE.join("\n"));
-    let lines: Vec<&str> = existing.split_inclusive('\n').collect();
-    let start = lines.iter().position(|l| l.trim_end().starts_with("# >>> Quiet.md"));
-    let Some(start) = start else {
-        if existing.is_empty() { return block }
-        let sep = if existing.ends_with("\n\n") { "" } else if existing.ends_with('\n') { "\n" } else { "\n\n" };
-        return format!("{existing}{sep}{block}");
-    };
-    // No end marker: the part runs to the end.
-    let end = lines[start..].iter().position(|l| l.trim_end().starts_with(GITIGNORE_END)).map_or(lines.len(), |i| start + i + 1);
-    format!("{}{block}{}", lines[..start].concat(), lines[end..].concat())
-}
+pub use crate::library_paths::{gitignore, quiet_gitignore};
 
 // ------------------------------------------------------------ the local folder
 
-/// A file in the folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Local {
-    pub path: String,
-    pub size: u64,
-    /// Last modified, in nanoseconds since 1970; 0 when unknown.
-    pub modified: u128,
-}
 
 /// The folder being synced, as sync sees it. Paths are relative, with `/`.
 pub trait Folder {
@@ -251,53 +140,10 @@ pub struct Dir(pub PathBuf);
 
 fn local(path: &Path, e: std::io::Error) -> Error { Error::Local(format!("{}: {e}", path.display())) }
 
-impl Dir {
-    /// An empty folder's mark coming in ([`FOLDER_MARK`]): the folder, and no file. False for
-    /// anything else (a mark with something in it is a file someone put there, kept as it is).
-    fn make_folder(&self, path: &str, bytes: &[u8]) -> Result<bool> {
-        let Some(d) = marked_folder(path).filter(|_| bytes.is_empty()) else { return Ok(false) };
-        let d = self.0.join(d);
-        vfs::create_dir_all(&d).map_err(|e| local(&d, e))?;
-        Ok(true)
-    }
-
-    /// A file coming from the remote in the place of an iCloud placeholder: the placeholder goes
-    /// first, or iCloud keeps both (`name 2`). Its file was unchanged here ([`scan`]), so what
-    /// iCloud held is what the remote replaces.
-    fn unstub(&self, path: &str) {
-        let stub = self.0.join(stub_of(path));
-        if stub.fs_is_file() { let _ = vfs::remove_file(&stub); }
-    }
-}
 
 impl Folder for Dir {
     fn root(&self) -> Option<&Path> { Some(&self.0) }
-    fn list(&self) -> Result<Vec<Local>> {
-        fn walk(root: &Path, rel: &str, out: &mut Vec<Local>) -> Result<()> {
-            let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
-            let mut empty = !rel.is_empty();
-            for e in vfs::read_dir(&dir).map_err(|e| local(&dir, e))? {
-                let e = e.map_err(|e| local(&dir, e))?;
-                if !e.file_name().to_str().is_some_and(litter) { empty = false }
-                let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
-                let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-                let kind = e.file_type().map_err(|e| local(&dir, e))?;
-                if kind.is_symlink() { continue }
-                if kind.fs_is_dir() {
-                    if !skipped_dir(&path) { walk(root, &path, out)? }
-                } else if let Ok(m) = e.metadata() {
-                    let modified = m.modified().ok().and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-                    out.push(Local { path, size: m.len(), modified });
-                }
-            }
-            // An empty folder: its mark, read every time (it is nothing to read).
-            if empty { out.push(Local { path: format!("{rel}/{FOLDER_MARK}"), size: 0, modified: 0 }) }
-            Ok(())
-        }
-        let mut out = vec![];
-        walk(&self.0, "", &mut out)?;
-        Ok(out)
-    }
+    fn list(&self) -> Result<Vec<Local>> { crate::library_files::list(&self.0).map_err(Error::Local) }
 
     fn read(&self, path: &str) -> Result<Vec<u8>> {
         let p = self.0.join(path);
@@ -305,23 +151,11 @@ impl Folder for Dir {
         vfs::read(&p).map_err(|e| local(&p, e))
     }
 
-    fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        if self.make_folder(path, bytes)? { return Ok(()) }
-        let p = self.0.join(path);
-        if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
-        self.unstub(path);
-        crate::store::write_atomic(&p, bytes).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
-    }
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<()> { crate::library_files::write(&self.0, path, bytes, false).map_err(Error::Local) }
 
     /// Ordered before its rename (a power cut leaves no file or the whole one, never a torn one),
     /// without waiting for the drive: that is `settle`'s, once for the batch.
-    fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        if self.make_folder(path, bytes)? { return Ok(()) }
-        let p = self.0.join(path);
-        if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
-        self.unstub(path);
-        crate::store::write_atomic_with(&p, bytes, false, crate::store::Flush::Ordered).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
-    }
+    fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> { crate::library_files::write(&self.0, path, bytes, true).map_err(Error::Local) }
 
     /// The batch's folders' entries ordered, then one full sync, which takes the drive's cache with it.
     /// Windows and the web have no folder sync (a folder doesn't open as a file there): each file
@@ -331,9 +165,9 @@ impl Folder for Dir {
     #[cfg(unix)]
     fn settle(&self, paths: &[String]) -> Result<()> {
         let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| self.0.join(p).parent().map(Path::to_path_buf)).filter(|d| d.fs_is_dir()).collect();
-        let sync = |d: &Path, flush| vfs::File::open(d).and_then(|f| crate::store::sync_file(&f, flush)).map_err(|e| local(d, e));
-        for d in &dirs { sync(d, crate::store::Flush::Ordered)? }
-        sync(&self.0, crate::store::Flush::Full)
+        let sync = |d: &Path, flush| vfs::File::open(d).and_then(|f| crate::disk::sync_file(&f, flush)).map_err(|e| local(d, e));
+        for d in &dirs { sync(d, crate::disk::Flush::Ordered)? }
+        sync(&self.0, crate::disk::Flush::Full)
     }
 
     fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
@@ -342,12 +176,10 @@ impl Folder for Dir {
             fill(&mut |b| { all.extend_from_slice(b); Ok(()) })?;
             return self.write(path, &all)
         }
-        let p = self.0.join(path);
-        if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
-        self.unstub(path);
+        let p = crate::library_files::landing(&self.0, path).map_err(Error::Local)?;
         // The remote's error (a piece that didn't come) stops the write and is the one returned.
         let mut failed = None;
-        let r = crate::store::write_atomic_stream(&p, &mut |w| {
+        let r = crate::disk::write_atomic_stream(&p, &mut |w| {
             match fill(&mut |b| w.write_all(b).map_err(|e| local(&p, e))) {
                 Ok(()) => Ok(()),
                 Err(e) => { failed = Some(e); Err(std::io::Error::other("stopped")) }
@@ -357,28 +189,10 @@ impl Folder for Dir {
         r.map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 
-    /// Folders left empty go too, unless they are to stay ([`FOLDER_MARK`]: written after the
-    /// round's removals). A mark removed takes its folder if nothing but litter is left in it.
-    fn remove(&self, path: &str) -> Result<()> {
-        let p = self.0.join(path);
-        if let Some(d) = marked_folder(path) && !p.fs_exists() {
-            let d = self.0.join(d);
-            let left: Vec<_> = vfs::read_dir(&d).into_iter().flatten().flatten().collect();
-            if !left.iter().all(|e| e.file_name().to_str().is_some_and(litter)) { return Ok(()) }
-            for e in left { let _ = vfs::remove_file(e.path()); }
-        }
-        self.unstub(path);
-        match vfs::remove_file(&p) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(local(&p, e)),
-            _ => {}
-        }
-        let mut dir = p.parent();
-        while let Some(d) = dir && d != self.0 && vfs::remove_dir(d).is_ok() { dir = d.parent() }
-        Ok(())
-    }
+    fn remove(&self, path: &str) -> Result<()> { crate::library_files::remove(&self.0, path).map_err(Error::Local) }
 
     fn exists(&self, path: &str) -> bool {
-        self.0.join(path).fs_exists() || self.0.join(stub_of(path)).fs_is_file() || marked_folder(path).is_some_and(|d| self.0.join(d).fs_is_dir())
+        self.0.join(path).fs_exists() || self.0.join(crate::library_files::stub_of(path)).fs_is_file() || marked_folder(path).is_some_and(|d| self.0.join(d).fs_is_dir())
     }
 }
 
@@ -515,7 +329,7 @@ impl State {
         // A round that changed nothing (every focus pulls each folder) leaves the file as it is:
         // no rewrite, no full flush of the disk.
         if vfs::read(&p).is_ok_and(|b| b == bytes) { return Ok(()) }
-        crate::store::write_atomic(&p, &bytes).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
+        crate::disk::write_atomic(&p, &bytes).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 }
 
@@ -725,7 +539,7 @@ pub struct Outcome {
 /// Pull, merge, push: one sync of `folder` with `remote`, remembering in `dir`.
 pub fn sync(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, o: &Options) -> Result<Outcome> {
     // What sync writes is another device's: no one here wrote it (`writers`).
-    crate::writers::unrecorded(|| sync_inner(folder, remote, dir, o))
+    crate::journal::unrecorded(|| sync_inner(folder, remote, dir, o))
 }
 
 fn sync_inner(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, o: &Options) -> Result<Outcome> {
@@ -1032,7 +846,11 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                         if m != other { push.insert(p.clone(), Some(m)); }
                         out.merged.push(p);
                     }
+                    // Only where the side that loses is kept (this folder's 版本历史 records): without it (the
+                    // web, 本机版本历史 off, a folder no app has open) an edit made offline would be gone for
+                    // good, so the clash is the person's to settle (SY-006, 12-17).
                     Merged::Conflict { merged: m, theirs: t, regions, places } if let Some(f) = o.other
+                        && folder.root().is_some_and(|r| crate::objects::recording(r) && crate::objects::recorded(&p))
                         && let Some(side) = later(*maker.get_or_init(|| f(head.as_deref())), times.get(&p).copied().unwrap_or(started), offline, || both_many(&p, b.as_deref(), &mine, &other)) => {
                         let _ = (regions, places);
                         // The later write's where both changed the same blocks; the other kept in the history.
@@ -1297,14 +1115,14 @@ fn base_blob(dir: &Path, remote: &dyn SyncRemote, sha: &str) -> Result<Vec<u8>> 
 fn keep_base_batched(dir: &Path, o: &Options, path: &str, sha: &str, bytes: &[u8]) {
     if !o.merger.mergeable(path) { return }
     let d = dir.join(BASES);
-    if vfs::create_dir_all(&d).is_ok() && !d.join(sha).fs_is_file() { let _ = crate::store::write_atomic_with(&d.join(sha), bytes, false, crate::store::Flush::Ordered); }
+    if vfs::create_dir_all(&d).is_ok() && !d.join(sha).fs_is_file() { let _ = crate::disk::write_atomic_with(&d.join(sha), bytes, false, crate::disk::Flush::Ordered); }
 }
 
 /// A mergeable file's contents kept as a future base.
 fn keep_base(dir: &Path, o: &Options, path: &str, sha: &str, bytes: &[u8]) {
     if !o.merger.mergeable(path) { return }
     let d = dir.join(BASES);
-    if vfs::create_dir_all(&d).is_ok() && !d.join(sha).fs_is_file() { let _ = crate::store::write_atomic(&d.join(sha), bytes); }
+    if vfs::create_dir_all(&d).is_ok() && !d.join(sha).fs_is_file() { let _ = crate::disk::write_atomic(&d.join(sha), bytes); }
 }
 
 /// `name`, or `name (2)`, `name (3)` … before the extension, whichever is free.

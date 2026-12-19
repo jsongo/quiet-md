@@ -14,7 +14,7 @@ use crate::board::new_element::get_text_anchor_ratios;
 use crate::board::selection::{SelectedOpts, get_selected_elements};
 use crate::board::text::font_of;
 use crate::board::text_measure::{Measure, measure_text};
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 use crate::board::utils::normalize_link;
 
 /// `actionTextAutoResize`: the text (`target`, else the first selected) goes

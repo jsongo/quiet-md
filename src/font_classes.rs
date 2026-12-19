@@ -17,7 +17,7 @@ pub enum Class { Hei, Song, Kai, Yuan, Mono, LatinSerif, LatinSans, Other }
 
 impl Class {
     pub fn label(self) -> &'static str {
-        use crate::settings::tr;
+        use crate::l10n::tr;
         match self {
             Class::Hei => tr("黑体", "Chinese sans"),
             Class::Song => tr("宋体", "Chinese serif"),

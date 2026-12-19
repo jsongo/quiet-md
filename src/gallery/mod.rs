@@ -13,11 +13,10 @@ mod pages;
 mod sync;
 
 use crate::design::{Button, ButtonSize, Segment, Segmented, Toast, ToastTone, color, icon};
-use crate::input::{TextField, TextFieldEvent};
+use crate::input::{MIRROR, TextField, TextFieldEvent, text_in, typing};
 use crate::table::style::*;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 /// Is this launch the panel's?
@@ -30,8 +29,8 @@ pub fn run() {
     app.run(|cx: &mut App| {
         cx.set_cursor_hide_mode(CursorHideMode::Never);
         crate::input::bind_keys(cx);
-        crate::settings::show_lang(crate::settings::Lang::Zh);
-        crate::themes::load(&crate::settings::prefs().theme_id(), false, || cx.text_system().all_font_names());
+        crate::prefs::show_lang(crate::l10n::Lang::Zh);
+        crate::themes::load(&crate::prefs::prefs().theme_id(), false, || cx.text_system().all_font_names());
         open(cx);
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         if !crate::devtools::scripted() { cx.activate(true); }
@@ -47,7 +46,7 @@ fn open(cx: &mut App) {
         focus: !crate::devtools::scripted(),
         ..Default::default()
     };
-    let _ = cx.open_window(crate::devtools::parked(options, cx), |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) });
+    cx.open_window(crate::devtools::parked(options, cx), |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) }).detach_and_log_err(cx);
 }
 
 /// A piece of state: its name and, for pieces in rows, which one.
@@ -69,7 +68,7 @@ const PAGES: [(&str, &str, Page); 16] = [
     ("表格", "表头、行、勾选、选区、填色、分组、添加记录、统计", pages::grid),
     ("记录详情", "展开一条记录", pages::record),
     ("单元格编辑器", "日期、关联、编辑选项", pages::editors),
-    ("编辑器工具条", "Toggle、ButtonGroup、Toolbar；选中文字工具条、块手柄；Agent 面板的问 Codex", pages::toolbars),
+    ("编辑器工具条", "Toggle、ButtonGroup、Toolbar；选中文字工具条、块手柄；Agent 面板底部的已附给 Claude", pages::toolbars),
     ("同步", "云同步：设置 › 同步的各状态、文件夹行、侧栏标记、冲突提示条；Progress、Avatar、Spinner、StatusDot、Notice", sync::sync),
     ("版本历史", "版本历史抽屉的行：云端版本、Agent 的一轮、文件夹的改动和文件；设置 › 同步的 Git 镜像", history::history),
 ];
@@ -167,21 +166,8 @@ pub(crate) fn group(name: &str, body: Div) -> Div {
     div().flex().flex_col().gap(px(14.)).child(div().text_size(px(12.)).text_color(color::muted_foreground()).child(name.to_string())).child(body)
 }
 
-thread_local! {
-    /// Drawing 浅深对照's second copy: an input draws in one place only, so there it shows its text.
-    static MIRROR: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether `e` has the keyboard.
-pub(crate) fn typing(e: &Entity<TextField>, window: &Window, cx: &App) -> bool { !MIRROR.with(|m| m.get()) && e.read(cx).is_focused(window) }
 /// An id for the box round `e`.
 pub(crate) fn box_id(e: &Entity<TextField>) -> (&'static str, usize) { ("in", e.entity_id().as_u64() as usize) }
-/// The text input `e` in `base` (a `Field` or `Textarea`): clicking the box types in it.
-pub(crate) fn text_in<B: ParentElement + InteractiveElement + Styled>(e: &Entity<TextField>, base: B, cx: &App) -> B {
-    if MIRROR.with(|m| m.get()) { return base.child(t(&e.read(cx).text)); }
-    let h = e.read(cx).focus_handle(cx);
-    base.cursor_text().on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&h, cx)).child(div().flex_1().min_w_0().overflow_hidden().child(e.clone()))
-}
 /// A form-height input.
 pub(crate) fn field_in(e: &Entity<TextField>, window: &Window, cx: &App) -> crate::design::Field {
     text_in(e, field_box(box_id(e)).focused(typing(e, window, cx)), cx)
@@ -197,7 +183,7 @@ pub(crate) fn small_in(e: &Entity<TextField>, glyph: &str, window: &Window, cx: 
 pub(crate) fn drop<T: StatefulInteractiveElement + IntoElement + 'static>(g: &Gallery, k: K, trigger: T, menu: impl IntoElement, cx: &mut Context<Gallery>) -> Div {
     let open = g.open == Some(k);
     div().relative().child(trigger.on_click(tap(cx, move |g, _, _| g.open = if g.open == Some(k) { None } else { Some(k) })))
-        .when(open, |d| d.child(div().absolute().left_0().top_full().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(div().pt(px(4.)).child(menu))).with_priority(2))))
+        .when(open, |d| d.child(div().absolute().left_0().top_full().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(div().pt(px(4.)).child(menu))).with_priority(crate::design::layer::MENU))))
 }
 
 /// Lays its child out and paints it in one look (`theme::with_dark`): components build themselves
@@ -235,7 +221,7 @@ impl Render for Gallery {
             .child(div().flex().items_baseline().gap(px(10.))
                 .child(div().text_size(px(15.)).text_color(color::foreground()).child("组件库"))
                 .child(div().text_size(px(12.)).text_color(color::muted_foreground()).child(format!("点了 {} 次", self.clicks))))
-            .child(Segmented::new()
+            .child(Segmented::new("gallery-look")
                 .child(seg("light", "浅色", 0).on_click(cx.listener(|g, _, window, cx| { g.pair = false; crate::theme::set_dark(false); refresh(window, cx); })))
                 .child(seg("dark", "深色", 1).on_click(cx.listener(|g, _, window, cx| { g.pair = false; crate::theme::set_dark(true); refresh(window, cx); })))
                 .child(seg("pair", "浅深对照", 2).on_click(cx.listener(|g, _, window, cx| { g.pair = true; refresh(window, cx); }))));
@@ -247,11 +233,11 @@ impl Render for Gallery {
         let (name, note, page) = PAGES[self.page];
         let body = if self.pair {
             let col = |g: &mut Gallery, dark: bool, window: &mut Window, cx: &mut Context<Gallery>| {
-                MIRROR.with(|m| m.set(dark));
+                MIRROR.with(|m| m.set(dark.then_some(t as fn(&str) -> Div)));
                 let c = crate::theme::with_dark(dark, || div().id(if dark { "dark-col" } else { "light-col" }).flex_1().min_w_0().p(px(24.)).bg(color::background()).flex().flex_col().gap(px(16.))
                     .child(div().text_size(px(13.)).text_color(color::muted_foreground()).child(if dark { "深色" } else { "浅色" }))
                     .child(page(g, window, cx)).into_any_element());
-                MIRROR.with(|m| m.set(false));
+                MIRROR.with(|m| m.set(None));
                 Scheme { dark, child: c }
             };
             let light = col(self, false, window, cx);

@@ -70,7 +70,7 @@ for seq in sequences:
         if c not in cmap:
             g = f"u{c:04X}"; cmap[c] = g; order.append(g); advance[g] = 0 if c in zero else UPEM
 
-# GPUI's macOS text system drops a font without an "m" (gpui_apple `load_family`): an empty one, never reached.
+# GPUI's macOS text system drops a font without an "m" (gpui_platform_apple `load_family`): an empty one, never reached.
 if 0x6D not in cmap: cmap[0x6D] = "m"; order.append("m"); advance["m"] = UPEM
 
 fea = ["languagesystem DFLT dflt;", "languagesystem latn dflt;", "feature ccmp {"]

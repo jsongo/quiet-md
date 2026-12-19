@@ -35,7 +35,7 @@ use crate::board::types::{Arrowhead, Element, ElementType, FillStyle, StrokeStyl
 use crate::board::utils::*;
 use crate::design::{self, Badge, Button, ButtonGroup, ButtonSize, MenuItem, MenuLabel, Toggle, ToggleGroup};
 use crate::input::{TextField, TextFieldEvent};
-use crate::settings::tr;
+use crate::l10n::tr;
 use std::rc::Rc;
 
 /// The panel: padded as a popover (p-4), 200 wide, so its controls get 168.
@@ -157,7 +157,7 @@ fn options<E: Styled + IntoElement + 'static>(items: impl IntoIterator<Item = E>
 
 /// A `RadioSelection` option: an outline toggle showing upstream's picture.
 fn opt(id: impl Into<ElementId>, pic: &str, on: bool, tip: &str, keys: Option<&str>, a: BoardAction, cx: &Context<BoardView>) -> Toggle {
-    Toggle::new(id).outline().pressed(on).child(picture(pic, 16., design::color::foreground())).ex_tip(tip, keys).on_click(run(a, cx))
+    Toggle::tool(id).outline().pressed(on).child(picture(pic, 16., design::color::foreground())).ex_tip(tip, keys).on_click(run(a, cx))
 }
 
 /// A `RadioSelection` by the keyboard: its options one tab stop, the arrows moving among them
@@ -288,7 +288,7 @@ fn arrowhead_picker(end: End, current: Option<Option<Arrowhead>>, window: &mut W
     let open = pop(cx) == Some(p);
     let cur = current.flatten();
     let fg = design::color::foreground();
-    let b = Toggle::new(id).outline().pressed(open).relative().child(head_icon(cur, start, size(px(16.), px(16.)), fg))
+    let b = Toggle::tool(id).outline().pressed(open).relative().child(head_icon(cur, start, size(px(16.), px(16.)), fg))
         .on_click(cx.listener(move |_, _, _, cx| { let o = pop(cx) == Some(p); if !o { MORE.with(|m| m.set(current.is_some_and(|c| !VISIBLE.iter().any(|(h, _)| *h == c)))); } set_pop(if o { None } else { Some(p) }, cx) }));
     let eid = cx.entity_id();
     if !open { HEAD_KEYS.with(|k| { let mut k = k.borrow_mut(); if k.get(&eid).is_some_and(|(q, _)| *q == p) { k.remove(&eid); } }); return b; }
@@ -303,7 +303,7 @@ fn arrowhead_picker(end: End, current: Option<Option<Arrowhead>>, window: &mut W
         h
     });
     let option = |i: usize, h: Option<Arrowhead>, k: Option<&'static str>| {
-        Toggle::new((id, i)).pressed(current == Some(h)).relative().child(head_icon(h, start, size(px(36.), px(18.)), fg))
+        Toggle::tool((id, i)).pressed(current == Some(h)).relative().child(head_icon(h, start, size(px(36.), px(18.)), fg))
             .when_some(k, |d, k| d.child(keybinding(k)))
             .ex_tip(&match k { Some(k) => format!("{} — {}", arrowhead_label(h), k.to_uppercase()), None => arrowhead_label(h).to_string() }, None)
             .on_click(cx.listener(move |me, _, window, cx| me.run(BoardAction::Arrowhead(end, h), window, cx)))
@@ -324,7 +324,7 @@ fn arrowhead_picker(end: End, current: Option<Option<Arrowhead>>, window: &mut W
         .on_key_down(cx.listener(move |me, ev: &KeyDownEvent, window, cx| head_key(me, ev, window, cx)))
         .on_mouse_down_out(cx.listener(move |_, _, _, cx| if pop(cx) == Some(p) { set_pop(None, cx) }));
     b.child(div().absolute().top(px(design::toolbar::TOOLBAR_H - 2. * design::toolbar::TOOLBAR_PAD + design::menu::SIDE_OFFSET)).left_0()
-        .child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(picker)).with_priority(3)))
+        .child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(picker)).with_priority(crate::design::layer::DIALOG)))
 }
 
 // ---- fonts (`FontPicker`)
@@ -443,7 +443,7 @@ fn font_picker(me: &BoardView, current: Option<u32>, window: &mut Window, cx: &m
     let picks = radio("board-font-picks", FONT_PICKS.map(|f| ropt(("board-font-pick", f as usize), font_icon(f), current == Some(f), font_pick_label(f), BoardAction::FontFamily(f), cx)), cx);
     // the trigger (`FontPickerTrigger`); the list opens beside the panel, level with it
     let eid = cx.entity_id();
-    let trig = Toggle::new("board-font-more").outline().icon("type").pressed(open)
+    let trig = Toggle::tool("board-font-more").outline().icon("type").pressed(open)
         .child(canvas(move |b, _, _| TRIGGER.with(|t| { t.borrow_mut().insert(eid, b); }), |_, _, _, _| {}).absolute().size_full())
         .when(!open, |d| d.ex_tip(tr("显示字体选择器", "Show font picker"), None))
         .on_click(cx.listener(|_, _, _, cx| { let o = pop(cx) == Some(Pop::Font); set_pop(if o { None } else { Some(Pop::Font) }, cx) }));
@@ -511,7 +511,7 @@ thread_local! {
 /// A picker beside the panel (shadcn's `side="right"`, 4 off the panel's
 /// edge), its top level with its trigger `b` (at the panel's content edge).
 pub(crate) fn beside(b: Bounds<Pixels>, picker: impl IntoElement) -> AnyElement {
-    deferred(anchored().position(point(b.right() + px(PAD + design::menu::SIDE_OFFSET), b.top())).snap_to_window_with_margin(crate::design::menu::margin()).child(picker)).with_priority(3).into_any_element()
+    deferred(anchored().position(point(b.right() + px(PAD + design::menu::SIDE_OFFSET), b.top())).snap_to_window_with_margin(crate::design::menu::margin()).child(picker)).with_priority(crate::design::layer::DIALOG).into_any_element()
 }
 
 // ---- opacity (`Range`)
@@ -676,7 +676,7 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
         let first_tip = format!("{} ({}-Click)", if zigzag { tr("之字形折线", "Zigzag") } else { tr("斜线", "Hachure") }, if cfg!(target_os = "macos") { "Option" } else { "Alt" });
         let first_on = zigzag || fill == Some(FillStyle::Hachure);
         body = body.child(fieldset(tr("填充", "Fill")).child(radio("board-fill", [
-            (Toggle::new(("board-fill", 0usize)).outline().pressed(first_on).child(picture(if zigzag { "fill-zigzag" } else { "fill-hachure" }, 16., fg))
+            (Toggle::tool(("board-fill", 0usize)).outline().pressed(first_on).child(picture(if zigzag { "fill-zigzag" } else { "fill-hachure" }, 16., fg))
                 .ex_tip(&first_tip, None)
                 .on_click(cx.listener(move |me, ev: &ClickEvent, window, cx| { let f = if ev.modifiers().alt && all_hachure { FillStyle::Zigzag } else { FillStyle::Hachure }; me.run(BoardAction::FillStyle(f), window, cx) })),
                 BoardAction::FillStyle(if zigzag { FillStyle::Zigzag } else { FillStyle::Hachure })),
@@ -717,7 +717,7 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
         // `renderAction("togglePolygon")`: pressed, it breaks the polygons
         let row = if polygon {
             div().flex().items_center().gap(px(8.)).child(edges.flex_1())
-                .child(Toggle::new("board-polygon").outline().pressed(true).child(picture("polygon", 16., fg)).ex_tip(tr("解除多边形", "Break polygon"), None).on_click(run(BoardAction::TogglePolygon, cx)))
+                .child(Toggle::tool("board-polygon").outline().pressed(true).child(picture("polygon", 16., fg)).ex_tip(tr("解除多边形", "Break polygon"), None).on_click(run(BoardAction::TogglePolygon, cx)))
         } else { div().child(edges) };
         body = body.child(fieldset(tr("边角", "Edges")).child(row));
     }

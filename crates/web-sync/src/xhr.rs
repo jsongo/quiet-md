@@ -7,7 +7,7 @@
 //! app.quiet.md in), without cookies, the session in `Authorization: Bearer`
 //! as the engine sets it for any token (cloud-self-host.md §1.3).
 
-use fdl_core::remote::{Error, Http, Request, Response, Result};
+use fdl_core::api::sync::remote::{Error, Http, Request, Response, Result};
 use wasm_bindgen::JsCast;
 use web_sys::{XmlHttpRequest, XmlHttpRequestResponseType};
 

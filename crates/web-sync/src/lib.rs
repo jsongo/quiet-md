@@ -4,7 +4,7 @@
 //! synchronous XMLHttpRequest to the page's own origin, which carries the
 //! session cookie (`fetch` can't be waited on without SharedArrayBuffer and
 //! cross-origin isolation), or across origins to a server of the person's
-//! own with a bearer token (docs/design/cloud-self-host.md §1.3); the folders are kept in memory (`fdl_core::vfs`)
+//! own with a bearer token (docs/design/cloud-self-host.md §1.3); the folders are kept in memory (`fdl_core::api::util::vfs`)
 //! and, by the script, in the origin private file system. [`core`] is the
 //! logic; the rest is the binding the script calls.
 
@@ -17,8 +17,8 @@ mod xhr;
 mod bind {
     use super::core::{Edit, Worker, files_under};
     use super::xhr::Xhr;
-    use fdl_core::remote::Error;
-    use fdl_core::vfs::{self, PathExt};
+    use fdl_core::api::sync::remote::Error;
+    use fdl_core::api::util::vfs::{self, PathExt};
     use js_sys::{Array, Object, Reflect, Uint8Array};
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
@@ -83,11 +83,11 @@ mod bind {
     /// What IndexedDB kept of this browser's end-to-end keys (`account` → the secret, opened by the
     /// script with its key WebCrypto won't export), before the first sync reads them.
     #[wasm_bindgen]
-    pub fn keychain_seed(account: &str, value: &str) { fdl_core::remote::cloud::local::web_keychain_seed(account, value) }
+    pub fn keychain_seed(account: &str, value: &str) { fdl_core::api::sync::cloud::local::web_keychain_seed(account, value) }
 
     /// Each change to those keys goes to the script's `quietKeep(account, value | null)`, which seals and keeps it.
     fn keep_keys() {
-        fdl_core::remote::cloud::local::set_web_keychain(Box::new(|account, value| {
+        fdl_core::api::sync::cloud::local::set_web_keychain(Box::new(|account, value| {
             let Some(f) = Reflect::get(&js_sys::global(), &"quietKeep".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return };
             let _ = f.call2(&JsValue::NULL, &account.into(), &value.map(JsValue::from).unwrap_or(JsValue::NULL));
         }));
@@ -113,7 +113,7 @@ mod bind {
             console_panics();
             vfs::set_loader(load);
             keep_keys();
-            let data = fdl_core::store::local_data_dir();
+            let data = fdl_core::api::util::app_dirs::local_data_dir();
             let base = super::core::server_base(&data, origin);
             let base = base.as_str();
             // Noted from here on: this browser's id, made once, goes into OPFS with the rest (and
@@ -130,7 +130,7 @@ mod bind {
         pub fn base(&self) -> String { self.w.home.base.clone() }
         /// A server of the person's own is connected (cloud-self-host.md §1.3).
         #[wasm_bindgen(getter)]
-        pub fn own(&self) -> bool { fdl_core::remote::cloud::local::selected(&self.w.home.data).is_some() }
+        pub fn own(&self) -> bool { fdl_core::api::sync::cloud::local::selected(&self.w.home.data).is_some() }
         /// The session's token on a server of one's own (the live feed offers it as a subprotocol,
         /// the page sends it with its own calls); none for Quiet's service, whose cookie the browser keeps.
         #[wasm_bindgen(getter)]
@@ -142,26 +142,22 @@ mod bind {
         pub fn connect(&self, link: &str) -> String {
             if self.had_account() { return json!({ "error": { "kind": "signed_in", "message": "sign out first" } }).to_string() }
             // Listed on the server (已连接的设备) by this browser's name, as in its commits.
-            fdl_core::store::set_device_name(&self.w.device.name);
+            fdl_core::api::util::device::set_device_name(&self.w.device.name);
             match super::core::connect(&self.w.home.data, Arc::new(Xhr { device: String::new() }), link) { Ok(base) => json!({ "base": base }).to_string(), Err(e) => err(&e).to_string() }
         }
 
         /// The protocol this engine speaks (`api::PROTOCOL`): the live feed's `?protocol=`, as a
-        /// browser's WebSocket can't send the header; an encrypted library's feed needs 3.
+        /// browser's WebSocket can't send the header; a library made plaintext from encrypted needs 4.
         #[wasm_bindgen(getter)]
-        pub fn protocol(&self) -> u32 { fdl_core::remote::cloud::api::PROTOCOL }
-        /// This browser holds device keys: false again once another device removed it (the
-        /// engine let them go), and the script asks `keys` to ask to be let in again.
-        #[wasm_bindgen(getter)]
-        pub fn has_keys(&self) -> bool { self.w.home.device_keys().is_some() }
+        pub fn protocol(&self) -> u32 { fdl_core::api::sync::cloud::api::PROTOCOL }
         #[wasm_bindgen(getter)]
         pub fn device_id(&self) -> String { self.w.device.id.clone() }
         #[wasm_bindgen(getter)]
         pub fn device_name(&self) -> String { self.w.device.name.clone() }
-        /// Where this browser's device id is kept (`fdl_core::store::device`): what signing out
+        /// Where this browser's device id is kept (`fdl_core::api::library::store::device`): what signing out
         /// leaves, so this browser stays one device in the folders' metadata, as a computer does.
         #[wasm_bindgen(getter)]
-        pub fn device_file(&self) -> String { fdl_core::store::local_data_dir().join("device.json").to_string_lossy().into_owned() }
+        pub fn device_file(&self) -> String { fdl_core::api::util::app_dirs::local_data_dir().join("device.json").to_string_lossy().into_owned() }
 
         /// `{user, usage, libraries, opened}` or `{error}`.
         pub fn boot(&mut self) -> String {
@@ -198,7 +194,7 @@ mod bind {
         /// The account's libraries (JSON as `/v1/libraries` lists them): folders here of those renamed
         /// elsewhere follow (`Worker::follow_names`). `[{id, from, to}]`.
         pub fn follow_names(&mut self, libraries: &str) -> String {
-            let libs: Vec<fdl_core::remote::cloud::api::Library> = serde_json::from_str(libraries).unwrap_or_default();
+            let libs: Vec<fdl_core::api::sync::cloud::api::Library> = serde_json::from_str(libraries).unwrap_or_default();
             let moves: Vec<Value> = self.w.follow_names(&libs).into_iter().map(|(id, from, to)| json!({ "id": id, "from": from, "to": to })).collect();
             Value::Array(moves).to_string()
         }
@@ -265,9 +261,9 @@ mod bind {
         /// ten times a second at most (JSON, as `states()` has it).
         pub fn sync(&mut self, id: &str, edit: bool, budget: Option<f64>, progress: &js_sys::Function) -> String {
             let last = std::cell::Cell::new(0.0);
-            let on = |s: &fdl_core::remote::cloud::status::SyncState| {
+            let on = |s: &fdl_core::api::sync::cloud::status::SyncState| {
                 let t = js_sys::Date::now();
-                let end = matches!(s, fdl_core::remote::cloud::status::SyncState::Syncing { done, total, .. } if done >= total);
+                let end = matches!(s, fdl_core::api::sync::cloud::status::SyncState::Syncing { done, total, .. } if done >= total);
                 if t - last.get() < 100.0 && !end { return }
                 last.set(t);
                 let _ = progress.call1(&JsValue::NULL, &serde_json::to_string(s).expect("encodes").into());
@@ -275,17 +271,12 @@ mod bind {
             serde_json::to_string(&self.w.sync(id, edit, budget.map(|b| b as u64), &on)).expect("encodes")
         }
 
-        /// Where this browser stands on end-to-end encryption (`Worker::keys`): `{state: off | ready |
-        /// asking, pairing, digits}` or `{error}`; asking, the script calls `ask_step` every few seconds.
-        pub fn keys(&mut self) -> String { match self.w.keys() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
-        pub fn ask_step(&mut self) -> String { match self.w.ask_step() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
-        pub fn stop_asking(&mut self) { self.w.stop_asking() }
-        /// 用恢复码找回: the recovery code, or the recovery password. As `keys`.
-        pub fn recover(&mut self, text: &str, password: bool) -> String { match self.w.recover(text, password) { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
-        /// Let in: the encrypted libraries that waited for it open (`Worker::open_waiting`), with the
+        /// 输入恢复码: `{}`, or `{error}`.
+        pub fn recover(&mut self, text: &str) -> String { match self.w.recover(text) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
+        /// The keys open: the encrypted libraries that waited for them open (`Worker::open_waiting`), with the
         /// account's list as `account` has it. `[opened]`.
         pub fn open_waiting(&mut self, libraries: &str) -> String {
-            let libs: Vec<fdl_core::remote::cloud::api::Library> = serde_json::from_str(libraries).unwrap_or_default();
+            let libs: Vec<fdl_core::api::sync::cloud::api::Library> = serde_json::from_str(libraries).unwrap_or_default();
             serde_json::to_string(&self.w.open_waiting(&libs)).expect("encodes")
         }
 

@@ -153,6 +153,8 @@ pub struct Runtime {
     /// ask again, and how many times it has missed. A device just signed in otherwise showed
     /// 「云端的其他文件夹」 only at the next look, ten minutes on, or after a restart.
     account_retry: Option<(Instant, u32)>,
+    /// A look at the account under way ([`background_once`]).
+    account_busy: Arc<AtomicBool>,
     /// When coming forward last pulled every folder ([`Runtime::pull_on_focus`]).
     last_focus_pull: Option<Instant>,
     /// The person's own server's account of itself (None: Quiet's service, or not asked yet).
@@ -163,7 +165,7 @@ pub struct Runtime {
     pub known: Vec<String>,
     /// A Cloudflare token for this server of one's own is kept here (read at boot).
     pub cloudflare: bool,
-    /// End-to-end encryption: what was last seen of it, and a pairing under way.
+    /// 输入恢复码 for a folder still end-to-end encrypted (cloud-e2ee-removal.md).
     pub e2ee: super::e2ee::State,
     /// 设置 › 同步's 云同步 switch off while signed in ([`local::switched_off`]): no folder syncs, nothing is asked.
     pub off: bool,
@@ -187,7 +189,7 @@ impl Runtime {
         let (tx, rx) = channel();
         let rt = Runtime {
             http, home, events: tx, token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, last_focus_pull: None, e2ee: Default::default(), off: false, wanting: false,
+            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, account_busy: Default::default(), last_focus_pull: None, e2ee: Default::default(), off: false, wanting: false,
             server: None, setup: None, known: vec![], cloudflare: false,
         };
         (rt, rx)
@@ -215,7 +217,7 @@ impl Runtime {
 
     /// What an end-to-end pairing or action runs with (signed in).
     pub fn e2ee_with(&self) -> Option<super::e2ee::With> {
-        Some(super::e2ee::With { home: self.home.clone(), http: self.http.clone(), token: self.token.clone()?, device: self.device.clone()?, tx: self.events.clone() })
+        Some(super::e2ee::With { home: self.home.clone(), http: self.http.clone(), token: self.token.clone()?, tx: self.events.clone() })
     }
 
     pub fn ctx(&self) -> Option<Ctx> {
@@ -278,20 +280,25 @@ impl Runtime {
         let Some(token) = self.token.clone() else { return };
         self.last_account = Some(Instant::now());
         let (home, http, tx) = (self.home.clone(), self.http.clone(), self.events.clone());
-        background("cloud-account", move || {
+        background_once(&self.account_busy, "cloud-account", move || {
             let mut api = home.api(http, local::platform());
-            api.token = Some(token);
+            api.token = Some(token.clone());
             let me = api.me();
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
+            // Offline: nothing else would get through either; asked again later (`took_account`).
+            if matches!(me, Err(Error::Offline(_))) {
+                net_failed();
+                let _ = tx.send(Event::Account { token: Some(token), usage: None, sign_ins: None, libraries: None, sessions: None, deleted: None, export: None });
+                return
+            }
+            net_ok();
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
-            // End-to-end encryption's keys, with nothing asked (cloud-e2ee.md §6.1, §6.2): set up, or
-            // brought back from the system's own sync; a device that still needs another's 允许 asks for it.
-            if let Some(l) = super::e2ee::look(&home, &api) { let _ = tx.send(Event::E2ee(super::e2ee::News::Look(l))); }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
             if home.self_hosted() && let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
             let mut libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
-            // an encrypted folder's name is sealed: opened here, or left empty (locked: no keys here yet)
-            if let Some(libs) = &mut libraries { home.open_names(&api, libs, &mut NAMES.lock().unwrap_or_else(|e| e.into_inner())) }
+            // an encrypted folder's name is sealed: opened here, or left empty (locked: no keys here yet);
+            // none encrypted for 35 days, the old keys go (cloud-e2ee-removal.md)
+            if let Some(libs) = &mut libraries { home.open_names(&api, libs, &mut NAMES.lock().unwrap_or_else(|e| e.into_inner())); home.keys_no_longer_needed(libs) }
             let _ = tx.send(Event::Account { token: api.token.clone(), usage, sign_ins, libraries, sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
         });
     }
@@ -304,7 +311,8 @@ impl Runtime {
         if token.is_some() {
             self.account_retry = match (&libraries, self.account_retry) {
                 (Some(_), _) => None,
-                (None, n) => { let n = n.map_or(0, |(_, n)| n + 1); Some((Instant::now() + ACCOUNT_RETRY[(n as usize).min(ACCOUNT_RETRY.len() - 1)], n)) }
+                // The account itself didn't answer (offline): 5 s, doubling, at most 5 min.
+                (None, n) => { let n = n.map_or(0, |(_, n)| n + 1); Some((Instant::now() + if usage.is_none() { net_backoff(n + 1) } else { ACCOUNT_RETRY[(n as usize).min(ACCOUNT_RETRY.len() - 1)] }, n)) }
             };
         }
         // The account answered with this session: a sign-in taken for run out (an answer that only looked
@@ -330,7 +338,7 @@ impl Runtime {
     pub fn remember_seen(&self) {
         let Some(user) = self.home.load().user.map(|u| u.id) else { return };
         let seen = Seen { user, usage: self.usage, libraries: self.libraries.clone(), sessions: self.sessions.clone(), deleted: self.deleted.clone(), export: self.export.clone(),
-            sign_ins: self.sign_ins.clone(), server: self.server.clone(), e2ee: self.e2ee.seen() };
+            sign_ins: self.sign_ins.clone(), server: self.server.clone() };
         if let Ok(b) = serde_json::to_vec(&seen) { let p = seen_file(&self.home); let tmp = p.with_extension("json.tmp"); if std::fs::write(&tmp, &b).is_ok() { let _ = std::fs::rename(&tmp, &p); } }
     }
 
@@ -345,7 +353,6 @@ impl Runtime {
         if self.export.is_none() { self.export = seen.export }
         if self.sign_ins.is_empty() { self.sign_ins = seen.sign_ins }
         if self.server.is_none() { self.server = seen.server }
-        if let Some(e) = seen.e2ee { self.e2ee.recall(e) }
     }
 
     /// Signed out: the page as last seen goes too.
@@ -362,7 +369,7 @@ impl Runtime {
         let busy: Vec<Arc<AtomicBool>> = self.workers.values().map(|w| w.busy.clone()).collect();
         for w in self.workers.values() { w.stop.store(true, Ordering::SeqCst); let _ = w.tx.send(Cmd::Stop); }
         // Restarting into a new version: it picks the sync up again straight away (an upload cut off is sent again).
-        let until = Instant::now() + if crate::update::restarting() { Duration::ZERO } else { QUIT_WAIT };
+        let until = Instant::now() + if crate::platform::restarting() { Duration::ZERO } else { QUIT_WAIT };
         while busy.iter().any(|b| b.load(Ordering::SeqCst)) && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)) }
         self.workers.clear();
     }
@@ -398,10 +405,34 @@ const ACCOUNT_RETRY: [Duration; 5] = [Duration::from_secs(2), Duration::from_sec
 
 pub fn background(name: &str, f: impl FnOnce() + Send + 'static) { let _ = std::thread::Builder::new().name(name.into()).spawn(f); }
 
+/// [`background`] for a look the app takes on its own (the account, 另一台设备请求加入): not while the
+/// last one is still under way. Offline, each request waits out its timeouts (a minute through a proxy
+/// that answers nothing), and a new thread every few seconds piled up hundreds (冯义文, 12-17).
+pub fn background_once(busy: &Arc<AtomicBool>, name: &str, f: impl FnOnce() + Send + 'static) {
+    if busy.swap(true, Ordering::SeqCst) { return }
+    struct Done(Arc<AtomicBool>);
+    impl Drop for Done { fn drop(&mut self) { self.0.store(false, Ordering::SeqCst) } }
+    let done = Done(busy.clone());
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || { let _done = done; f() });
+    if spawned.is_err() { busy.store(false, Ordering::SeqCst) }
+}
+
+/// The network as the last look found it: failures in a row, and when the next look the app takes on
+/// its own may go (5 s, doubling, at most 5 min). What the person asks for never waits for it.
+static NET: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
+/// The wait after `n` failures in a row.
+pub fn net_backoff(n: u32) -> Duration { Duration::from_secs((5u64 << n.saturating_sub(1).min(6)).min(300)) }
+/// A request couldn't get through.
+pub fn net_failed() { let mut n = NET.lock().unwrap_or_else(|e| e.into_inner()); n.0 = n.0.saturating_add(1); n.1 = Some(Instant::now() + net_backoff(n.0)) }
+/// One got through.
+pub fn net_ok() { *NET.lock().unwrap_or_else(|e| e.into_inner()) = (0, None) }
+/// Whether looks the app takes on its own wait (the network was down at the last one).
+pub fn net_waiting() -> bool { NET.lock().unwrap_or_else(|e| e.into_inner()).1.is_some_and(|t| Instant::now() < t) }
+
 pub fn log(s: &str) { crate::logging::write(s) }
 
 /// [`Runtime::remember_seen`]'s file: per service, in the app's data.
-fn seen_file(home: &Home) -> PathBuf { home.data.join("cloud").join(format!("seen-{}.json", local::host(&home.base))) }
+fn seen_file(home: &Home) -> PathBuf { home.data.join("cloud").join(format!("seen-{}.json", fdl_core::app_url::host(&home.base))) }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Seen {
@@ -413,7 +444,6 @@ struct Seen {
     #[serde(default)] export: Option<Export>,
     #[serde(default)] sign_ins: Vec<api::SignInMethod>,
     #[serde(default)] server: Option<api::ServerInfo>,
-    #[serde(default)] e2ee: Option<super::e2ee::Seen>,
 }
 
 // ------------------------------------------------------------ one folder's threads
@@ -497,7 +527,9 @@ fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool, othe
         let until = Instant::now() + backoff;
         while Instant::now() < until && !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(250));
-            if polled.elapsed() >= POLL { let _ = tx.send(Cmd::Pull); polled = Instant::now() }
+            // Not while the network is down (the folder's own retries wait longer and longer): a pull
+            // a minute, from each folder, kept asking a network that wasn't there.
+            if polled.elapsed() >= POLL { if !net_waiting() { let _ = tx.send(Cmd::Pull); } polled = Instant::now() }
         }
         backoff = (backoff * 2).min(LIVE_MAX_BACKOFF);
     }
@@ -518,6 +550,8 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
     let mut retry: Option<Instant> = None;
     let mut failures = 0u32;
     let mut blocked = false;
+    // The last try couldn't reach the service: no request only to keep the connection warm.
+    let mut down = false;
     let mut scanned = Instant::now();
     let mut state = ctx.home.last_state(&key).unwrap_or_default();
     // Files sync wrote, when, and as what (modified, length): their watcher events are its own while
@@ -566,7 +600,7 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         let now = Instant::now();
         let settled = last_change.is_some_and(|t| now >= t + QUIET) || first_change.is_some_and(|t| now >= t + MOST);
         let go = due || saved_now || settled || retry.is_some_and(|t| now >= t) || now >= scanned + FULL_SCAN;
-        if !go && editing && now >= warmed + WARM && !blocked {
+        if !go && editing && now >= warmed + WARM && !blocked && !down {
             // A request that touches nothing but the edge (no session, no storage) keeps the connection.
             let _ = ctx.http.send(fdl_core::remote::Request { method: "GET".into(), url: format!("{}/v1/status", ctx.home.base), headers: vec![], body: None });
             warmed = Instant::now();
@@ -607,6 +641,8 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
             log(&format!("cloud: {} synced: {} down, {} up, {} merged, {} conflicts, {} not downloaded", link.path.display(), o.downloaded.len(), o.uploaded.len(), o.merged.len(), o.conflicts.len(), o.missing.len()));
             for (p, w) in &o.missing { log(&format!("cloud: {} not downloaded: {p} ({w:?})", link.path.display())) }
         }
+        down = matches!(r, Err(Error::Offline(_)));
+        if down { net_failed() } else if r.is_ok() { net_ok() }
         match &r {
             Ok(_) => { failures = 0; blocked = false }
             Err(e) => {
@@ -618,13 +654,6 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
                 }
                 log(&format!("cloud: {} didn't sync: {e}", link.path.display()));
             }
-        }
-        // Under the service's `default`, a plaintext folder is encrypted once it is in step, silently
-        // (cloud-e2ee.md §8): 正在加密… N% meanwhile; a failure is tried again later, never shown.
-        if matches!(r, Ok((Done::Synced, _))) && !paused.load(Ordering::SeqCst) && local::migration_due(&ctx.home, &ctx.run().api(), &link) {
-            let name = link.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let m = local::encrypt_folder(&ctx.run(), &link, &name, &|done, total| report(SyncState::Syncing { phase: Phase::Encrypting, done, total, bytes: None }));
-            if let Err(e) = m { log(&format!("cloud: {} not encrypted yet: {e}", link.path.display())); retry = Some(Instant::now() + Duration::from_secs(600)); }
         }
         let next = local::folder_state(&state, &r);
         // The service's own trouble: say so only once it keeps on.

@@ -1,5 +1,5 @@
 {
-  "protocol": 3,
+  "protocol": 4,
   "object_version": 1,
   "format": 6,
   "chunk_threshold": 33554432,
@@ -27,6 +27,7 @@
     "not_found": 404,
     "head_moved": 409,
     "missing_objects": 409,
+    "old_apps": 409,
     "gone": 410,
     "too_large": 413,
     "quota_exceeded": 413,

@@ -1,8 +1,8 @@
 //! Who wrote each file of a library since it last went to the cloud
 //! (docs/design/history-and-sync.md §4): the commit's `Quiet-By:` trailer names
 //! them, and a page open in Quiet whose save merges an agent's change names who
-//! made it. `vfs`'s writes, renames and removals report here (`saw`); a
-//! library's are held in memory while its write lock is held and kept, a batch
+//! made it. `vfs`'s writes, renames and removals are held in memory (`journal`); a
+//! library's are held while its write lock is held and kept, a batch
 //! at a time, when it goes (`flush`): a move of a thousand files is one write.
 //!
 //! An agent's write (the CLI, MCP, a script) is noted under its name and its
@@ -15,10 +15,10 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
+use crate::journal::Op;
 
 /// Notes kept per library at most (a folder that never syncs keeps the newest).
 pub const MAX: usize = 20_000;
@@ -37,8 +37,6 @@ pub fn set_person(name: Option<String>) { *PERSON_NAME.lock().unwrap() = name.ma
 /// The person `message` says it is by.
 pub fn person(message: &str) -> Option<&str> { message.lines().find_map(|l| l.strip_prefix(PERSON)).map(str::trim).filter(|n| !n.is_empty()) }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Op { Write(PathBuf), Remove(PathBuf), Rename(PathBuf, PathBuf) }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
@@ -57,48 +55,11 @@ pub struct Note {
 
 pub type Notes = BTreeMap<String, Note>;
 
-/// `synced`: sync's own writes, noted by no one but recorded in the folder's history (`objects`).
-struct Root { dir: PathBuf, library: String, pending: Vec<Op>, synced: Vec<Op> }
-
-static ON: AtomicBool = AtomicBool::new(false);
-static ROOTS: Mutex<Vec<Root>> = Mutex::new(Vec::new());
-
-thread_local! { static QUIET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
-
-/// `dir`'s writes are noted from now on, as library `library`'s.
-pub fn watch(dir: &Path, library: &str) {
-    if library.is_empty() { return }
-    let mut roots = ROOTS.lock().unwrap();
-    if let Some(r) = roots.iter_mut().find(|r| r.dir == dir) { r.library = library.to_string(); return }
-    roots.push(Root { dir: dir.to_path_buf(), library: library.to_string(), pending: vec![], synced: vec![] });
-    ON.store(true, Ordering::Relaxed);
-}
-
-pub fn watching(dir: &Path) -> bool { ON.load(Ordering::Relaxed) && ROOTS.lock().unwrap().iter().any(|r| r.dir == dir) }
-
-/// Run `f` without noting its writes (sync taking in another device's changes).
-pub fn unrecorded<R>(f: impl FnOnce() -> R) -> R {
-    QUIET.with(|q| q.set(q.get() + 1));
-    struct Back;
-    impl Drop for Back { fn drop(&mut self) { QUIET.with(|q| q.set(q.get().saturating_sub(1))) } }
-    let _back = Back;
-    f()
-}
-
-/// From `vfs`: a write that succeeded.
-pub(crate) fn saw(op: Op) {
-    if !ON.load(Ordering::Relaxed) { return }
-    let quiet = QUIET.with(|q| q.get()) > 0;
-    let mut roots = ROOTS.lock().unwrap();
-    let path = match &op { Op::Write(p) | Op::Remove(p) => p, Op::Rename(a, b) => if roots.iter().any(|r| a.starts_with(&r.dir)) { a } else { b } };
-    if let Some(r) = roots.iter_mut().find(|r| path.starts_with(&r.dir)) { if quiet { r.synced.push(op) } else { r.pending.push(op) } }
-}
-
 /// `p` relative to `dir`, `/`-separated; None for what isn't a library file (Quiet's own `.quiet/`, a temporary file).
 fn rel(dir: &Path, p: &Path) -> Option<String> {
     let r = p.strip_prefix(dir).ok()?;
     let s = r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-    (!s.is_empty() && s != crate::store::INTERNAL && !s.starts_with(&format!("{}/", crate::store::INTERNAL)) && !temporary(&s)).then_some(s)
+    (!s.is_empty() && s != crate::library_paths::INTERNAL && !s.starts_with(&format!("{}/", crate::library_paths::INTERNAL)) && !temporary(&s)).then_some(s)
 }
 
 /// `write_atomic`'s `<file>.<uuid>.tmp`.
@@ -176,7 +137,7 @@ fn relative(dir: &Path, op: &Op) -> Option<Op2> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn file(library: &str) -> PathBuf { crate::store::local_data_dir().join("writers").join(format!("{library}.json")) }
+fn file(library: &str) -> std::path::PathBuf { crate::app_dirs::local_data_dir().join("writers").join(format!("{library}.json")) }
 
 /// The notes last read or written, by library, with the file's time and size then:
 /// read again only when another process (an agent's `quiet`) has written it since.
@@ -208,7 +169,7 @@ fn save(library: &str, notes: Notes) {
     if notes.is_empty() { let _ = std::fs::remove_file(&path); } else {
         if let Some(d) = path.parent() { let _ = std::fs::create_dir_all(d); }
         let Ok(b) = serde_json::to_vec(&notes) else { return };
-        if unrecorded(|| crate::store::write_atomic(&path, &b)).is_err() { return }
+        if crate::journal::unrecorded(|| crate::disk::write_atomic(&path, &b)).is_err() { return }
     }
     CACHE.lock().unwrap().get_or_insert_default().insert(library.to_string(), (stamp(&path), std::sync::Arc::new(notes)));
 }
@@ -216,13 +177,7 @@ fn save(library: &str, notes: Notes) {
 /// Keep what `dir`'s writes since the last flush say, as the current actor's.
 #[cfg(not(target_family = "wasm"))]
 pub fn flush(dir: &Path) {
-    if !ON.load(Ordering::Relaxed) { return }
-    let (library, ops, synced) = {
-        let mut roots = ROOTS.lock().unwrap();
-        let Some(r) = roots.iter_mut().find(|r| r.dir == dir) else { return };
-        if r.pending.is_empty() && r.synced.is_empty() { return }
-        (r.library.clone(), std::mem::take(&mut r.pending), std::mem::take(&mut r.synced))
-    };
+    let Some((library, ops, synced)) = crate::journal::take(dir) else { return };
     let actor = crate::provenance::actor();
     let t = now_ms();
     let ops: Vec<(Op2, u64)> = ops.iter().filter_map(|o| relative(dir, o)).map(|o| (o, t)).collect();
@@ -246,8 +201,19 @@ pub fn flush(dir: &Path) {
     let ops: Vec<Op2> = ops.into_iter().map(|(o, _)| o).collect();
     let moves: Vec<(String, String)> = ops.iter().filter_map(|o| match o { Op2::Rename(a, b) => Some((a.clone(), b.clone())), _ => None }).collect();
     let theirs = paths(&synced.iter().filter_map(|o| relative(dir, o)).collect::<Vec<_>>());
-    crate::objects::flushed(dir, &paths(&ops), &moves, &theirs, actor.kind, &|ps| trailer(&notes(&library), ps));
+    if let Some(told) = FLUSHED.get() { told(dir, &paths(&ops), &moves, &theirs, actor.kind, &|ps| trailer(&notes(&library), ps)) }
 }
+
+/// What `flush` tells of each batch: the folder, the paths written (relative), the moves, sync's
+/// paths (another device's changes taken in), whose they are, and a commit message for paths.
+#[cfg(not(target_family = "wasm"))]
+pub type Flushed = fn(&Path, &[String], &[(String, String)], &[String], crate::provenance::ActorKind, &dyn Fn(&[String]) -> String);
+#[cfg(not(target_family = "wasm"))]
+static FLUSHED: std::sync::OnceLock<Flushed> = std::sync::OnceLock::new();
+/// Have `told` hear of each batch `flush` notes: the folder's own history (`objects::enable`),
+/// which sits above this record of who wrote what and reads it for its commits.
+#[cfg(not(target_family = "wasm"))]
+pub fn on_flush(told: Flushed) { let _ = FLUSHED.set(told); }
 #[cfg(target_family = "wasm")]
 pub fn flush(_dir: &Path) {}
 
@@ -304,7 +270,7 @@ pub fn parse(message: &str) -> Vec<(String, String, Vec<String>)> {
 pub fn library_of(dir: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct Marker { #[serde(default)] id: String }
-    let b = crate::vfs::read(dir.join(crate::store::INTERNAL).join("format.json")).ok()?;
+    let b = crate::vfs::read(dir.join(crate::library_paths::INTERNAL).join("format.json")).ok()?;
     serde_json::from_slice::<Marker>(&b).ok().map(|m| m.id).filter(|id| !id.is_empty())
 }
 

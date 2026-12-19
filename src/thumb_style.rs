@@ -40,7 +40,7 @@ pub fn typography(kind: &BlockKind) -> theme::BlockMetrics {
 }
 
 pub fn weight(kind: &BlockKind) -> FontWeight {
-    if crate::settings::feishu() { return if matches!(kind, BlockKind::Heading { .. }) { FontWeight::MEDIUM } else { FontWeight::NORMAL }; }
+    if crate::prefs::feishu() { return if matches!(kind, BlockKind::Heading { .. }) { FontWeight::MEDIUM } else { FontWeight::NORMAL }; }
     match kind { BlockKind::Heading { level: 1 | 2, .. } => FontWeight::BOLD, BlockKind::Heading { .. } => FontWeight::SEMIBOLD, _ => FontWeight::NORMAL }
 }
 

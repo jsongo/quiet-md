@@ -19,7 +19,7 @@ use super::render::GpuiMeasure;
 use super::text_edit::{EditView, EditorLayout, TextEditSession, caret_index_at, editor_lines, get_max_text_width, indent, outdent};
 use super::types::TextAlign;
 use super::Hooks;
-use crate::editor::text::Breaks;
+use crate::rich_text::text::Breaks;
 use crate::input::{TextField, TextFieldEvent};
 use gpui::*;
 use std::rc::Rc;
@@ -257,11 +257,11 @@ pub fn element(me: &BoardView, window: &Window, cx: &mut Context<BoardView>) -> 
         // bound without a context, which outranks `BoardText`'s: taken here, on their way down, but
         // only as upstream's CtrlOrCmd keys (back / forward are also alt-← / alt-→ off the Mac, and
         // the keys can be changed in the settings): anything else goes on to the window
-        .capture_action(cx.listener(|me, _: &crate::nav_history::GoForward, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); indent_lines(me, false, cx) }))
-        .capture_action(cx.listener(|me, _: &crate::nav_history::GoBack, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); indent_lines(me, true, cx) }))
-        .capture_action(cx.listener(|me, _: &crate::zoom::ZoomInText, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::zoom_in, w, cx) }))
-        .capture_action(cx.listener(|me, _: &crate::zoom::ZoomOutText, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::zoom_out, w, cx) }))
-        .capture_action(cx.listener(|me, _: &crate::zoom::ResetTextZoom, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::reset_zoom, w, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::shell::GoForward, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); indent_lines(me, false, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::shell::GoBack, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); indent_lines(me, true, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::shell::ZoomInText, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::zoom_in, w, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::shell::ZoomOutText, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::zoom_out, w, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::shell::ResetTextZoom, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::reset_zoom, w, cx) }))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .child(div().flex().w_full().child(t.field.clone()))

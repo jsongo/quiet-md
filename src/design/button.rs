@@ -44,7 +44,7 @@ pub enum ButtonSize {
 }
 
 impl ButtonSize {
-    fn h(self) -> f32 { let g = geo(); match self { ButtonSize::Default => g.button_h, ButtonSize::Sm => g.button_sm_h, ButtonSize::Tool => g.tool_h, ButtonSize::Xs => if super::touch() { 32. } else { 24. }, ButtonSize::Lg => if super::touch() { 44. } else { 40. } } }
+    pub fn h(self) -> f32 { let g = geo(); match self { ButtonSize::Default => g.button_h, ButtonSize::Sm => g.button_sm_h, ButtonSize::Tool => g.tool_h, ButtonSize::Xs => if super::touch() { 32. } else { 24. }, ButtonSize::Lg => if super::touch() { 44. } else { 40. } } }
     /// `[&_svg]:size-4`, `size-3` at xs beside a label. An icon-only xs button keeps the 16pt glyph
     /// (maintainer 2026-11-24: shadcn's 12 read thin and small where the app had 15–16).
     /// Touch: 22pt glyphs alone, 18 beside a label (the HIG's bar glyphs).
@@ -71,6 +71,8 @@ pub struct Button {
     selected: bool,
     has_popup: bool,
     disabled: bool,
+    invalid: bool,
+    click: Option<super::focus::Pick>,
     on_wash: bool,
     still: bool,
     optical: bool,
@@ -80,7 +82,7 @@ element!(Button, parent);
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, variant: ButtonVariant) -> Self {
-        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, mark: None, editor: false, icon_end: None, label: None, selected: false, has_popup: false, disabled: false, on_wash: false, still: false, optical: false, autofocus: false }
+        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, mark: None, editor: false, icon_end: None, label: None, selected: false, has_popup: false, disabled: false, invalid: false, click: None, on_wash: false, still: false, optical: false, autofocus: false }
     }
     pub fn primary(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Primary) }
     pub fn outline(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Outline) }
@@ -121,6 +123,12 @@ impl Button {
     /// Not available: the whole button at 50% (`disabled:opacity-50`), no pointer; its click and
     /// tooltip don't fire (`disabled:pointer-events-none`).
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    /// The value it stands for is wrong (`aria-invalid`): a `destructive` edge (`/50` in the dark) and
+    /// a 3pt `destructive/20` (`/40`) ring, as a field's.
+    pub fn invalid(mut self, on: bool) -> Self { self.invalid = on; self }
+    /// Its click. ↩ runs it as the key goes down and space as it comes up, as a `<button>` does
+    /// (Base UI's `useButton`; GPUI's own keyboard click waits for either key's release).
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self { self.click = Some(std::rc::Rc::new(f)); self }
     /// Takes the focus when the dialog or popover around it opens (`focus::autofocus`): the
     /// primary button of a confirmation, so ↩ answers it as before and Tab goes on from there.
     pub fn autofocus(mut self) -> Self { self.autofocus = true; self }
@@ -137,24 +145,41 @@ impl RenderOnce for Button {
             ButtonVariant::Primary => color::primary_foreground(),
             ButtonVariant::Destructive => color::destructive(),
             ButtonVariant::Link => color::primary(),
+            ButtonVariant::Secondary => color::secondary_foreground(),
             _ => color::foreground(),
         };
         // `rounded-md`; `rounded-[min(var(--radius-md),8px)]` at xs and `…10px` at sm: 8 either way at R = 10
         let r = g.button_r.min(if sz == ButtonSize::Xs { 8. } else { 10. });
         let (icon_l, icon_r, label_s, disabled, selected, editor, has_popup, mark) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor, self.has_popup, self.mark);
-        let (still, optical, autofocus) = (self.still, self.optical, self.autofocus);
+        let (still, optical, autofocus, invalid) = (self.still, self.optical, self.autofocus, self.invalid);
+        // `focus-visible:border-ring ring-ring/50`; destructive `border-destructive/40 ring-destructive/20` (`/40` in the
+        // dark); `aria-invalid` `border-destructive` (`/50`) with a `destructive/20` (`/40`) ring
+        let bad = super::alpha(color::destructive(), if dark { 0.4 } else { 0.2 });
+        let tint = if v == ButtonVariant::Destructive { super::focus::Tint { ring: bad, edge: super::alpha(color::destructive(), 0.4) } } else { super::focus::Tint::default() };
+        let tint = if invalid { super::focus::Tint { ring: bad, edge: if dark { super::alpha(color::destructive(), 0.5) } else { color::destructive() } } } else { tint };
+        if let (Some(f), false) = (self.click.take(), disabled) {
+            let g = f.clone();
+            // ↩ answered on its way down, so its release doesn't click again
+            self.base = self.base.on_click(move |ev, window, cx| if !super::focus::by_enter(ev) { g(ev, window, cx) })
+                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key != "enter" || ev.keystroke.modifiers.modified() || ev.is_held { return }
+                    f(&ClickEvent::Keyboard(KeyboardClickEvent { button: KeyboardButton::Enter, bounds: Bounds::default() }), window, cx);
+                    cx.stop_propagation();
+                });
+        }
         // a ghost's fills: `muted` (`muted/50` under the pointer in the dark); on a raised surface in the dark, a step up
         let (ghost_hover, ghost_on) = if self.on_wash { (color::background(), color::background()) } else { super::toolbar::ghost_fills(false) };
         let id = self.base.interactivity().element_id.clone();
         let out = under(self.base, |d| {
-            let d = d.flex_none().h(px(sz.h())).flex().items_center().justify_center().gap(px(sz.gap())).rounded(px(r))
+            // every variant has a clear 1px border (`.cn-button`), which the focus ring and `aria-invalid` colour
+            let d = d.flex_none().h(px(sz.h())).flex().items_center().justify_center().gap(px(sz.gap())).rounded(px(r)).border_1().border_color(gpui::transparent_black())
                 .text_size(px(if sz == ButtonSize::Xs { g.text_xs } else { g.text })).text_color(fg).whitespace_nowrap()
                 .when(square, |d| d.w(px(sz.h())))
                 .when(!square, |d| d.pl(px(if icon_l.is_some() || mark.is_some() { sz.px_icon() } else { sz.px() })).pr(px(if icon_r.is_some() { sz.px_icon() } else { sz.px() })))
                 .when(!disabled, |d| d.cursor_control()).when(disabled, |d| d.opacity(0.5));
             let d = match v {
                 ButtonVariant::Primary => d.bg(color::primary()).when(!disabled, |d| d.hover(|s| s.bg(color::primary_hover()))),
-                ButtonVariant::Outline => d.border_1().border_color(if dark { color::input() } else { color::border() })
+                ButtonVariant::Outline => d.border_color(if dark { color::input() } else { color::border() })
                     .bg(if selected { color::muted() } else if dark { color::field() } else { color::background() }).shadow(shadow::xs())
                     .when(!disabled && !still, |d| d.hover(|s| s.bg(if dark { color::field_hover() } else { color::muted() }))),
                 ButtonVariant::Secondary => d.bg(color::secondary()).when(!disabled, |d| d.hover(|s| s.bg(color::secondary_hover()))),
@@ -167,9 +192,12 @@ impl RenderOnce for Button {
             // open or not; `selected` only paints
             let d = d.when(!disabled && !has_popup && !placed, |d| d.relative().active(|s| s.top(px(1.))));
             // in the tab order with its ring; a disabled button leaves it (as `disabled` does in a browser)
-            let d = if disabled { d } else { super::focus::control(d, r, v == ButtonVariant::Outline, autofocus, window, cx) };
+            let d = d.when(invalid, |d| d.border_color(tint.edge));
+            let ringed = !disabled && id.as_ref().is_some_and(|id| super::focus::showing(id, window, cx));
+            let d = d.when(invalid && !ringed, |d| d.when(!placed, |d| d.relative()).child(super::focus::halo(r, true, tint.ring, super::focus::RING_W)));
+            let d = if disabled { d } else { super::focus::control_tinted(d, r, true, autofocus, tint, window, cx) };
             d.when_some(mark, |d, p| d.child(svg().path(p).size(px(sz.icon(square))).flex_none().text_color(fg)))
-                .when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
+                .when_some(icon_l, |d, n| d.child(if editor { crate::design::base::editor_icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
                 .when_some(label_s, |d, s| d.child(if optical { label(s).optical() } else { label(s) }))
                 .when_some(icon_r, |d, n| d.child(icon(&n, sz.icon(square), fg)))
                 // `disabled:pointer-events-none`: a sheet over it takes the pointer, so its click, its

@@ -66,6 +66,14 @@ describe("web", () => {
     expect((await get("/nope")).status).toBe(404);
   });
 
+  it("says which site it is, for the web client's 测试环境 strip", async () => {
+    for (const e of ["staging", "dev", "prod"]) {
+      const r = await get("/auth/environment", undefined, webEnv({ ENVIRONMENT: e }));
+      expect(r.headers.get("Cache-Control")).toBe("no-store");
+      expect(await r.json()).toEqual({ environment: e });
+    }
+  });
+
   it("says so while Google sign-in isn't set up, and starts it with PKCE once it is", async () => {
     expect(await (await get("/?next=%2Fsettings%2Faccount")).text()).toContain("available yet");
     let r = await get("/auth/google");
@@ -179,6 +187,54 @@ describe("web", () => {
     // An app session's token isn't a web session.
     const app = await signIn("webout@example.com");
     expect((await call2("/v1/me", `__Host-quiet_session=${app}`)).status).toBe(401);
+  });
+
+  it("is the new web client with WEB_NEXT, from its own Worker; the service, signing in and the account stay", async () => {
+    const seen: string[] = [];
+    const conds: (string | null)[] = [];
+    const NEXT = { fetch: async (r: Request) => {
+      const u = new URL(r.url); seen.push(u.pathname + u.search); conds.push(r.headers.get("If-None-Match"));
+      if (u.pathname.startsWith("/assets/")) return new Response("br", { headers: { "content-type": "text/javascript", "content-encoding": "br" } });
+      if (u.pathname === "/sw.js") return new Response("// next sw", { headers: { "content-type": "text/javascript", "cache-control": "no-cache" } });
+      return new Response("<!doctype html><title>Quiet next</title><script type=module src=/assets/index-x.js></script><script>warm()</script>", { headers: { "content-type": "text/html", "cache-control": "no-cache" } });
+    } };
+    const env = webEnv({ WEB_NEXT: "1", NEXT });
+    let r = await get("/", undefined, env);
+    expect(await r.text()).toContain("Quiet next");
+    // the site's headers on its page, but not the GPUI client's CSP; nothing for the GPUI service worker to keep
+    expect(r.headers.get("X-Frame-Options")).toBe("DENY");
+    // its own policy, its inline script by its hash (sha256 of "warm()")
+    const csp = r.headers.get("Content-Security-Policy")!;
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("object-src 'none'");
+    const hash = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("warm()")))));
+    expect(csp).toContain(`script-src 'self' 'sha256-${hash}' 'wasm-unsafe-eval'`);
+    expect(r.headers.get("X-Quiet-Shell")).toBeNull();
+    expect(await (await get("/some/route", undefined, env)).text()).toContain("Quiet next");
+    // a page is always asked for whole (its inline script hashed); a build file as the browser asks
+    const cond = (path: string) => web.fetch(new Request(`${SITE}${path}`, { headers: { "If-None-Match": '"x"' } }), env);
+    await cond("/"); await cond("/assets/index-x.js");
+    expect(conds.slice(-2)).toEqual([null, '"x"']);
+    seen.splice(-2);
+    expect((await get("/assets/index-x.js", undefined, env)).headers.get("content-encoding")).toBe("br");
+    // the GPUI client's service worker (registered as sw.js?editor=…) gets the new one in its place
+    expect(await (await get("/sw.js?editor=gl", undefined, env)).text()).toBe("// next sw");
+    expect(seen).toEqual(["/", "/some/route", "/assets/index-x.js", "/sw.js?editor=gl"]);
+    // these stay here
+    expect(await (await get("/?error=cancelled", undefined, env)).text()).toContain("cancelled");
+    expect(await (await get("/?next=%2Fsettings%2Faccount", undefined, env)).text()).toContain("Sign in with Google");
+    expect(await (await get("/privacy", undefined, env)).text()).toContain("Privacy");
+    expect((await get("/settings/account", undefined, env)).headers.get("Location")).not.toBeNull();
+    expect((await get("/auth/google", undefined, env)).headers.get("Location")).toContain("error=not_configured");
+    expect((await post("/auth/test", { id_token: "dev:webnext2@example.com", next: "/" }, undefined, SITE, env)).headers.get("Location")).toBe("/");
+    expect(seen.length).toBe(4);
+    // off (or no Worker bound): the GPUI client and its own service worker, asked for again each time
+    const gpui = webEnv({ WEB_NEXT: "0", NEXT, ASSETS: assets({ "/index.html": "<!doctype html><title>Quiet</title>", "/sw.js": "// gpui sw" }) as any });
+    expect((await get("/", undefined, gpui)).headers.get("X-Quiet-Shell")).toBe("1");
+    r = await get("/sw.js", undefined, gpui);
+    expect(await r.text()).toBe("// gpui sw");
+    expect(r.headers.get("Cache-Control")).toBe("no-cache");
+    expect(seen.length).toBe(4);
   });
 
   it("is the web client, signed in or not, under its own policy", async () => {

@@ -28,6 +28,7 @@
 mod board {
     use fdl_core::board::consts::*;
     use fdl_core::board::fractional_index::*;
+    use fdl_core::order_key::*;
     use fdl_core::board::json::*;
     use fdl_core::board::math::Point;
     use fdl_core::board::mutate::*;

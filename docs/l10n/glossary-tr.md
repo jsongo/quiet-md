@@ -1,6 +1,6 @@
 # Turkish (tr) glossary
 
-Reference for translating Quiet's interface into Turkish (`src/l10n/tr.rs`). Add new entries the way this table does. Sources, in order of priority: the Turkish macOS system UI (menu bar, Finder, Çöp Sepeti, Ayarlar), then Notion / Obsidian / Excalidraw in Turkish, and Microsoft Word / Windows for Windows-only strings (e.g. *Dosya Gezgini*, *Ekranı Kapla*). Chinese is the source text; English is a reference.
+Reference for translating Quiet's interface into Turkish (the Türkçe column of `src/l10n/strings/`). Add new entries the way this table does. Sources, in order of priority: the Turkish macOS system UI (menu bar, Finder, Çöp Sepeti, Ayarlar), then Notion / Obsidian / Excalidraw in Turkish, and Microsoft Word / Windows for Windows-only strings (e.g. *Dosya Gezgini*, *Ekranı Kapla*). Chinese is the source text; English is a reference.
 
 ## Conventions
 

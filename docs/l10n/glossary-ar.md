@@ -1,6 +1,6 @@
 # Arabic (ar) glossary
 
-Reference for translating Quiet's interface into Modern Standard Arabic (`src/l10n/ar.rs`). New strings should follow the terms and conventions below. Sources: the Arabic macOS system UI (menu names, Finder, Trash, Settings, edit commands), Arabic Microsoft Windows / Office (File Explorer, Word formatting terms), Apple Freeform (board), Excalidraw's Arabic translation (canvas tools), and the conventions of Notion / Obsidian / Lark where they have Arabic equivalents. Chinese is the source; English is a reference.
+Reference for translating Quiet's interface into Modern Standard Arabic (the العربية column of `src/l10n/strings/`). New strings should follow the terms and conventions below. Sources: the Arabic macOS system UI (menu names, Finder, Trash, Settings, edit commands), Arabic Microsoft Windows / Office (File Explorer, Word formatting terms), Apple Freeform (board), Excalidraw's Arabic translation (canvas tools), and the conventions of Notion / Obsidian / Lark where they have Arabic equivalents. Chinese is the source; English is a reference.
 
 ## Conventions
 

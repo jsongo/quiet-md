@@ -8,7 +8,7 @@
 use super::*;
 use crate::ui::TipExt as _;
 use crate::design::{Button, ButtonSize, Item, Notice, Segment, Segmented, Spinner, alpha, color, geo, icon};
-use crate::settings::group;
+use crate::design::rows::group;
 use fdl_core::remote::cloud::api::{ClearHistory, LibrarySpace, SpaceFile, SpaceList, SpaceSort, SpaceType, Usage};
 use gpui::prelude::FluentBuilder;
 use gpui::FontWeight;
@@ -30,16 +30,8 @@ pub enum Ask {
     Separate { key: String, name: String },
     /// 取消同步 folder `key` (named `name`): its files stay here, the cloud's copy stays there.
     Unsync { key: String, name: String },
-    /// Take device `id` (named `name`) off the ones that can open the end-to-end encrypted folders.
-    RemoveDevice { id: String, name: String },
-    /// 导出恢复码, asked first: each export makes a new code, and the one exported before stops working.
-    NewRecovery,
-    /// 恢复密码 off: asked first.
-    PasswordOff,
     /// 云同步 off, signed in (12-14): every folder here stops, nothing is deleted, the sign-in stays.
     SyncOff,
-    /// 导出恢复码: the code shown, 复制 puts it on the clipboard (and the reminder goes).
-    Recovery { code: String },
 }
 
 impl Ask {
@@ -47,22 +39,6 @@ impl Ask {
     pub fn text(&self) -> (String, String, &'static str, bool) {
         let days = |w: &ClearHistory| w.before.map(|b| (crate::time::now_ms().saturating_sub(b) + 3_600_000) / 86_400_000).unwrap_or(0);
         match self {
-            Ask::RemoveDevice { name, .. } => (
-                crate::localized_format!("移除「{}」？", "Remove “{}”?", if name.is_empty() { tr("这台设备", "this device") } else { name }),
-                tr("它不能再打开同步的文件夹，以后的改动它也看不到。要再用它，重新登录并在这里允许。", "It can no longer open your synced folders, and won’t see changes from now on. To use it again, sign in there and allow it here.").to_string(),
-                tr("移除", "Remove"), true),
-            Ask::NewRecovery => (
-                tr("导出新的恢复码？", "Export a new recovery code?").to_string(),
-                tr("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Each export makes a new recovery code, and the one you exported before stops working.").to_string(),
-                tr("导出", "Export"), false),
-            Ask::PasswordOff => (
-                tr("关闭恢复密码？", "Turn off the recovery password?").to_string(),
-                tr("关闭后，这个密码就不能再用来找回文件了。恢复码和你的设备不受影响。", "Once it’s off, the password can no longer get your files back. Your recovery code and devices aren’t affected.").to_string(),
-                tr("关闭密码", "Turn Off"), false),
-            Ask::Recovery { code } => (
-                tr("恢复码", "Recovery code").to_string(),
-                format!("{code}\n\n{}", tr("所有设备都丢了时，在新设备上用它找回云端的文件。抄下来放在安全的地方，不要给别人看。", "If you ever lose every device, use it on a new one to get your files back from the cloud. Write it down, keep it somewhere safe, and don’t show it to anyone.")),
-                tr("复制", "Copy"), false),
             Ask::Clear { name, what, bytes, .. } if what.all() => (
                 crate::localized_format!("清除「{}」的历史版本？", "Clear the version history of “{}”?", name),
                 crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", size_exact(*bytes)),
@@ -104,7 +80,7 @@ impl Ask {
                 if super::page::phone_like() { tr("这台设备上的文件夹都停止同步。文件留在这台设备上，云端那份也不会删除。账号保持登录，再打开就从停下的地方接着同步。", "Every folder on this device stops syncing. The files stay here, and the copies in the cloud aren’t deleted. You stay signed in, so turning it back on carries on where it stopped.") }
                 else { tr("这台电脑上的文件夹都停止同步。文件留在这台电脑上，云端那份也不会删除。账号保持登录，再打开就从停下的地方接着同步。", "Every folder on this computer stops syncing. The files stay here, and the copies in the cloud aren’t deleted. You stay signed in, so turning it back on carries on where it stopped.") }.to_string(),
                 tr("关闭云同步", "Turn Off"), false),
-            Ask::Unsync { name, .. } if crate::cloud::web_client() => (
+            Ask::Unsync { name, .. } if crate::platform::web_client() => (
                 crate::localized_format!("取消同步「{}」？", "Stop syncing “{}”?", name),
                 tr("这个浏览器里的副本会移除；云端的文件夹不受影响，以后可以再打开。", "The copy in this browser is removed; the folder in the cloud stays as it is, and you can open it again later.").to_string(),
                 tr("取消同步", "Stop Syncing"), false),
@@ -125,13 +101,6 @@ impl Ask {
             Ask::Separate { key, .. } => Cloud::separate(&key, cx),
             Ask::Unsync { key, .. } => Cloud::set_folder(&key, false, cx),
             Ask::SyncOff => Cloud::set_sync(false, cx),
-            Ask::RemoveDevice { id, .. } => Cloud::e2ee(crate::cloud::E2eeAct::Remove(id), cx),
-            Ask::NewRecovery => Cloud::export_recovery(cx),
-            Ask::PasswordOff => {
-                let t = Cloud::set_recovery_password(None, cx);
-                cx.spawn(async move |cx| if let Err(e) = t.await { cx.update(|cx| crate::cloud::failed(crate::localized_format!("没能关闭恢复密码：{}", "Couldn’t turn off the recovery password: {}", e), cx)); }).detach();
-            }
-            Ask::Recovery { code } => { cx.write_to_clipboard(ClipboardItem::new_string(code)); Cloud::e2ee(crate::cloud::E2eeAct::Dismiss, cx) }
         }
     }
 }
@@ -158,7 +127,7 @@ pub fn display_name(path: &str) -> String {
         Some((pre, rest)) if in_assets && pre.len() >= 6 && pre.chars().all(|c| c.is_ascii_hexdigit()) && !rest.is_empty() => rest,
         _ => name,
     };
-    match fdl_core::shown::kind_of_name(name) { Some(_) if !in_assets => name.rsplit_once('.').map_or(name, |(s, _)| s).to_string(), _ => name.to_string() }
+    match fdl_core::doc_kind::kind_of_name(name) { Some(_) if !in_assets => name.rsplit_once('.').map_or(name, |(s, _)| s).to_string(), _ => name.to_string() }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -254,7 +223,7 @@ fn help(quota: u64) -> AnyElement {
             .child(crate::design::Popover::new("sync-space-help-pop").padded().w(px(300.)).gap(px(6.))
                 .on_mouse_down_out(|_, window, _| { HELP.set((false, HELP.get().1)); window.refresh() })
                 .children(lines.into_iter().map(|l| div().w_full().min_w_0().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(l)))))
-            .with_priority(2)
+            .with_priority(crate::design::layer::MENU)
     });
     div().relative().flex_none().my(px(-4.))
         .child(b)
@@ -359,7 +328,7 @@ pub fn space(v: &SpaceView, s: &CloudStatus, on: &OnAct) -> Vec<Div> {
 fn here<'a>(s: &'a CloudStatus, id: &str) -> Option<&'a FolderSync> { s.folders.iter().find(|f| f.library.as_deref() == Some(id)) }
 
 /// The web has no files of its own to look in; a phone and a computer do.
-fn local() -> bool { !crate::cloud::web_client() }
+fn local() -> bool { !crate::platform::web_client() }
 
 /// 快速释放: what frees space now, the most first, each with how much and one button.
 fn quick(v: &SpaceView, sp: &fdl_core::remote::cloud::api::Space, s: &CloudStatus, on: &OnAct) -> Div {
@@ -470,7 +439,7 @@ fn list(l: &LibrarySpace, o: &SpaceOpen, f: Option<&FolderSync>, on: &OnAct) -> 
     let (lst, kind, sort) = (o.list, o.kind, o.sort);
     let seg = |n: usize, label: String, to: SpaceList| Segment::new((SharedString::from(format!("{id}-view")), n), label).selected(lst == to)
         .on_click({ let on = on.clone(); move |_, w, cx| on(Act::SpaceList(to, if to == SpaceList::Duplicates { None } else { kind }, if to == SpaceList::History || sort != SpaceSort::Versions { sort } else { SpaceSort::Size }), w, cx) });
-    let views = Segmented::new().named(SharedString::from(format!("{id}-views")))
+    let views = Segmented::new(SharedString::from(format!("{id}-views")))
         .child(seg(0, tr("文件", "Files").into(), SpaceList::Files))
         .child(seg(1, tr("历史版本", "History").into(), SpaceList::History))
         .child(seg(2, if l.duplicates.groups > 0 { crate::localized_format!("重复 {}", "Duplicates {}", l.duplicates.groups) } else { tr("重复", "Duplicates").into() }, SpaceList::Duplicates));
@@ -586,7 +555,7 @@ fn file_row(l: &LibrarySpace, o: &SpaceOpen, it: &SpaceFile, f: Option<&FolderSy
     if let Some(f) = f {
         if matches!(k, Kind::Document | Kind::Markdown | Kind::Board | Kind::Table) && !it.deleted && has { items.push((tr("打开", "Open").into(), Act::OpenFile(f.key.clone(), it.path.clone()))) }
         for u in users.iter().take(3) { items.push((crate::localized_format!("打开《{}》", "Open “{}”", display_name(u)), Act::OpenFile(f.key.clone(), u.clone()))) }
-        if has && local() && !crate::cloud::sync_first() { items.push((crate::local_folders::show_in_files().to_string(), Act::Reveal(f.key.clone(), it.path.clone()))) }
+        if has && local() && !crate::cloud::sync_first() { items.push((crate::local_files::show_in_files().to_string(), Act::Reveal(f.key.clone(), it.path.clone()))) }
         if it.deleted && local() { items.push((tr("恢复到原处", "Restore").into(), Act::RestoreFile(l.id.clone(), it.path.clone()))) }
     }
     let danger = it.history_bytes > 0;

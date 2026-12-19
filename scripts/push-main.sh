@@ -24,13 +24,13 @@ sync() {
   if [ -n "$(git rev-list --merges -n 1 "$remote/main..HEAD")" ]; then
     if ! git merge -q --no-edit "$remote/main" >/dev/null 2>&1; then
       files="$(git diff --name-only --diff-filter=U | tr '\n' ' ')"; git merge --abort
-      say "合并 $(git rev-parse --short "$remote/main") 有冲突：$files— 已还原，手动解决后再跑。"; return 2
+      say "合并 $(git rev-parse --short "$remote/main") 有冲突：${files}— 已还原，手动解决后再跑。"; return 2
     fi
     say "已合并 $(git rev-parse --short "$remote/main")"; return 0
   fi
   if ! git rebase -q "$remote/main" >/dev/null 2>&1; then
     files="$(git diff --name-only --diff-filter=U | tr '\n' ' ')"; git rebase --abort
-    say "rebase 到 $(git rev-parse --short "$remote/main") 有冲突：$files— 已还原，手动解决后再跑。"; return 2
+    say "rebase 到 $(git rev-parse --short "$remote/main") 有冲突：${files}— 已还原，手动解决后再跑。"; return 2
   fi
   say "已 rebase 到 $(git rev-parse --short "$remote/main")"
 }

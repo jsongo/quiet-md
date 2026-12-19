@@ -10,6 +10,7 @@ mod boards;
 mod comments;
 mod entries;
 mod fail;
+mod feishu;
 mod help;
 mod history;
 mod js;
@@ -22,6 +23,10 @@ mod sync;
 mod table_schema;
 mod tables;
 mod usage;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod window;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod render;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
@@ -42,9 +47,11 @@ pub struct Args {
     pos: Vec<String>,
     opt: HashMap<String, Vec<String>>,
     flags: Vec<String>,
+    /// The options the command looked at: any other was given for nothing (`quiet ls --to x`).
+    read: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
-const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "exact", "qr", "chinese"];
+const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "exact", "qr", "chinese", "paths", "exit", "png", "focus", "lark", "secret-stdin", "device-code", "watch", "no-sync", "delete-on-feishu", "browser", "quiet"];
 
 pub fn parse(raw: Vec<String>) -> R<Args> {
     let a = parse_as(raw.clone(), false)?;
@@ -53,7 +60,7 @@ pub fn parse(raw: Vec<String>) -> R<Args> {
 }
 
 fn parse_as(raw: Vec<String>, table: bool) -> R<Args> {
-    let mut a = Args { pos: vec![], opt: HashMap::new(), flags: vec![] };
+    let mut a = Args { pos: vec![], opt: HashMap::new(), flags: vec![], read: Default::default() };
     let mut it = raw.into_iter().peekable();
     while let Some(s) = it.next() {
         if s == "--" { a.pos.extend(it.by_ref()); break; }
@@ -83,8 +90,17 @@ pub fn wants_json(raw: &[String]) -> bool { raw.iter().any(|s| s == "--json" || 
 
 impl Args {
     fn has(&self, f: &str) -> bool { self.flags.iter().any(|x| x == f) }
-    fn get(&self, k: &str) -> Option<&str> { self.opt.get(k).and_then(|v| v.last()).map(String::as_str) }
-    fn all(&self, k: &str) -> &[String] { self.opt.get(k).map_or(&[], Vec::as_slice) }
+    fn get(&self, k: &str) -> Option<&str> { self.seen(k); self.opt.get(k).and_then(|v| v.last()).map(String::as_str) }
+    fn all(&self, k: &str) -> &[String] { self.seen(k); self.opt.get(k).map_or(&[], Vec::as_slice) }
+    fn seen(&self, k: &str) { if self.opt.contains_key(k) { self.read.borrow_mut().insert(k.to_string()); } }
+    /// The options given that the command never looked at, as typed.
+    fn unused(&self) -> Vec<String> {
+        let read = self.read.borrow();
+        // --library goes with every command, whether it opens one or not
+        let mut v: Vec<String> = self.opt.keys().filter(|k| !read.contains(*k) && *k != "library").map(|k| format!("--{k}")).collect();
+        v.sort();
+        v
+    }
     fn nth(&self, i: usize, what: &str) -> R<&str> { self.pos.get(i).map(String::as_str).ok_or_else(|| fail("usage", format!("missing {what}")).hint("`quiet help COMMAND` shows how to call it")) }
 }
 
@@ -143,7 +159,7 @@ fn cells(a: &Args) -> R<Option<Value>> {
     Ok(Some(Value::Object(o)))
 }
 
-const WRITES: &[&str] = &["insert", "replace", "remove", "move", "set", "create", "mkdir", "rename", "mv", "trash", "pin", "unpin", "duplicate", "template_new", "template_save", "restore", "untrash", "import", "table_add", "table_update", "table_delete",
+const WRITES: &[&str] = &["insert", "replace", "remove", "move", "set", "create", "mkdir", "rename", "mv", "trash", "pin", "unpin", "lock", "unlock", "duplicate", "template_new", "template_save", "restore", "untrash", "import", "table_add", "table_update", "table_delete",
     "table_field_add", "table_field_change", "table_field_delete", "table_view_add", "table_view_set", "table_view_rename", "table_view_delete", "table_new", "table_rename", "table_remove", "table_import", "board_add", "board_remove", "guide_import",
     "trash_purge", "settings", "props", "convert", "replace_text", "tidy_spacing", "table_duplicate", "table_move", "table_field_duplicate", "board_act", "board_set", "version_save", "version_label", "version_delete", "version_copy", "assets_clean",
     "comment_add", "comment_reply", "comment_edit", "comment_react", "comment_solve", "comment_reopen", "comment_delete"];
@@ -499,7 +515,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
             return Ok((calls, true));
         }
         // Several at once: one operation each, one commit.
-        ("rm" | "pin" | "unpin", _) => {
+        ("rm" | "pin" | "unpin" | "lock" | "unlock", _) => {
             if a.pos.is_empty() { return Err(fail("usage", format!("{cmd} needs a document or folder"))); }
             let op = if cmd == "rm" { "trash" } else { cmd };
             let calls = a.pos.iter().map(|p| { let mut v = json!({ "doc": p, "split": true }); put(&mut v, "rev", a.get("expect-rev")); (op.to_string(), v) }).collect();
@@ -539,19 +555,20 @@ pub fn main(mut raw: Vec<String>) -> ! {
     // `usage::count` restarts whichever binary this is with `--cli` first.
     if raw.first().map(String::as_str) == Some("--cli") { raw.remove(0); }
     // Titles sort as the app lists them, in its interface language (拼音 in 简体中文).
-    fdl_core::natural::set_language(&library::app_language());
+    fdl_core::api::util::natural::set_language(&library::app_language());
     let json_out = wants_json(&raw);
     if raw.first().map(String::as_str) == Some("__send-usage") { std::process::exit(usage::send()); }
     if raw.first().map(String::as_str) == Some("mcp") { usage::count("mcp", true); std::process::exit(mcp::serve(raw[1..].to_vec())); }
     let name = usage::name(&raw);
     // Who writes: a script, or the CLI in whichever agent runs it (a page open in Quiet whose save
     // merges this change names it).
-    let kind = if raw.first().map(String::as_str) == Some("run") { fdl_core::provenance::ActorKind::Script } else { fdl_core::provenance::ActorKind::Cli };
-    fdl_core::provenance::set_actor(fdl_core::provenance::Actor::cli(kind));
+    let kind = if raw.first().map(String::as_str) == Some("run") { fdl_core::api::util::provenance::ActorKind::Script } else { fdl_core::api::util::provenance::ActorKind::Cli };
+    fdl_core::api::util::provenance::set_actor(fdl_core::api::util::provenance::Actor::cli(kind));
     let mut out = String::new();
     let r = execute(raw, Input(None), &mut out);
     usage::count(&name, r.is_ok());
     print!("{out}");
+    if name != "version" { usage::notice(); }
     if let Err(e) = r {
         if json_out { eprintln!("{}", e.json()); } else { eprintln!("{}", e.text()); }
         std::process::exit(e.exit());
@@ -559,9 +576,20 @@ pub fn main(mut raw: Vec<String>) -> ! {
     std::process::exit(0)
 }
 
-/// One command line, its output into `out` (what was printed before a failure stays).
-pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
+/// One command line, its output into `out` (what was printed before a failure stays). An option
+/// the command never looked at is named on stderr: a mistyped or misplaced one did nothing.
+pub fn execute(raw: Vec<String>, input: Input, out: &mut String) -> R<()> {
     let mut a = parse(raw)?;
+    let cmd = a.pos.first().map_or("quiet".to_string(), |c| format!("quiet {c}"));
+    let r = run(&mut a, input, out);
+    let unused = a.unused();
+    if !unused.is_empty() {
+        eprintln!("note: {} {} ignored: not an option of {cmd} (`quiet help` lists them)", unused.join(", "), if unused.len() == 1 { "was" } else { "were" });
+    }
+    r
+}
+
+fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
     if a.pos.is_empty() {
         *out += &if a.has("version") { format!("quiet {}\n", env!("CARGO_PKG_VERSION")) } else { format!("{}\n", help::HELP) };
         return Ok(());
@@ -573,30 +601,39 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
     match cmd.as_str() {
         "help" => { *out += &help::of(a.pos.first().map(String::as_str))?; return Ok(()); }
         // `guide import`: a write like the others, below.
-        "guide" | "skill" if a.pos.first().map(String::as_str) != Some("import") => { *out += GUIDE; return Ok(()); }
-        "version" => { *out += &format!("quiet {}\n", env!("CARGO_PKG_VERSION")); return Ok(()); }
+        // The version first: the guide is this `quiet`'s, whatever a skill file beside an agent says.
+        "guide" | "skill" if a.pos.first().map(String::as_str) != Some("import") => { *out += &format!("quiet {}\n\n{GUIDE}", env!("CARGO_PKG_VERSION")); return Ok(()); }
+        "version" => { *out += &format!("quiet {}\n", env!("CARGO_PKG_VERSION")); if let Some(l) = usage::version_line() { *out += &format!("{l}\n"); } return Ok(()); }
         "telemetry" => { *out += &usage::command(a.pos.first().map(String::as_str))?; return Ok(()); }
         _ if a.has("help") => { *out += &help::of(Some(&cmd))?; return Ok(()); }
         // The sidebar's list, which may be empty: no library to open first.
-        "folders" => return app_control::folders(&a, out),
+        "folders" => return app_control::folders(a, out),
+        // Quiet's windows, through the running app's own channel: no library to open.
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        "window" | "windows" => return window::window(a, out),
+        // A picture of a document as the app draws it, from the app run for it alone.
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        "render" => return render::render(a, out),
         // Cloud sync: the account and the synced folders, no library to open first.
-        "sync" => return sync::sync(&a, out),
+        "sync" => return sync::sync(a, out),
+        // Feishu sync: the account, and folders whose libraries it opens itself.
+        "feishu" | "lark" => return feishu::feishu(a, out),
         // A folder's history as a Git repository: the cloud's or the local one, no library to open.
-        "export" if a.get("git").is_some() => return history::export_git(&a, out),
+        "export" if a.get("git").is_some() => return history::export_git(a, out),
         // A synced folder's cloud history, by block (docs/design/history-and-sync.md §4).
-        "log" => return history::log(&a, out),
-        "show" => return history::show(&a, out),
-        "diff" => return history::diff(&a, out),
-        "blame" => return history::blame(&a, out),
-        "revert" => return history::revert(&a, out),
-        "restore" if a.get("at").is_some() => return history::restore_at(&a, out),
+        "log" => return history::log(a, out),
+        "show" => return history::show(a, out),
+        "diff" => return history::diff(a, out),
+        "blame" => return history::blame(a, out),
+        "revert" => return history::revert(a, out),
+        "restore" if a.get("at").is_some() => return history::restore_at(a, out),
         // Feishu sync: the account, and folders whose libraries it opens itself.
         _ => {}
     }
     let json_out = a.has("json");
     let dry = a.has("dry-run");
     let mut s = Session::open(a.get("library"))?;
-    if cmd == "open" { return app_control::open(&mut s, &a, out); }
+    if cmd == "open" { return app_control::open(&mut s, a, out); }
     if cmd == "run" {
         let code = match (a.get("code"), a.pos.first().map(String::as_str)) {
             (Some(c), _) => c.to_string(),
@@ -613,11 +650,13 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
         }
         return Ok(());
     }
-    let (calls, write) = to_calls(&cmd, &mut a, &mut input)?;
+    let (calls, write) = to_calls(&cmd, a, &mut input)?;
     let mut results = vec![];
     for (op, args) in &calls {
         let v = s.call(op, args)?;
-        if !json_out { *out += &output::text(op, &v); }
+        if !json_out && op == "ls" && a.has("paths") { for e in v.as_array().into_iter().flatten() { *out += &format!("{}\n", e["arg"].as_str().unwrap_or_default()); } }
+        else if !json_out { *out += &output::text(op, &v); }
+        if !json_out && let Some(w) = v.get("warning").and_then(Value::as_str) { eprintln!("note: {w}"); }
         results.push(v);
     }
     let mut v = if results.len() == 1 { results.pop().unwrap() } else { json!(results) };
@@ -634,7 +673,7 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
     if cmd == "new" && a.has("open") && !dry && let Some(path) = v.get("path").and_then(Value::as_str) {
         let mut s = Session::open(a.get("library"))?;
         let mut how = parse(vec![path.to_string()])?;
-        how.flags.extend(a.flags.iter().filter(|f| *f == "json").cloned());
+        how.flags.extend(a.flags.iter().filter(|f| *f == "json" || *f == "focus").cloned());
         app_control::open(&mut s, &how, out)?;
     }
     Ok(())

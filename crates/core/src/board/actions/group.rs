@@ -10,7 +10,7 @@ use crate::board::history::CaptureUpdateAction;
 use crate::board::mutate::new_element_with;
 use crate::board::random::random_id;
 use crate::board::selection::{SelectedOpts, get_selected_elements};
-use crate::board::types::Element;
+use crate::board_model::types::Element;
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 

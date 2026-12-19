@@ -1,6 +1,10 @@
 //! Clipboard import: HTML (other apps, web pages) and Markdown to DocxXML
 //! blocks. Reading the pasteboard itself is `clipboard.rs`.
 
+
+/// An empty paragraph in a Markdown file: a line a reader would skip shows
+/// as a blank line everywhere (Obsidian, Typora, GitHub) written this way.
+pub const BLANK: &str = "&nbsp;";
 use crate::model::*;
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
@@ -520,7 +524,7 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
             // A formula (KaTeX, MathJax, MathML): its TeX, not the glyphs drawn for it.
             if let Some((src, display)) = tex(n, &t) {
                 let mut eq = RichText::default();
-                eq.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src))), ..ctx.marks.clone() });
+                eq.push(crate::model::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src))), ..ctx.marks.clone() });
                 if display {
                     flush(para, ctx, out);
                     let mut b = Block::new(BlockKind::Text, eq);
@@ -1823,7 +1827,7 @@ fn display_math(lines: &[&str]) -> Option<(Block, usize)> {
         return None;
     }
     let mut text = RichText::default();
-    text.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string()))), ..Marks::default() });
+    text.push(crate::model::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string()))), ..Marks::default() });
     let mut b = Block::new(BlockKind::Text, text);
     b.align = Align::Center;
     Some((b, end))
@@ -1833,7 +1837,7 @@ fn display_math(lines: &[&str]) -> Option<(Block, usize)> {
 fn lazy_line(l: &str) -> bool {
     let b = l.trim();
     !b.is_empty() && list_item(l).is_none() && empty_item(l).is_none() && fence(l).is_none() && !divider(b)
-        && !b.starts_with(['#', '＃', '|', '｜', '$']) && quote_line(b).is_none() && b != crate::markdown::BLANK && todo_prefix(b).is_none()
+        && !b.starts_with(['#', '＃', '|', '｜', '$']) && quote_line(b).is_none() && b != BLANK && todo_prefix(b).is_none()
 }
 
 fn todo_prefix(s: &str) -> Option<(bool, &str)> {
@@ -1873,8 +1877,8 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         }
         let ind = indent_of(line);
         let body = line.trim();
-        // An empty paragraph, as Markdown files are written (`markdown::BLANK`).
-        if body == crate::markdown::BLANK {
+        // An empty paragraph, as Markdown files are written (`BLANK`).
+        if body == BLANK {
             out.push(Block::text(""));
             last_list = false;
             i += 1;
@@ -1990,9 +1994,23 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                     }
                 },
             };
-            let mut kids: Vec<Block> = lazy.iter().map(|l| Block::new(BlockKind::Text, md_inline(&tabs(l)))).collect();
-            kids.extend(md_blocks(&sub, off, None));
-            out.push(Block::new(kind, md_inline(text.trim())).with_children(kids));
+            // `- ![alt](src)` or `1. ![alt](src)`: an item that is only a picture (how Obsidian writes one) is a
+            // bullet holding the image, read as a picture line is (its alt, width, an `<img>`); a paste's stays words.
+            let sole = off.file.then(|| image_line(text.trim()).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None, None) }).or_else(|| html_image_line(text.trim()))).flatten();
+            let mut children = match sole.clone() {
+                Some((alt, src, width, share, side)) => {
+                    let caption = (off.alt && !alt.is_empty()).then_some(alt);
+                    let mut img = Block::new(BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None, share }, RichText::default());
+                    img.align = side.unwrap_or(crate::model::Align::Center);
+                    vec![img]
+                }
+                None => vec![],
+            };
+            children.extend(lazy.iter().map(|l| Block::new(BlockKind::Text, md_inline(&tabs(l)))));
+            children.extend(md_blocks(&sub, off, None));
+            // (the picture is the item's content, not words: the item keeps none of its own)
+            let words = if sole.is_some() { "" } else { text.trim() };
+            out.push(Block::new(kind, md_inline(words)).with_children(children));
             last_list = true;
             i = j;
             continue;
@@ -2640,7 +2658,7 @@ pub fn md_inline(s: &str) -> RichText {
         // Equations: `$$x$$` and `$x$` with whitespace/line boundaries.
         if c == '$' && let Some((n, end)) = math_at(prev, rest) {
             flush(&mut plain, &mut out);
-            out.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(markdown_equation_source(&rest[n..n + end])))), ..Marks::default() });
+            out.push(crate::model::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(markdown_equation_source(&rest[n..n + end])))), ..Marks::default() });
             i += n * 2 + end;
             continue;
         }
@@ -2654,7 +2672,7 @@ pub fn md_inline(s: &str) -> RichText {
         // `[^id]`: a footnote reference; `[^id]:` opening the block is its definition, text.
         if c == '[' && prev != Some('!') && let Some((id, n)) = footnote_ref(rest) && !(i == 0 && rest[n..].starts_with(':')) && !rest[n..].starts_with('(') {
             flush(&mut plain, &mut out);
-            out.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Footnote(id.to_string()))), ..Marks::default() });
+            out.push(crate::model::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Footnote(id.to_string()))), ..Marks::default() });
             i += n;
             continue;
         }
@@ -3215,6 +3233,48 @@ mod tests {
         assert!(x.contains("md-type=\"NOTE+\""), "{x}");
     }
 
+    /// `- ![alt](src)` becomes a bullet + Image child (file mode only).
+    #[test]
+    fn list_item_with_a_single_image() {
+        use crate::model::BlockKind;
+        let off = crate::paste::Off { file: true, ..Default::default() };
+        let blocks = super::markdown_to_blocks("- ![宝宝湖边](assets/[微信]小考拉/宝宝湖边_20261206_2.jpg)\n", off);
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        match &blocks[0].kind {
+            BlockKind::Bullet => {
+                assert!(blocks[0].text.text.is_empty(), "bullet's text should be empty: {:?}", blocks[0].text);
+                assert_eq!(blocks[0].children.len(), 1, "one image child: {:?}", blocks[0].children);
+                match &blocks[0].children[0].kind {
+                    BlockKind::Image { src, .. } => assert_eq!(src, "assets/[微信]小考拉/宝宝湖边_20261206_2.jpg", "{:?}", blocks[0].children[0]),
+                    other => panic!("expected an image child: {other:?}"),
+                }
+            },
+            _ => panic!("expected a bullet block: {:?}", blocks[0]),
+        }
+        // With text before the image: stays words in the bullet.
+        let blocks = super::markdown_to_blocks("- 小考拉：![宝宝湖边](assets/x.jpg)\n", off);
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        match &blocks[0].kind {
+            BlockKind::Bullet => {
+                assert!(!blocks[0].text.text.is_empty(), "bullet should have text: {:?}", blocks[0].text);
+                assert!(blocks[0].children.is_empty(), "no children when text precedes image: {:?}", blocks[0].children);
+            },
+            _ => panic!("expected a bullet block: {:?}", blocks[0]),
+        }
+        // Paste mode (file: false): no images at all.
+        let off = crate::paste::Off { file: false, ..Default::default() };
+        let blocks = super::markdown_to_blocks("- ![alt](src.jpg)\n", off);
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        match &blocks[0].kind {
+            BlockKind::Bullet => {
+                assert!(!blocks[0].text.text.is_empty(), "paste keeps the syntax as words: {:?}", blocks[0].text);
+                assert!(blocks[0].children.is_empty(), "no children in paste mode: {:?}", blocks[0].children);
+            },
+            _ => panic!("expected a bullet block: {:?}", blocks[0]),
+        }
+    }
+
+
     #[test]
     fn markdown() {
         let x = docxml::serialize(&Document {
@@ -3283,7 +3343,7 @@ mod tests {
         ] {
             let blocks = super::markdown_to_blocks(src, Default::default());
             assert_eq!(blocks.len(), 1, "{src}: {blocks:?}");
-            assert_eq!(blocks[0].text.text, crate::editor::core::EQUATION);
+            assert_eq!(blocks[0].text.text, crate::model::EQUATION);
             let inline = blocks[0].text.spans().next().unwrap().1.inline.clone().unwrap();
             assert_eq!(inline.equation().unwrap(), equation);
         }

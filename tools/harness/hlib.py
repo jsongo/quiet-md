@@ -7,6 +7,7 @@ a file named after its title in a real folder. `doc_file` finds it there.
 import atexit
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -19,7 +20,10 @@ def scratch_dir(prefix):
     d = Path(tempfile.mkdtemp(prefix=prefix))
     def done():
         if os.environ.get("QUIET_KEEP_TEST_DIRS") == "1": print(f"kept {d}", file=sys.stderr)
-        else: shutil.rmtree(d, ignore_errors=True)
+        else:
+            # 锁定 marks files locked (macOS `uchg`), which rmtree can't take away.
+            if sys.platform == "darwin": subprocess.run(["chflags", "-R", "nouchg", str(d)], capture_output=True)
+            shutil.rmtree(d, ignore_errors=True)
     atexit.register(done)
     return d
 

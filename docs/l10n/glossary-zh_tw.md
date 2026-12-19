@@ -1,6 +1,6 @@
 # Glossary: Traditional Chinese (Taiwan), `zh_tw`
 
-This glossary fixes the terms used in `src/l10n/zh_tw.rs`. Follow it when you add or change strings so the interface stays consistent. Traditional Chinese here means **Taiwan usage**, not a character-by-character conversion of Simplified Chinese: 文件 (not 文檔), 資料夾 (not 文件夾), 檔案, 設定, 程式碼, 支援, 網路, 記憶體, 游標, 預設 and so on.
+This glossary fixes the terms used in the 繁體中文 column of `src/l10n/strings/`. Follow it when you add or change strings so the interface stays consistent. Traditional Chinese here means **Taiwan usage**, not a character-by-character conversion of Simplified Chinese: 文件 (not 文檔), 資料夾 (not 文件夾), 檔案, 設定, 程式碼, 支援, 網路, 記憶體, 游標, 預設 and so on.
 
 References, in order of precedence:
 1. macOS Traditional Chinese (Taiwan) system UI: menu names, Finder, edit actions (還原 / 重做 / 剪下 / 拷貝 / 貼上), 丟到垃圾桶, 結束, 按一下 / 按兩下, 快速鍵, 剪貼板, iCloud 雲碟.

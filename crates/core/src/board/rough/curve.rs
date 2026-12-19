@@ -1,7 +1,7 @@
 //! points-on-curve 0.2.0 / 1.0.1 (MIT, Preet Shihn): `pointsOnBezierCurves`,
 //! `simplify` (Ramer–Douglas–Peucker) and `curveToBezier`.
 
-use crate::board::math::Point;
+use crate::board_model::math::Point;
 
 fn lerp(a: Point, b: Point, t: f64) -> Point { [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] }
 fn dist_sq(a: Point, b: Point) -> f64 { (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) }

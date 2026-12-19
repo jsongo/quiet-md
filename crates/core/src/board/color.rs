@@ -28,7 +28,7 @@ const DARK_MODE_FILTER_HUE_ROTATE_DEGREES: f64 = 180.;
 /// hue rotation with the CSS filter-effects matrix); alpha is kept.
 pub fn apply_dark_mode_filter(c: Rgba) -> Rgba {
     let p = DARK_MODE_FILTER_INVERT;
-    let inv = |v: u8| { let v = v as f64; crate::board::math::js_round((v * (1. - p) + (255. - v) * p).clamp(0., 255.)) };
+    let inv = |v: u8| { let v = v as f64; crate::board_model::math::js_round((v * (1. - p) + (255. - v) * p).clamp(0., 255.)) };
     let (r, g, b) = (inv(c.r) / 255., inv(c.g) / 255., inv(c.b) / 255.);
     let a = DARK_MODE_FILTER_HUE_ROTATE_DEGREES * std::f64::consts::PI / 180.;
     let (cs, sn) = (a.cos(), a.sin());
@@ -37,7 +37,7 @@ pub fn apply_dark_mode_filter(c: Rgba) -> Rgba {
         0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.14, 0.072 - cs * 0.072 - sn * 0.283,
         0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072,
     ];
-    let ch = |v: f64| crate::board::math::js_round(v.clamp(0., 1.) * 255.) as u8;
+    let ch = |v: f64| crate::board_model::math::js_round(v.clamp(0., 1.) * 255.) as u8;
     // upstream rebuilds `#rrggbbaa` from tinycolor's alpha: round(a * 255)
     Rgba { r: ch(r * m[0] + g * m[1] + b * m[2]), g: ch(r * m[3] + g * m[4] + b * m[5]), b: ch(r * m[6] + g * m[7] + b * m[8]), a: c.a }
 }
@@ -54,10 +54,10 @@ pub fn remove_dark_mode_filter(c: Rgba) -> Rgba {
         0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072,
     ];
     let (r, g, b) = (c.r as f64 / 255., c.g as f64 / 255., c.b as f64 / 255.);
-    let ch = |v: f64| crate::board::math::js_round(v.clamp(0., 1.) * 255.);
+    let ch = |v: f64| crate::board_model::math::js_round(v.clamp(0., 1.) * 255.);
     let rot = [ch(r * m[0] + g * m[1] + b * m[2]), ch(r * m[3] + g * m[4] + b * m[5]), ch(r * m[6] + g * m[7] + b * m[8])];
     let p = DARK_MODE_FILTER_INVERT;
-    let restore = |v: f64| crate::board::math::js_round(((v - 255. * p) / (1. - 2. * p)).clamp(0., 255.)) as u8;
+    let restore = |v: f64| crate::board_model::math::js_round(((v - 255. * p) / (1. - 2. * p)).clamp(0., 255.)) as u8;
     Rgba { r: restore(rot[0]), g: restore(rot[1]), b: restore(rot[2]), a: c.a }
 }
 

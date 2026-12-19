@@ -1,8 +1,9 @@
 <h1 align="center">Quiet</h1>
 
 <p align="center">
-  <b>Fast, quiet notes that live on your computer.</b><br>
-  A native notes app built with Rust + GPUI: real folders, Markdown that formats itself, and a whiteboard inside your notes. Free and open source.
+  <b>Quiet — beautiful, lightweight, high-performance local notes, built in Rust.</b><br>
+  <b>Made for people and agents to work together.</b><br>
+  Your notes are plain files on your own computer. Built natively with Rust + GPUI, sync through Quiet or a server of your own, and AI agents read and write your notes with the <code>quiet</code> command. Free and open source.
 </p>
 
 <p align="center">
@@ -47,7 +48,7 @@
 
 ## Why Quiet
 
-**📁 Your notes are just files.** No account, no cloud, and nothing goes over the network by default, apart from the optional update check, anonymous daily usage counts from the app and the `quiet` command line tool (only counts such as how often the app was opened, sent with the version, operating system, CPU architecture and a random id; until you change it, this is on or off as Check for updates automatically is; turn them off in Settings › Network & Privacy › Anonymous usage statistics), a crash report the next time Quiet opens after it quit on an error (only where it went wrong, the version and the system, never your documents; turn it off in Settings › Network & Privacy › Send crash reports), and font downloads you cause: the handwriting font for Chinese, Japanese and Korean the first time a whiteboard needs it, and a downloadable document font when you pick one. Every folder in the sidebar is a real folder on your disk, and every note is a file named after its title: `.md` for Markdown, `.xml` for rich documents. Sync them with iCloud, Git or anything you like. If you ever stop using Quiet, your files stay right where they are.
+**📁 Your notes are just files.** No account needed: unless you turn on sync, nothing goes over the network by default, apart from the optional update check, anonymous daily usage counts from the app and the `quiet` command line tool (only counts such as how often the app was opened, sent with the version, operating system, CPU architecture and a random id; turn them off in Settings › Network & Privacy › Anonymous usage statistics), a crash report the next time Quiet opens after it quit on an error (only where it went wrong, the version and the system, never your documents; turn it off in Settings › Network & Privacy › Send crash reports), and font downloads you cause: the handwriting font for Chinese, Japanese and Korean the first time a whiteboard needs it, and a downloadable document font when you pick one. Every folder in the sidebar is a real folder on your disk, and every note is a file named after its title: `.md` for Markdown, `.xml` for rich documents. Sync them with iCloud, Git or anything you like. If you ever stop using Quiet, your files stay right where they are.
 
 **⚡ Native, and fast.** The whole interface is drawn on the GPU by Rust and [GPUI](https://www.gpui.rs/). No Electron, no WebView. In a one-million-character note, typing takes about 5 ms a frame, and a 120 Hz display allows 8.3.
 
@@ -138,6 +139,7 @@ The `quiet` command line tool lets an AI agent (Claude Code, Codex and others) r
 - **Windows portable**: unpack the ZIP and run it, no install needed. Settings, logs, caches and your sync sign-in stay in a `data` folder beside the program, so the whole folder can go on a USB drive or to another computer (your sign-in goes with it, so sign out before handing it to someone else); your library stays in the folder you chose. It doesn't update itself: unpack a newer ZIP over it.
 - **Linux** (experimental): `chmod +x quiet-md-*.AppImage` and run it; without FUSE, add `--appimage-extract-and-run`. AppImage 0.1.10 and later support in-app updates; older Linux versions need a one-time manual install. Interactive testing so far covers Omarchy on Wayland; see the [Linux notes](CONTRIBUTING.md#linux-experimental).
 - **Linux .deb** (Debian, Ubuntu): `sudo apt install ./quiet-md_*_amd64.deb`; it includes the `quiet` command line tool. The .deb doesn't update itself in the app: install a newer .deb over it, or use the AppImage for in-app updates.
+- **Arch Linux**: download `quiet-md-bin-*-x86_64.pkg.tar.zst` from the [latest release](https://github.com/s1dashu/quiet-md/releases/latest) and run `sudo pacman -U ./quiet-md-bin-*-x86_64.pkg.tar.zst`; it includes the `quiet` command line tool. It doesn't update itself in the app: install the next release's package the same way. The AUR's `quiet-md-bin` is out of date until we can take it over (AUR registration is paused).
 
 You can also download from [quiet.md](https://quiet.md/?lang=en). Every release and its SHA-256 checksums are on [GitHub Releases](https://github.com/s1dashu/quiet-md/releases).
 
@@ -209,23 +211,20 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 ## Recent updates
 
-- **0.2.12** (Dec 14): a [TOC] line shows the contents; mark your reading place; right-to-left text (Arabic and others) laid out properly; new opt-in editing settings; nothing pushed off screen in narrow windows.
-  - **Writing**: three switches in Settings › Editing, all off by default: work out sums after = (#570), a smooth caret (#672), page numbers when printing or exporting a PDF (#689); a line of only [TOC] shows the document's contents (#709); inline formulas take the size of the words around them (#677).
-  - **Reading**: "…" › View › Mark Place, with Back to mark once you scroll away (#710); quitting keeps the place you were reading (#680); the "…" menu is two levels at most, with Keep Window on Top on the first.
-  - **Layout**: right-to-left text gets its quotes, callouts and list markers on the right, code stays left-to-right, and exports carry the direction; opening the sidebar by the screen's right edge no longer pushes the window off screen, and a narrow pane's floating toolbar puts what doesn't fit into More (#697); the sidebar slides with Animation on High.
-  - **Also**: data tables filter by the past or next N days (#610); long tables scroll smoothly; animated WebP moves (#674); videos play in the Mac's own player (#684); a backslash at a Markdown line's end is a line break (#676); Vim's ⌘B and ⌘I work in Normal and Visual (#719); Linux windows resize from their edges (#704).
-- **0.2.11** (Dec 13): no more crashes opening a whiteboard on macOS 26 and 27; reminders on Windows and Linux; spell check off by default; updates restart in a fraction of a second; folders can be pinned.
-- **0.2.10** (Dec 11): encrypting a big library no longer times out or starts over; a sort button for the sidebar with Folders first; tidier folder page menus; a recovery code of letters and digits.
-- **0.2.9** (Dec 11): a hotfix for 0.2.8: folders whose move to encryption was interrupted sync again, and stuck ones recover on their own; charts and Mermaid diagrams at a frame's edge are no longer cut off; the command line shows encrypted folders' names.
-- **0.2.8** (Dec 11): free sync through your own Cloudflare account; Codex and Claude plugins; whiteboards that match Excalidraw; cloud sync end-to-end encrypted by default; SVG pictures and one-click picture widths; templates; a .deb for Linux and a portable Windows build.
-- **0.2.7** (Dec 11): a system tray on Windows and Linux; Fluent 3D emoji on every desktop; a name and picture of your own; a comments pane that opens when needed, with comments on hover; a changelog with rollback; Markdown files from outside open in a tab.
-- **0.2.6** (Dec 10): a table view for folders; properties get tags, aliases and a date picker; HTML blocks and .mdx files kept as written; drag table rows and columns; better videos and pictures; zoomable Mermaid diagrams; JSON formatting; a default page width; many fixes.
-- **0.2.5** (Dec 9): a simpler Settings › Sync, conflicts found and settled in one place, version history with who made each change, and faster sync.
-- **0.2.4** (Dec 9): tabs and split panes, comments, spell checking, a document info row, Markdown properties and a masonry view for pictures; a first sync several times faster, sign-in by email code or Apple, and many sync fixes.
+- **0.2.13** (Dec 18): lock documents and folders; typing about twice as fast and packages a third smaller; folders export as a zip; sync no longer silently loses an edit; with update checks off, Quiet stays offline (#771); `quiet window` and `quiet render`.
+- **0.2.12** (Dec 14): a [TOC] line shows the contents; mark your reading place and reopen where you left off; right-to-left text laid out properly; opt-in sums, smooth caret and page numbers.
+- **0.2.11** (Dec 13): no more whiteboard crashes on macOS 26 and 27; reminders on Windows and Linux; spell check off by default; updates restart at once; folders can be pinned.
+- **0.2.10** (Dec 11): encrypting a big library no longer starts over; a sort button with Folders first; no extra blank lines when pasting from AI chats.
+- **0.2.9** (Dec 11): a hotfix for 0.2.8: folders whose move to encryption was interrupted sync again; whiteboard charts at a frame's edge are no longer cut off.
+- **0.2.8** (Dec 11): free sync through your own Cloudflare account; Codex and Claude plugins; whiteboards that match Excalidraw; templates; a .deb for Linux and a portable Windows build.
+- **0.2.7** (Dec 11): a system tray on Windows and Linux; Fluent 3D emoji everywhere; a name and picture of your own; the changelog in Settings.
+- **0.2.6** (Dec 10): a table view for folders; tags, aliases and dates in properties; HTML blocks and .mdx kept as written; drag table rows and columns.
+- **0.2.5** (Dec 9): a simpler Settings › Sync; conflicts settled in one place; version history with who made each change; faster sync.
+- **0.2.4** (Dec 9): tabs and split panes; comments; spell checking; a masonry view for pictures; a much faster first sync; an Android beta.
 - **0.2.3** (Dec 5): fixes signing in to sync with Google on the desktop, which failed in 0.2.2.
-- **0.2.2** (Dec 5): Sync across devices (beta), Vim mode, pinyin search, justified text and first-line indent, a sort of its own for each folder, full keyboard control, and Mermaid diagrams are back; almost no CPU at rest; Markdown files and Obsidian vaults kept far more faithfully.
-- **0.2.1** (Dec 1): the app is now called Quiet, large libraries use far less memory and feel smoother, and many fixes for what people reported after 0.2.0.
-- **0.2.0** (Nov 28): folders became the top level, with no separate Home; one design system after shadcn/ui; databases for everyone; Focus, Typewriter and Paragraph Focus writing modes; the `quiet` command line for AI agents; clearer dark mode; libraries upgrade to FORMAT 6.
+- **0.2.2** (Dec 5): sync across devices (beta); Vim mode; pinyin search; almost no CPU at rest; Markdown kept far more faithfully.
+- **0.2.1** (Dec 1): the app is now called Quiet; large libraries use far less memory; fixes for what people reported after 0.2.0.
+- **0.2.0** (Nov 28): folders became the top level; databases for everyone; Focus, Typewriter and Paragraph Focus modes; the `quiet` command line; a new interface after shadcn/ui.
 - **0.1.14** (Nov 22): regular-expression find and replace; Obsidian `[[wikilinks]]` open their note; Turkish and right-to-left Arabic interfaces; choose interface and document fonts; clean up unused images and files; faster search and bulk delete in large libraries.
 - **0.1.13** (Nov 17): boards, a whiteboard ported from Excalidraw, inside a note or as a `.excalidraw` file; version history for every note; French and Arabic interfaces; Copy as Markdown; pasted web images are saved into the library.
 - **0.1.12** (Nov 14): drag files from Finder straight into sidebar folders; squircle Home cards; Open in Finder; a minimum window width that keeps room for the note.

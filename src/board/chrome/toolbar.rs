@@ -21,7 +21,7 @@ use super::tip::ExTip;
 use crate::board::action::{BoardAction, Tool};
 use crate::design::toolbar::{TOOLBAR_H, TOOLBAR_PAD};
 use crate::design::{ButtonGroupSeparator, Toggle, ToggleGroup};
-use crate::settings::tr;
+use crate::l10n::tr;
 
 /// The main row, in upstream order.
 const MAIN: [Tool; 11] = [Tool::Hand, Tool::Selection, Tool::Rectangle, Tool::Diamond, Tool::Ellipse, Tool::Arrow, Tool::Line, Tool::FreeDraw, Tool::Text, Tool::StickyNote, Tool::Eraser];
@@ -97,7 +97,7 @@ pub(crate) fn tool_shortcut(t: Tool) -> Option<String> {
 
 fn tool_button(me: &BoardView, t: Tool, cx: &mut Context<BoardView>) -> Toggle {
     let on = me.tool() == t;
-    Toggle::new(SharedString::from(format!("board-tool-{t:?}"))).icon(tool_icon_name(t)).pressed(on).relative()
+    Toggle::tool(SharedString::from(format!("board-tool-{t:?}"))).icon(tool_icon_name(t)).pressed(on).relative()
         .children(crate::devtools::anchor_probe(format!("board-tool-{t:?}")))
         // the hand hides its key (`hideKeyBinding`); a phone has no keys to show (Excalidraw's mobile bar)
         // (zen mode: none, `.zen-mode .ToolIcon__keybinding`)
@@ -116,7 +116,7 @@ fn extra_tools(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> (Tog
     let extra: &[Tool] = if phone { &PHONE_EXTRA } else { &EXTRA };
     let selected = extra.contains(&tool);
     let open = pop(cx) == Some(Pop::ExtraTools);
-    let trigger = Toggle::new("board-extra-tools").icon(if selected { tool_icon_name(tool) } else { "ellipsis" }).pressed(selected || open)
+    let trigger = Toggle::tool("board-extra-tools").icon(if selected { tool_icon_name(tool) } else { "ellipsis" }).pressed(selected || open)
         .relative().children(crate::devtools::anchor_probe("board-extra-tools"))
         .when(!open, |d| d.ex_tip(tr("更多工具", "More tools"), None))
         .on_click(cx.listener(|_, _, _, cx| { let open = pop(cx) == Some(Pop::ExtraTools); set_pop(if open { None } else { Some(Pop::ExtraTools) }, cx) }));
@@ -133,7 +133,7 @@ fn extra_tools(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> (Tog
             .on_click(cx.listener(|me, _, window, cx| { set_pop(None, cx); super::mermaid::open(me, window, cx) })));
     let menu = menu.on_mouse_down_out(cx.listener(|_, _, _, cx| if pop(cx) == Some(Pop::ExtraTools) { set_pop(None, cx) }));
     let at = div().absolute().top(px(TOOLBAR_H + crate::design::menu::SIDE_OFFSET)).right(px(TOOLBAR_PAD))
-        .child(deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(3));
+        .child(deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::DIALOG));
     (trigger, Some(at.into_any_element()))
 }
 
@@ -144,19 +144,19 @@ fn extra_tools(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> (Tog
 pub(crate) fn render(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> Option<Div> {
     if me.app.view_mode_enabled { return None; }
     let locked = me.tool_locked();
-    let lock = Toggle::new("board-tool-lock").icon(if locked { "lock" } else { "lock-open" }).pressed(locked)
+    let lock = Toggle::tool("board-tool-lock").icon(if locked { "lock" } else { "lock-open" }).pressed(locked)
         .ex_tip(&format!("{} — Q", tr("绘制后保持所选的工具栏状态", "Keep selected tool active after drawing")), None)
         .on_click(cx.listener(|me, _, window, cx| me.run(BoardAction::ToggleToolLock, window, cx)));
     let (more, menu) = extra_tools(me, phone, cx);
     let row: &'static [Tool] = if phone { &PHONE_MAIN } else { &MAIN };
     let board = cx.entity().downgrade();
-    let tools = ToggleGroup::new("board-tools").children(row.iter().map(|&t| tool_button(me, t, cx)))
+    let tools = ToggleGroup::new("board-tools").spacing(crate::design::toolbar::TOOLBAR_GAP).children(row.iter().map(|&t| tool_button(me, t, cx)))
         .on_move(move |i, window, cx| { let _ = board.update(cx, |me, cx| me.pick_tool(row[i], window, cx)); });
     let mut tb = bar("board-toolbar");
     if phone {
         // the main menu's trigger leads a phone's row (Excalidraw's `MobileToolBar`); its menu hangs from `menu::main_menu`, at this row's left
         let open = matches!(pop(cx), Some(Pop::MainMenu | Pop::CanvasBackground));
-        tb = tb.child(Toggle::new("board-main-menu").icon("menu").pressed(open)
+        tb = tb.child(Toggle::tool("board-main-menu").icon("menu").pressed(open)
             .on_click(cx.listener(move |_, _, _, cx| set_pop(if open { None } else { Some(Pop::MainMenu) }, cx)))).child(ButtonGroupSeparator::new());
     } else { tb = tb.child(lock).child(ButtonGroupSeparator::new()); }
     let tb = tb.child(tools).child(ButtonGroupSeparator::new()).child(more).overlays(menu)

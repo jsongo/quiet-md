@@ -26,15 +26,15 @@ impl Editor {
         if edit {
             let valid = parse_number(&self.number_field.read(cx).text, depth).is_some();
             panel = panel.padded().w(px(240.))
-                .child(Label::new(crate::settings::text("新编号为")))
+                .child(Label::new(crate::l10n::text("新编号为")))
                 .child(Field::new("ordered-number-field").sized(FieldSize::Sm).focused(true).child(self.number_field.clone()))
-                .child(Button::primary("ordered-number-confirm").sized(ButtonSize::Sm).label(crate::settings::text("确定")).disabled(!valid)
+                .child(Button::primary("ordered-number-confirm").sized(ButtonSize::Sm).label(crate::l10n::text("确定")).disabled(!valid)
                     .when(valid, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|e, _, w, cx| {
                         cx.stop_propagation(); e.submit_ordered_number(w, cx);
                     }))));
         } else {
             panel = panel.menu().w(px(crate::design::menu_w::SM));
-            for (i, label) in [crate::settings::text("继续之前的编号"), crate::settings::text("开始新列表"), crate::settings::text("修改编号值")].into_iter().enumerate() {
+            for (i, label) in [crate::l10n::text("继续之前的编号"), crate::l10n::text("开始新列表"), crate::l10n::text("修改编号值")].into_iter().enumerate() {
                 let enabled = match i { 0 => previous.is_some_and(|n| n != number), 1 => number != 1, _ => true };
                 panel = panel.child(MenuItem::new(("ordered-number-action", i)).label(label).disabled(!enabled)
                     .when(enabled, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |e, _, w, cx| {

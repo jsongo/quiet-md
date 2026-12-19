@@ -4,10 +4,10 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use fdl_core::vfs::TestDir;
+use fdl_core::api::util::vfs::TestDir;
 
-use fdl_core::store::Store;
-use fdl_core::table::{field, sqlite};
+use fdl_core::api::library::store::Store;
+use fdl_core::api::table::{field, sqlite};
 use serde_json::Value;
 
 
@@ -175,7 +175,7 @@ fn values_read_as_the_app_shows_them() {
     ok(&lib, &["table", "update", "书单", "--where", "书名 = 三体", "--set", "价格=1234.5", "--set", "进度=40"]);
     let t = json(&lib, &["table", "书单"]);
     // what the app's grid shows: the engine's own display of each cell
-    let base = fdl_core::table::Doc::new(sqlite::load(&lib.join("书单.sqlite")).unwrap()).base;
+    let base = fdl_core::api::table::Doc::new(sqlite::load(&lib.join("书单.sqlite")).unwrap()).base;
     let tb = &base.tables[0];
     for (r, row) in tb.records.iter().zip(t["rows"].as_array().unwrap()) {
         assert_eq!(row["_id"], format!("r{}", r.id));

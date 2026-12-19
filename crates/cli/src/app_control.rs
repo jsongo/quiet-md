@@ -6,17 +6,17 @@
 
 use std::path::{Path, PathBuf};
 
-use fdl_core::app_url::Target;
-use fdl_core::top_folders::{AddError, RenameError, TopFolders, TopFolder};
-use fdl_core::shown::Survey;
-use fdl_core::store::INTERNAL;
+use fdl_core::api::util::app_url::Target;
+use fdl_core::api::library::top_folders::{AddError, RenameError, TopFolders, TopFolder};
+use fdl_core::api::library::shown::Survey;
+use fdl_core::api::library::library_paths::INTERNAL;
 use serde_json::{Value, json};
 
 use crate::fail::{R, fail};
 use crate::session::{Session, arg};
 use crate::{Args, blocks};
 
-fn canonical(p: &Path) -> PathBuf { fdl_core::top_folders::plain(p.canonicalize().unwrap_or_else(|_| p.to_path_buf())) }
+fn canonical(p: &Path) -> PathBuf { fdl_core::api::util::vfs::plain(p.canonicalize().unwrap_or_else(|_| p.to_path_buf())) }
 
 /// The top-level folders as the app keeps them, opened as the CLI opens them (nothing
 /// migrated, a missing folder listed as such); fails for a run with a fixed list.
@@ -68,7 +68,7 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
             }
             // As 添加文件夹 asks first about a very big folder: here --force says yes.
             if !dir.join(INTERNAL).exists() && !a.has("force") {
-                let why = match fdl_core::shown::survey(&dir) { Survey::Plain => None, Survey::Big => Some("holds a great many files") };
+                let why = match fdl_core::api::library::shown::survey(&dir) { Survey::Plain => None, Survey::Big => Some("holds a great many files") };
                 if let Some(why) = why {
                     return Err(fail("confirm", format!("{} {why}; Quiet shows only its Markdown and Quiet documents, skips dependencies, build output and what .gitignore ignores, and adds a hidden .quiet folder", dir.display())).hint("add --force to add it anyway"));
                 }
@@ -92,7 +92,7 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
                 return Ok(());
             }
             // The folder's view state stays as the app left it: only the list changes.
-            tops.remove(&r.0).map_err(|e| fail("io", format!("{e:#}")))?;
+            tops.remove(&r.0).map_err(crate::fail::Fail::from)?;
             *out += &if json_out { format!("{}\n", json!({ "removed": { "name": r.1, "path": r.2, "key": r.0 } })) } else { format!("removed {} from the sidebar; its files stay in {}\n", r.1, r.2.display()) };
             Ok(())
         }
@@ -103,7 +103,7 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
             let mut tops = top_folders(true)?;
             let r = one(&tops, spec)?;
             if a.has("dry-run") {
-                let to = r.2.with_file_name(fdl_core::store::file_name_for(name.trim()));
+                let to = r.2.with_file_name(fdl_core::api::library::library_paths::file_name_for(name.trim()));
                 *out += &if json_out { format!("{}\n", json!({ "key": r.0, "path": to, "renamed": false, "dry_run": true })) } else { format!("would rename {} to {} (dry run: nothing written)\n", r.1, to.display()) };
                 return Ok(());
             }
@@ -128,7 +128,7 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
             for s in specs { let k = one(&tops, s)?.0; if !keys.contains(&k) { keys.push(k); } }
             let mut all: Vec<String> = keys.clone();
             all.extend(tops.folders.iter().map(|r| r.key.clone()).filter(|k| !keys.contains(k)));
-            if !a.has("dry-run") { tops.arrange(&all).map_err(|e| fail("io", format!("{e:#}")))?; }
+            if !a.has("dry-run") { tops.arrange(&all).map_err(crate::fail::Fail::from)?; }
             let names: Vec<String> = all.iter().filter_map(|k| tops.folder(k).map(|r| r.name())).collect();
             *out += &if json_out { format!("{}\n", json!({ "order": all.iter().zip(&names).map(|(k, n)| json!({ "key": k, "name": n })).collect::<Vec<_>>(), "dry_run": a.has("dry-run") })) } else { format!("{}{}\n", if a.has("dry-run") { "would order: " } else { "order: " }, names.join(", ")) };
             Ok(())
@@ -171,10 +171,13 @@ pub fn open(s: &mut Session, a: &Args, out: &mut String) -> R<()> {
         (Some(_), Some(_)) => return Err(fail("usage", "quiet open DOC[#REF], or quiet open --folder FOLDER, not both")),
         (None, None) => return Err(fail("usage", "missing a document: quiet open DOC[#REF], --folder FOLDER or --trash")),
     };
-    let url = target.to_url();
+    // Without --focus Quiet shows it where it is, the keyboard staying with whatever has it (an
+    // agent opening a page while the user types elsewhere; 2026-12-18).
+    let focus = a.has("focus");
+    let url = if focus { target.to_url() } else { fdl_core::api::util::app_url::in_background(&target.to_url()) };
     let launched = !a.has("dry-run");
-    if launched { launch(&url)?; }
-    *out += &if a.has("json") { format!("{}\n", json!({ "open": shown, "url": url, "launched": launched })) }
+    if launched { launch(&url, focus)?; }
+    *out += &if a.has("json") { format!("{}\n", json!({ "open": shown, "url": url, "launched": launched, "focus": focus })) }
         else { format!("{} {shown} in Quiet\n{url}\n", if launched { "opening" } else { "would open" }) };
     Ok(())
 }
@@ -199,14 +202,16 @@ fn folder_target(s: &Session, spec: &str) -> R<(Target, String)> {
 }
 
 /// Hand `url` to the system, which passes it to Quiet (launching it when it isn't running).
-fn launch(url: &str) -> R<()> {
+/// `focus`: Quiet may come to the front; else macOS starts it behind (`open -g`), and the link's
+/// `bg=1` keeps a running one where it is (Windows and Linux start a copy that hands it over).
+fn launch(url: &str, focus: bool) -> R<()> {
     // Tests: the link is written down in that file instead of handed over.
     if let Some(p) = std::env::var_os("QUIET_MD_OPEN_LOG") {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| fail("launch", e.to_string()))?;
         return writeln!(f, "{url}").map_err(|e| fail("launch", e.to_string()));
     }
-    let mut cmd = if cfg!(target_os = "macos") { std::process::Command::new("open") }
+    let mut cmd = if cfg!(target_os = "macos") { let mut c = std::process::Command::new("open"); if !focus { c.arg("-g"); } c }
         // `start` is cmd's, and cmd reads `&` in the link as a second command: the URL handler instead.
         else if cfg!(windows) { let mut c = std::process::Command::new("rundll32"); c.arg("url.dll,FileProtocolHandler"); c }
         else { std::process::Command::new("xdg-open") };

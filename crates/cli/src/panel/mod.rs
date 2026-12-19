@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fdl_core::store::Store;
-use fdl_core::top_folders::TopFolders;
+use fdl_core::api::library::store::Store;
+use fdl_core::api::library::top_folders::TopFolders;
 use serde_json::{Value, json};
 
 use crate::{Input, execute};
@@ -22,7 +22,7 @@ const MIME: &str = "text/html;profile=mcp-app";
 const DOC: &str = "quiet://doc/";
 /// What the web build and this server agree on: the HTTP routes and their bodies (http.rs, mirror.rs, the
 /// 数据表 wire), `/boot`, and the globals panel.html gives the page (`QUIET_MD_PANEL`, `quietHost`,
-/// `quietPart`). The web build is published apart (web.rs) and fetched by this number and `store::FORMAT`,
+/// `quietPart`). The web build is published apart (web.rs) and fetched by this number and `library_paths::FORMAT`,
 /// so a build must work with every `quiet` of its number: change any of these so that an older `quiet` or an
 /// older build would misread the other, and raise it (then publish a build: scripts/publish-web-panel.sh).
 pub const API: u32 = 1;
@@ -57,7 +57,7 @@ pub fn start(args: &[String], library: &[String]) -> std::io::Result<Arc<Panel>>
     };
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let origin = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
-    let mirror = Arc::new(mirror::Mirror::new(&tops, fdl_core::store::local_data_dir(), Store::settings_dir()));
+    let mirror = Arc::new(mirror::Mirror::new(&tops, fdl_core::api::util::app_dirs::local_data_dir(), Store::settings_dir()));
     let panel = Arc::new(Panel { origin, token: token(), web, mirror: mirror.clone(), tops, open: Mutex::new(None), library: library.to_vec() });
     let p = panel.clone();
     std::thread::spawn(move || http::serve(listener, p));
@@ -108,8 +108,8 @@ impl Panel {
                 "inputSchema": { "type": "object", "properties": { "path": s("A document to show (optional)") } },
                 "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
                 "_meta": { "ui": { "resourceUri": URI }, "ui/resourceUri": URI, "openai/ui": { "entrypoints": [{ "type": "thread" }, { "type": "global" }] } } }),
-            json!({ "name": "open_in_quiet", "title": "Open in Quiet", "description": "Show a document (optionally at a block, DOC#REF) or a folder in the Quiet desktop app. It only navigates.",
-                "inputSchema": { "type": "object", "properties": { "path": s("Document path, DOC#REF, or a folder"), "folder": { "type": "boolean" } }, "required": ["path"] },
+            json!({ "name": "open_in_quiet", "title": "Open in Quiet", "description": "Show a document (optionally at a block, DOC#REF) or a folder in the Quiet desktop app. It only navigates, and Quiet stays behind without taking the keyboard; set focus only when the user asks to switch to Quiet.",
+                "inputSchema": { "type": "object", "properties": { "path": s("Document path, DOC#REF, or a folder"), "folder": { "type": "boolean" }, "focus": { "type": "boolean", "description": "Bring Quiet to the front (only when the user asks)" } }, "required": ["path"] },
                 "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
                 "_meta": { "ui": { "resourceUri": URI, "visibility": ["model", "app"] }, "ui/resourceUri": URI } }),
             json!({ "name": "search_notes", "title": "Search notes", "description": "Documents in the Quiet library holding these words, best first, as links (quiet://doc/PATH, readable as Markdown).",
@@ -129,7 +129,11 @@ impl Panel {
             }
             "open_in_quiet" => {
                 let Some(p) = path else { return Some(text("path: a document or folder", json!({}), true)) };
-                let r = if args.get("folder").and_then(Value::as_bool) == Some(true) { self.quiet(&["open", "--folder", p]) } else { self.quiet(&["open", p]) };
+                let mut cmd = vec!["open"];
+                if args.get("focus").and_then(Value::as_bool) == Some(true) { cmd.push("--focus"); }
+                if args.get("folder").and_then(Value::as_bool) == Some(true) { cmd.push("--folder"); }
+                cmd.push(p);
+                let r = self.quiet(&cmd);
                 match r { Ok(v) => text(format!("Opened {p} in Quiet."), v, false), Err(e) => text(e, json!({}), true) }
             }
             "search_notes" => match self.search(args.get("query").and_then(Value::as_str).unwrap_or("")) {
@@ -180,7 +184,7 @@ impl Panel {
                 "ui": { "prefersBorder": false, "csp": { "connectDomains": o, "resourceDomains": o } },
                 "openai/ui": { "preferredDisplayMode": "fullscreen", "availableDisplayModes": ["inline", "fullscreen"] } } }], "ttlMs": 0 }));
         }
-        let path = uri.strip_prefix(DOC).map(fdl_core::markdown::percent_decode).ok_or_else(|| format!("no resource {uri}"))?;
+        let path = uri.strip_prefix(DOC).map(fdl_core::api::util::paths::percent_decode).ok_or_else(|| format!("no resource {uri}"))?;
         let v = self.quiet(&["read", &path, "--as", "md", "--max-chars", "200000"])?;
         Ok(json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": v["text"].as_str().unwrap_or("") }] }))
     }

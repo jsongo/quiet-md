@@ -36,8 +36,8 @@ pub fn up(me: &mut BoardView, p: [f64; 2], cx: &mut Context<BoardView>) {
         }
         BucketFillOutcome::Toast(t) => {
             let m = match t {
-                BucketFillToast::TooComplex => crate::settings::tr("这个区域太复杂，无法填充。", "This region is too complex to fill."),
-                BucketFillToast::NoRegion => crate::settings::tr("这里找不到可填充的封闭区域。", "Couldn't find an enclosed region to fill here."),
+                BucketFillToast::TooComplex => crate::l10n::tr("这个区域太复杂，无法填充。", "This region is too complex to fill."),
+                BucketFillToast::NoRegion => crate::l10n::tr("这里找不到可填充的封闭区域。", "Couldn't find an enclosed region to fill here."),
             };
             cx.emit(super::super::BoardEvent::Toast(crate::design::ToastTone::Info, m.into()));
             return;

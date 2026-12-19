@@ -291,6 +291,55 @@ impl QuietCloud {
         Ok(id)
     }
 
+    /// A plaintext copy of encrypted commit `from` (`src`, opened: its time, device and message as they
+    /// were) on plaintext commit `parent`, with `changes` over it, its objects added to `out` for
+    /// [`upload_pending`](Self::upload_pending) and its trees and commit kept here so the next copy
+    /// builds on it (cloud-e2ee-removal.md). The same contents give the same ids: a migration cut short
+    /// finds what went up.
+    pub fn plain_copy_pending(&self, parent: Option<&str>, src: &Commit, from: &str, changes: &[(String, Option<Vec<u8>>)], out: &mut Vec<(Sha, Kind, Vec<u8>)>) -> Result<Sha> {
+        if self.sealed() { return Err(Error::Other("not a plaintext library".into())) }
+        let base_tree = match parent { Some(p) => Some(self.commit_obj(p)?.tree), None => None };
+        let fetch = |s: &str| self.tree_items(s);
+        let mut root = Node::open(base_tree.as_deref(), &fetch)?;
+        let mut objs: Vec<(Sha, Kind, std::borrow::Cow<[u8]>)> = vec![];
+        for (path, bytes) in changes {
+            match bytes {
+                Some(b) => { let (item, o) = object::file_objects_in(&self.codec, "", b); objs.extend(o); root.set(path, Some(item), &fetch)? }
+                None => root.set(path, None, &fetch)?,
+            }
+        }
+        let mut trees = vec![];
+        let tree = root.write_in(&self.codec, &mut trees);
+        objs.extend(trees.into_iter().map(|(s, b)| (s, Kind::Tree, b.into())));
+        let c = Commit {
+            v: object::OBJECT_VERSION, tree, parent: parent.map(Into::into), device: src.device.clone(), device_name: src.device_name.clone(),
+            time: src.time, message: src.message.clone(), enc: "none".into(), format: src.format, app: src.app.clone(),
+            migrated_from: std::iter::once(from.to_string()).chain(src.migrated_from.iter().cloned()).collect(),
+        };
+        let cb = c.encode();
+        let id = object::object_sha(Kind::Commit, &cb);
+        objs.push((id.clone(), Kind::Commit, cb.into()));
+        for (s, k, b) in objs {
+            if matches!(k, Kind::Tree | Kind::Commit) && !self.cache.lock().unwrap().contains_key(&s) && let Ok(p) = self.codec.open(&s, k, b.to_vec()) { self.cache.lock().unwrap().insert(s.clone(), Arc::new(p)); }
+            out.push((s, k, b.into_owned()));
+        }
+        Ok(id)
+    }
+
+    /// The plaintext commit at or below `head` copied from `old` (an encrypted commit, or the plaintext
+    /// one that was copied from): a device that last synced the library encrypted, or before it was,
+    /// takes it as where it was (cloud-e2ee-removal.md).
+    pub fn find_unsealed(&self, head: &str, old: &str) -> Result<Option<Sha>> {
+        let mut at = Some(head.to_string());
+        for _ in 0..100_000 {
+            let Some(c) = at else { break };
+            let cm = self.commit_obj(&c)?;
+            if cm.migrated_from.iter().any(|m| m == old) { return Ok(Some(c)) }
+            at = cm.parent;
+        }
+        Ok(None)
+    }
+
     /// `objs` the service lacks, uploaded ([`UPLOAD_PARALLEL`] requests at a time).
     pub fn upload_pending(&self, objs: &[(Sha, Kind, Vec<u8>)]) -> Result<()> {
         let mut seen = HashSet::new();
@@ -498,13 +547,13 @@ impl QuietCloud {
     fn keep_on_disk(&self, sha: &str, bytes: &[u8]) {
         let Some(d) = &self.disk else { return };
         let f = d.join(&sha[..2]).join(sha);
-        if !f.fs_is_file() && let Some(p) = f.parent() && crate::vfs::create_dir_all(p).is_ok() { let _ = crate::store::write_atomic(&f, bytes); }
+        if !f.fs_is_file() && let Some(p) = f.parent() && crate::vfs::create_dir_all(p).is_ok() { let _ = crate::disk::write_atomic(&f, bytes); }
     }
 
     pub fn commit_obj(&self, sha: &str) -> Result<Commit> {
-        if !self.sealed() { return Commit::decode(&self.meta(sha, Kind::Commit)?) }
+        if !self.sealed() { return Ok(Commit::decode(&self.meta(sha, Kind::Commit)?)?) }
         let c = self.sealed_commit(sha)?;
-        Ok(Commit { v: c.v, tree: c.tree, parent: c.parent, device: c.device, device_name: c.device_name, time: c.time, message: c.message, enc: super::e2ee::keys::ENC.into(), format: c.format, app: c.app })
+        Ok(Commit { v: c.v, tree: c.tree, parent: c.parent, device: c.device, device_name: c.device_name, time: c.time, message: c.message, enc: super::e2ee::keys::ENC.into(), format: c.format, app: c.app, migrated_from: c.migrated_from.into_iter().collect() })
     }
 
     /// Who made `commit`: the device's id and name.
@@ -918,7 +967,7 @@ impl QuietCloud {
                 let c = Commit {
                     v: object::OBJECT_VERSION, tree, parent: parent.map(Into::into),
                     device: self.session.device_id.clone(), device_name: self.session.device_name.clone(),
-                    time: now(), message: message.into(), enc: "none".into(), format: api::FORMAT, app: self.session.app.clone(),
+                    time: now(), message: message.into(), enc: "none".into(), format: api::FORMAT, app: self.session.app.clone(), migrated_from: vec![],
                 };
                 let cb = c.encode();
                 (object::object_sha(Kind::Commit, &cb), cb)

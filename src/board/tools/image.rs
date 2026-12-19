@@ -20,7 +20,7 @@ use std::path::PathBuf;
 /// The image tool: pick files, insert them at the view's center.
 pub fn pick_images(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
     let picked = crate::devtools::take_pick();
-    let rx = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(crate::settings::text("插入图片").into()), extensions: None }));
+    let rx = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(crate::l10n::text("插入图片").into()), extensions: None }));
     let _ = me;
     cx.spawn_in(window, async move |this, cx| {
         let paths = match rx { Some(rx) => rx.await.ok().and_then(Result::ok).flatten(), None => picked };
@@ -80,7 +80,7 @@ pub fn insert_images(me: &mut BoardView, images: Vec<(Vec<u8>, String, Option<St
         let path = match store_bytes(&bytes, &ext, name.as_deref()) { Ok(p) => p, Err(e) => { err = Some(e); continue } };
         let rel = fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir()).unwrap_or_else(|| path.to_string_lossy().into_owned());
         let mime = normalize_file_mime_type(&format!("x.{ext}"), "", &bytes);
-        let natural = if ext == "svg" { crate::editor::image::svg_pixels(&bytes, 64).map(|(_, w, h)| (w as f64, h as f64)) }
+        let natural = if ext == "svg" { crate::pictures::svg_pixels(&bytes, 64).map(|(_, w, h)| (w as f64, h as f64)) }
             else { image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok()).map(|(w, h)| (w as f64, h as f64)) };
         let now = super::super::mutate::get_updated_timestamp();
         me.files.entry(id.clone()).or_insert(FileData { id: id.clone(), mime_type: mime, data_url: None, path: Some(rel), created: now, last_retrieved: Some(now), version: None, extra: Default::default() });
@@ -92,10 +92,10 @@ pub fn insert_images(me: &mut BoardView, images: Vec<(Vec<u8>, String, Option<St
     }
     if too_big {
         // `errors.fileTooBig`
-        cx.emit(super::super::BoardEvent::Toast(crate::design::ToastTone::Error, crate::settings::tr("文件过大。最大允许的大小为 4MB。", "File is too big. Maximum allowed size is 4MB.").into()));
+        cx.emit(super::super::BoardEvent::Toast(crate::design::ToastTone::Error, crate::l10n::tr("文件过大。最大允许的大小为 4MB。", "File is too big. Maximum allowed size is 4MB.").into()));
     } else if let Some(e) = err {
         // an unknown format, unreadable: said as the document says it, the rest still come
-        let msg = if e == "svg" { crate::settings::tr("无法插入图像。请稍后再试……", "Couldn't insert image. Try again later...") } else { crate::settings::text(e) };
+        let msg = if e == "svg" { crate::l10n::tr("无法插入图像。请稍后再试……", "Couldn't insert image. Try again later...") } else { crate::l10n::text(e) };
         cx.emit(super::super::BoardEvent::Toast(crate::design::ToastTone::Error, msg.to_string()));
     }
     if units.is_empty() {
@@ -122,7 +122,7 @@ pub fn store_inline_files(files: &mut std::collections::BTreeMap<String, FileDat
     let root = crate::store::Store::active_dir();
     for f in files.values_mut() {
         let Some(url) = f.data_url.as_deref() else { continue };
-        if f.path.as_deref().and_then(|p| crate::store::image_path_in(&root, p)).is_some_and(|p| p.fs_exists()) { f.data_url = None; continue; }
+        if f.path.as_deref().and_then(|p| fdl_core::library_paths::image_path_in(&root, p)).is_some_and(|p| p.fs_exists()) { f.data_url = None; continue; }
         let Some((bytes, ext)) = fdl_core::whiteboard::data_url_bytes(url) else { continue };
         let Ok(path) = store_bytes(&bytes, ext, name) else { continue };
         f.path = Some(fdl_core::paths::portable_in(&path, &root).unwrap_or_else(|| path.to_string_lossy().into_owned()));
@@ -134,8 +134,8 @@ pub fn store_inline_files(files: &mut std::collections::BTreeMap<String, FileDat
 /// document's are (`store_image_named`); an SVG (which documents don't take)
 /// as it is, once it parses.
 pub fn store_bytes(bytes: &[u8], ext: &str, name: Option<&str>) -> Result<PathBuf, &'static str> {
-    if ext != "svg" { return crate::editor::image::store_image_named(bytes, ext, name); }
-    if crate::editor::image::svg_pixels(bytes, 64).is_none() { return Err("svg"); }
+    if ext != "svg" { return crate::pictures::store_image_named(bytes, ext, name); }
+    if crate::pictures::svg_pixels(bytes, 64).is_none() { return Err("svg"); }
     let dir = crate::store::Store::assets_dir();
     let _ = fdl_core::vfs::create_dir_all(&dir);
     let id = uuid::Uuid::new_v4().to_string();

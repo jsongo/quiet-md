@@ -222,7 +222,7 @@ pub fn basic_tip(kind: SlashKind) -> (Option<&'static str>, Option<&'static str>
     }
     .unwrap_or((None, None))
 }
-/// 平铺 (编辑 › 插入菜单样式, `settings::insert_tiles`): the "/" menu before anything is typed and the "+" panel, every item at
+/// 平铺 (编辑 › 插入菜单样式, `crate::prefs::insert_tiles`): the "/" menu before anything is typed and the "+" panel, every item at
 /// once in columns by family (思源's layout, 2026-12-10). Each kind appears once; a filtered list stays
 /// the single column.
 pub struct TileGroup {
@@ -322,7 +322,7 @@ pub fn filter_slash(query: &str) -> Vec<usize> {
     let contains = |words: &[&str]| words.iter().any(|w| w.to_lowercase().contains(&q));
     let mut ranked: Vec<(u8, usize)> = vec![];
     for (i, it) in SLASH_ITEMS.iter().enumerate() {
-        let item_words: Vec<&str> = [it.label, crate::settings::localize(it.label, true)].into_iter().chain(it.keywords.iter().copied()).collect();
+        let item_words: Vec<&str> = [it.label, crate::l10n::localize(it.label, true)].into_iter().chain(it.keywords.iter().copied()).collect();
         let group_words = GROUPS[it.group].keywords;
         let rank = if prefix(&item_words) || pinyin(it.label).is_some_and(|p| p.starts_with(&q)) {
             0

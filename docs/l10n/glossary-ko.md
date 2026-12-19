@@ -1,6 +1,6 @@
 # Korean (ko) glossary
 
-This glossary fixes how Quiet's interface is translated into Korean (`src/l10n/ko.rs`). Follow it for every new entry. References, in order of priority: Korean macOS system UI (menu bar, Finder, alerts), Korean Windows for Windows-only strings, then the Korean editions of Notion and Obsidian, and Excalidraw's Korean locale for the board. The Chinese key is the source; the English string is a reference. When they disagree, follow what the UI actually does.
+This glossary fixes how Quiet's interface is translated into Korean (the 한국어 column of `src/l10n/strings/`). Follow it for every new entry. References, in order of priority: Korean macOS system UI (menu bar, Finder, alerts), Korean Windows for Windows-only strings, then the Korean editions of Notion and Obsidian, and Excalidraw's Korean locale for the board. The Chinese key is the source; the English string is a reference. When they disagree, follow what the UI actually does.
 
 ## Tone and form
 

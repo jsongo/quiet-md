@@ -13,13 +13,7 @@
 use crate::vfs::PathExt as _;
 use std::path::Path;
 
-use base64::Engine;
-
 use crate::model::{Block, BlockKind};
-
-/// Longest payload that is written out; one image pasted by hand is capped at
-/// the same 20 MB (`src/editor/image.rs`).
-const MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Writes every inline image under `root/assets` and rewrites its `src` to the
 /// library-relative path. Returns how many were written. A payload that is too
@@ -35,15 +29,15 @@ pub fn absorb(blocks: &mut [Block], root: &Path) -> usize {
             }
         }
         let BlockKind::Image { src_kind, src, .. } = &mut b.kind else { continue };
-        let Some((bytes, ext)) = inline_image(src) else { continue };
+        let Some((bytes, ext)) = crate::image_bytes::inline_image(src) else { continue };
         let name = format!("b64-{:016x}.{ext}", hash(&bytes));
         // The library's asset folder for its layout (`.assets`, or `assets` before real folders).
-        let dir = crate::store::Store::assets_in(root);
+        let dir = crate::library_paths::assets_in(root);
         let path = dir.join(&name);
         if crate::vfs::create_dir_all(&dir).is_err() || !dir.fs_symlink_metadata().is_ok_and(|m| m.is_dir()) { continue; }
         let ready = match path.fs_symlink_metadata() {
             Ok(m) => m.is_file(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::store::write_atomic(&path, &bytes).is_ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::disk::write_atomic(&path, &bytes).is_ok(),
             _ => false,
         };
         if !ready {
@@ -56,52 +50,6 @@ pub fn absorb(blocks: &mut [Block], root: &Path) -> usize {
     n
 }
 
-/// The bytes and extension of a `data:image/…;base64,…` source.
-fn inline_image(src: &str) -> Option<(Vec<u8>, &'static str)> {
-    let data = src.strip_prefix("data:image/")?;
-    let (head, payload) = data.split_once(',')?;
-    if !head.ends_with(";base64") {
-        return None;
-    }
-    let mime = head.trim_end_matches(";base64");
-    let payload = payload.trim();
-    // Base64 is 4 chars per 3 bytes; refuse before decoding what can't fit.
-    if payload.len() as u64 / 4 * 3 > MAX_BYTES {
-        return None;
-    }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(payload).ok()?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
-        return None;
-    }
-    // The declared type only names the file; the bytes decide whether it is an
-    // image this app shows. SVG stays out, as it does everywhere else.
-    let ext = sniff(&bytes).or(match mime {
-        "image/png" => Some("png"),
-        "image/jpeg" | "image/jpg" => Some("jpg"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        _ => None,
-    })?;
-    Some((bytes, ext))
-}
-
-/// The extension of an image by its magic bytes; None for anything else.
-fn sniff(b: &[u8]) -> Option<&'static str> {
-    match b {
-        [0x89, b'P', b'N', b'G', ..] => Some("png"),
-        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
-        [b'B', b'M', ..] => Some("bmp"),
-        _ => None,
-    }
-}
-
-/// The MIME type of an image by its magic bytes (`sniff`).
-pub fn image_mime(b: &[u8]) -> Option<&'static str> {
-    Some(match sniff(b)? { "png" => "image/png", "jpg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => "image/bmp" })
-}
 
 /// FNV-1a, 64 bit: a short, stable name for the payload. A collision only
 /// costs a wrong picture, so the bar is "never happens by accident".
@@ -117,6 +65,7 @@ fn hash(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
 
     fn png(payload: &[u8]) -> String {
         format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(payload))

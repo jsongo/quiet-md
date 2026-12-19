@@ -15,7 +15,7 @@
 
 import type { InternalApi } from "../../api/src/ops";
 import { EMAIL_CODE_EXPIRED, EMAIL_CODE_WRONG, LINK_HAS_ONE, LINK_IN_USE, type DeletedLibrary, type Export, type Library, type LinkSignIn, type Me, type Session as Signin } from "../../shared/api";
-import { APP_SECURITY, APPLE, EMAIL, GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
+import { APP_SECURITY, NEXT_SECURITY, APPLE, EMAIL, GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
 import { PRIVACY, TERMS } from "./legal";
 
 type Remote<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => R : never };
@@ -38,6 +38,11 @@ export interface Env {
    *  webapp/apps/web/deploy/worker.ts), comma-separated: such a site names itself in `Quiet-Site`,
    *  and Google sends the browser back to it, so the session's cookie lands on it. Staging only. */
   PROXIED_BY?: string;
+  /** "1": the site's web client is the new one (webapp/, its own Worker quiet-web-next[-staging] as
+   *  NEXT): its page, files and routes come from there; the service, signing in, the account and the
+   *  legal pages stay here. Anything else: the GPUI client in public/. */
+  WEB_NEXT?: string;
+  NEXT?: { fetch(r: Request): Promise<Response> };
 }
 
 const SESSION = "__Host-quiet_session";
@@ -88,6 +93,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   // Apple answers with a POST from its own site (form_post), which carries none of this site's
   // cookies: it is only kept, in a cookie, for /auth/apple/finish, which checks it against the state.
   if (p === "/auth/apple/callback" && m === "POST") return appleCallback(req);
+  // What the new client's CSP stopped (NEXT_SECURITY's report-uri), in the Worker's logs.
+  if (p === "/csp-report" && m === "POST") { const t = (await req.text()).slice(0, 4000); console.warn("csp-report", t); return new Response(null, { status: 204 }); }
   if (m === "POST" && !sameOrigin(req, url)) return page({ title: "Not allowed", narrow: true, status: 403 }, `<h1>Not allowed</h1><p class="lede">That request didn't come from this site.</p>`);
   if (m !== "GET" && m !== "HEAD" && m !== "POST") return new Response("Method not allowed", { status: 405, headers: SECURITY });
 
@@ -105,8 +112,16 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/auth/email" && m === "GET") return emailForm(url);
   if (p === "/auth/email" && m === "POST") return emailSend(req, env);
   if (p === "/auth/email/verify" && m === "POST") return emailVerify(req, env);
+  // Which site this is (staging, dev or prod): the web client puts 测试环境's strip on the test ones, whose
+  // accounts are apart from app.quiet.md's. Under /auth so the next-staging preview passes it on too.
+  if (p === "/auth/environment" && m === "GET") return new Response(JSON.stringify({ environment: env.ENVIRONMENT }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
   if (p === "/auth/test" && m === "POST" && (env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "dev")) return testSignIn(req, env);
   if (p === "/auth/sign-out" && m === "POST") return signOut(req, env);
+  // The new web client (WEB_NEXT): every other page of the site, its files and its service worker.
+  // /sw.js is the GPUI client's address for its own too: a browser that has that one takes this one
+  // in its place (packages/backend-web's sw, which lets the GPUI client's caches go).
+  if (next(env) && (m === "GET" || m === "HEAD") && !p.startsWith("/settings/account") && !(p === "/" && (url.searchParams.has("error") || url.searchParams.has("next")))) return nextClient(req, env);
+  if (p === "/sw.js") return gpuiWorker(req, env);
   if (p === "/settings/account/deleted") return page({ title: "Account deleted", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div><h1>Your account is being deleted</h1><p class="lede">You're signed out everywhere. Your folders, their history and your account details will be gone within 24 hours. The files on your computers stay where they are.</p></div>`);
 
   // The site is the web client (§12), signed in or not (signed out it opens on this browser's
@@ -442,6 +457,38 @@ async function client(req: Request, url: URL, env: Env, signedIn: () => Promise<
   const r = await env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), { method: req.method }));
   if (!r.ok) return (await signedIn()) ? page({ title: "Not available", narrow: true, status: 503, signedIn: true }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now. You can manage your account in the app, under Settings › Sync.</p>`) : null;
   const out = new Response(r.body, { status: 200, headers: { ...APP_SECURITY, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Quiet-Shell": "1" } });
+  return out;
+}
+
+const next = (env: Env) => env.WEB_NEXT === "1" && !!env.NEXT;
+
+/** From the new client's Worker: its build files as they come (named by content, br as it sent them),
+ *  its page with the site's headers and its own policy (NEXT_SECURITY), the page's inline script (the
+ *  library worker started early, vite.config.ts) allowed by its hash, which each build changes. */
+async function nextClient(req: Request, env: Env): Promise<Response> {
+  // A page (not a build file) always whole: a 304 has no script to hash, and its CSP would replace the kept page's.
+  const file = /\.[a-z0-9]+$/i.test(new URL(req.url).pathname);
+  if (!file) { req = new Request(req); req.headers.delete("If-None-Match"); req.headers.delete("If-Modified-Since"); }
+  const r = await env.NEXT!.fetch(req);
+  if (!(r.headers.get("content-type") ?? "").startsWith("text/html")) return r;
+  const html = req.method === "HEAD" ? "" : await r.text();
+  const hashes: string[] = [];
+  for (const m of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
+    const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(m[1])));
+    hashes.push(`'sha256-${btoa(String.fromCharCode(...d))}'`);
+  }
+  const out = new Response(req.method === "HEAD" ? null : html, r);
+  for (const [k, v] of Object.entries(NEXT_SECURITY)) out.headers.set(k, v);
+  out.headers.set("Content-Security-Policy", NEXT_SECURITY["Content-Security-Policy"].replace("script-src 'self'", `script-src 'self' ${hashes.join(" ")}`));
+  return out;
+}
+
+/** The GPUI client's service worker (web/sw.js, built into public/), asked for again each time. */
+async function gpuiWorker(req: Request, env: Env): Promise<Response> {
+  const r = await env.ASSETS.fetch(req);
+  const out = new Response(r.body, r);
+  out.headers.set("Cache-Control", "no-cache");
+  out.headers.set("X-Content-Type-Options", "nosniff");
   return out;
 }
 

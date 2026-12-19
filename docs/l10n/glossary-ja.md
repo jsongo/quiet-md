@@ -1,6 +1,6 @@
 # Japanese (ja) glossary
 
-Terms and conventions for `src/l10n/ja.rs`. Chinese is the source and English is a reference. Add new strings using the terms below. If a concept isn't listed, check how macOS (Japanese) names it first, then Notion and Obsidian in Japanese; for Windows-only text, use Microsoft's Japanese terms. Once you choose a term, add it here.
+Terms and conventions for the 日本語 column of `src/l10n/strings/`. Chinese is the source and English is a reference. Add new strings using the terms below. If a concept isn't listed, check how macOS (Japanese) names it first, then Notion and Obsidian in Japanese; for Windows-only text, use Microsoft's Japanese terms. Once you choose a term, add it here.
 
 ## Conventions
 

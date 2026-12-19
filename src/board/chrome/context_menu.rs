@@ -15,7 +15,7 @@ use crate::board::actions::{can_group, can_toggle_element_lock, can_ungroup, can
 use crate::board::selection::{get_selected_elements, SelectedOpts};
 use crate::board::element_link::can_create_link_from_elements;
 use crate::board::hyperlink::{LinkLabel, can_edit_link, get_context_menu_label};
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::design::{MenuItem, MenuSeparator, Popover};
 
 enum Item { Sep, Row(&'static str, Option<String>, BoardAction, bool) }
@@ -143,5 +143,5 @@ pub(crate) fn render(me: &BoardView, _window: &mut Window, cx: &mut Context<Boar
             }
         }
     }
-    Some(deferred(anchored().position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(4).into_any_element())
+    Some(deferred(anchored().position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::LIFT).into_any_element())
 }

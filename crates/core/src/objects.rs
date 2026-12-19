@@ -16,8 +16,8 @@
 //! Nothing here decides when to record: the library calls [`Objects::note`] for what it
 //! wrote and [`Objects::commit_pending`] when a stretch of work ends.
 
-use crate::remote::Sha;
-use crate::remote::cloud::object::{Commit, Item, ItemKind, Kind, Node, OBJECT_VERSION, decode_tree, object_sha};
+use crate::hash::Sha;
+use crate::object_model::{Commit, Item, ItemKind, Kind, Node, OBJECT_VERSION, decode_tree, object_sha};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -155,7 +155,7 @@ impl Objects {
         raw.extend_from_slice(bytes);
         let p = self.path(&sha);
         crate::vfs::create_dir_all(p.parent().unwrap())?;
-        crate::store::write_atomic(&p, &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6))?;
+        crate::disk::write_atomic(&p, &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6))?;
         Ok(sha)
     }
 
@@ -206,7 +206,7 @@ impl Objects {
         let _back = Back(self.dir.clone());
         #[cfg(not(target_family = "wasm"))]
         let _lock = {
-            let p = crate::store::local_data_dir().join("locks").join(format!("objects-{}.lock", &crate::sync_base::blob_sha(self.dir.to_string_lossy().as_bytes())[..16]));
+            let p = crate::app_dirs::local_data_dir().join("locks").join(format!("objects-{}.lock", &crate::hash::blob_sha(self.dir.to_string_lossy().as_bytes())[..16]));
             crate::vfs::create_dir_all(p.parent().unwrap())?;
             let f = crate::vfs::OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
             f.lock()?;
@@ -220,7 +220,7 @@ impl Objects {
     fn save_head(&self, h: &HeadFile) -> Result<()> {
         let p = self.head_path(&self.device);
         crate::vfs::create_dir_all(p.parent().unwrap())?;
-        crate::store::write_atomic(&p, &serde_json::to_vec_pretty(h)?)
+        crate::disk::write_atomic(&p, &serde_json::to_vec_pretty(h)?)
     }
 
     pub fn head(&self) -> Option<Sha> { self.head_file(None).head }
@@ -258,7 +258,7 @@ impl Objects {
     pub fn baseline(&self, files: &[(String, Sha, u64)], now_ms: u64) -> Result<Option<Sha>> {
         self.locked(|| {
             if !self.empty() { return Ok(None) }
-            let fetch = |s: &str| self.tree(s).map_err(|e| crate::remote::Error::Other(e.to_string()));
+            let fetch = |s: &str| self.tree(s);
             let mut node = Node::default();
             for (rel, sha, size) in files.iter().filter(|f| recorded(&f.0)) { node.set(rel, Some(Item::file("", sha.clone(), *size, None)), &fetch).map_err(|e| anyhow::anyhow!("{e}"))?; }
             let mut trees = vec![];
@@ -281,7 +281,7 @@ impl Objects {
     }
 
     fn make(&self, tree: Sha, parent: Option<Sha>, time: u64, message: &str) -> Commit {
-        Commit { v: OBJECT_VERSION, tree, parent, device: self.device.clone(), device_name: self.device_name.clone(), time, message: message.into(), enc: "none".into(), format: crate::store::FORMAT, app: format!("{}/{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS) }
+        Commit { v: OBJECT_VERSION, tree, parent, device: self.device.clone(), device_name: self.device_name.clone(), time, message: message.into(), enc: "none".into(), format: crate::library_paths::FORMAT, app: format!("{}/{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS), migrated_from: vec![] }
     }
 
     /// The newest head of any device (by its commit's time): where this device's first commit starts.
@@ -303,7 +303,7 @@ impl Objects {
                 let p = self.root.join(rel);
                 // Still only in iCloud: reading it would bring it down. It waits, noted, until it's here.
                 #[cfg(not(target_family = "wasm"))]
-                if crate::store::in_cloud(&p) { waiting.insert(rel.clone()); continue }
+                if crate::disk::in_cloud(&p) { waiting.insert(rel.clone()); continue }
                 match crate::vfs::metadata(&p) {
                     Ok(m) if m.is_file() => changes.push((rel.clone(), Some(crate::vfs::read(&p).with_context(|| format!("读 {rel} 失败"))?))),
                     // A folder now (a page that became one): its files are noted on their own.
@@ -329,13 +329,13 @@ impl Objects {
         let mut h = self.head_file(None);
         let base = h.head.clone().or_else(|| self.newest_head());
         let head = base.as_ref().and_then(|s| self.commit(s).map(|c| (s.clone(), c)));
-        let fetch = |s: &str| self.tree(s).map_err(|e| crate::remote::Error::Other(e.to_string()));
+        let fetch = |s: &str| self.tree(s);
         let mut node = Node::open(head.as_ref().map(|(_, c)| c.tree.as_str()), &fetch).map_err(|e| anyhow::anyhow!("{e}"))?;
         for (rel, bytes) in changes {
             if !recorded(rel) { continue }
             let item = match bytes {
                 Some(b) => {
-                    let sha = if b.len() as u64 <= BLOB_LIMIT { self.put(Kind::Blob, b)? } else { crate::sync_base::blob_sha(b) };
+                    let sha = if b.len() as u64 <= BLOB_LIMIT { self.put(Kind::Blob, b)? } else { crate::hash::blob_sha(b) };
                     Some(Item::file("", sha, b.len() as u64, None))
                 }
                 None => None,
@@ -349,7 +349,7 @@ impl Objects {
         if head.as_ref().is_some_and(|(_, c)| c.tree == tree) { h.moves.clear(); self.save_head(&h)?; return Ok(None) }
         let changed = |from: Option<&str>| -> Result<Vec<String>> {
             let mut out = vec![];
-            crate::remote::cloud::object::diff(from, Some(&tree), "", &fetch, &mut out).map_err(|e| anyhow::anyhow!("{e}"))?;
+            crate::object_model::diff(from, Some(&tree), "", &fetch, &mut out).map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(out.into_iter().map(|(p, _, _)| p).collect())
         };
         // The commit in progress takes it when the same writers wrote what it and this change hold.
@@ -444,7 +444,7 @@ impl Objects {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn fetch(&self) -> impl Fn(&str) -> crate::remote::Result<Vec<Item>> + '_ { |s: &str| self.tree(s).map_err(|e| crate::remote::Error::Other(e.to_string())) }
+    pub(crate) fn fetch(&self) -> impl Fn(&str) -> Result<Vec<Item>> + '_ { |s: &str| self.tree(s) }
 
     /// `path`'s item in tree `tree`.
     pub fn item_at(&self, tree: &str, path: &str) -> Option<Item> {
@@ -483,7 +483,7 @@ impl Objects {
     /// Whether a version's contents can still be read (`blob`): here, or the file on disk now.
     pub fn readable(&self, sha: &str, path: &str) -> bool {
         self.has(sha) || (2..5).any(|n| crate::vfs::metadata(self.path(sha).with_file_name(format!("{} {n}", &sha[2..]))).is_ok())
-            || crate::vfs::read(self.root.join(path)).is_ok_and(|b| crate::sync_base::blob_sha(&b) == sha)
+            || crate::vfs::read(self.root.join(path)).is_ok_and(|b| crate::hash::blob_sha(&b) == sha)
     }
 
     /// The snapshots already imported, by key (`Snap::key`), from every device's import line.
@@ -509,7 +509,7 @@ impl Objects {
         snaps.sort_by(|a, b| a.ms.cmp(&b.ms).then(a.key.cmp(&b.key)));
         self.locked(|| {
             let mut h = self.head_file(None);
-            let fetch = |s: &str| self.tree(s).map_err(|e| crate::remote::Error::Other(e.to_string()));
+            let fetch = |s: &str| self.tree(s);
             let mut n = 0;
             for s in snaps.iter().filter(|s| !done.contains(&s.key) && recorded(&s.rel)) {
                 let Ok(bytes) = crate::vfs::read(&s.file) else { continue };
@@ -521,7 +521,7 @@ impl Objects {
                 let mut trees = vec![];
                 let tree = node.write(&mut trees);
                 for (_, b) in &trees { self.put(Kind::Tree, b)?; }
-                let c = Commit { v: OBJECT_VERSION, tree, parent: h.import.clone(), device: "import".into(), device_name: String::new(), time: s.ms, message: format!("{IMPORTED}{}\n", s.key), enc: "none".into(), format: 0, app: String::new() };
+                let c = Commit { v: OBJECT_VERSION, tree, parent: h.import.clone(), device: "import".into(), device_name: String::new(), time: s.ms, message: format!("{IMPORTED}{}\n", s.key), enc: "none".into(), format: 0, app: String::new(), migrated_from: vec![] };
                 let id = self.put(Kind::Commit, &c.encode())?;
                 if let Some(l) = &s.label { h.names.insert(id.clone(), l.clone()); }
                 h.import = Some(id);
@@ -542,7 +542,7 @@ impl Objects {
     /// (small), so no line is rewritten and no id changes; a version whose contents went is no longer
     /// listed (`readable`). Also clears a sync drive's copies of objects (`<name> 2`). The bytes freed.
     pub fn prune(&self, limit: usize, budget: u64) -> Result<u64> {
-        let fetch = |s: &str| self.tree(s).map_err(|e| crate::remote::Error::Other(e.to_string()));
+        let fetch = |s: &str| self.tree(s);
         let heads = self.heads();
         let hidden = self.hidden();
         // Kept whatever the budget: heads, names, what's noted.
@@ -550,11 +550,11 @@ impl Objects {
         for c in heads.iter().filter_map(|(_, h)| h.head.clone()).chain(heads.iter().flat_map(|(_, h)| h.names.keys().cloned())) {
             let Some(c) = self.commit(&c) else { continue };
             let mut items = vec![];
-            let _ = crate::remote::cloud::object::walk(&c.tree, "", &fetch, &mut items);
+            let _ = crate::object_model::walk(&c.tree, "", &fetch, &mut items);
             fixed.extend(items.into_iter().map(|(_, i)| i.sha));
         }
         for p in heads.iter().flat_map(|(_, h)| h.pending.iter()) {
-            if let Ok(b) = crate::vfs::read(self.root.join(p)) { fixed.insert(crate::sync_base::blob_sha(&b)); }
+            if let Ok(b) = crate::vfs::read(self.root.join(p)) { fixed.insert(crate::hash::blob_sha(&b)); }
         }
         // Every file's versions (not hidden), newest first: the newest `limit` kept, each content at
         // the time of the newest version keeping it.
@@ -562,7 +562,7 @@ impl Objects {
         for (id, c) in self.log() {
             let parent = c.parent.as_ref().and_then(|s| self.commit(s)).map(|p| p.tree);
             let mut out = vec![];
-            if crate::remote::cloud::object::diff(parent.as_deref(), Some(&c.tree), "", &fetch, &mut out).is_err() { continue }
+            if crate::object_model::diff(parent.as_deref(), Some(&c.tree), "", &fetch, &mut out).is_err() { continue }
             for (p, _, new) in out {
                 if let Some(i) = new && !hidden.contains(&version_key(&id, &p)) { by_path.entry(p).or_default().push((c.time, i.sha)) }
             }
@@ -598,7 +598,7 @@ impl Objects {
             // Hidden versions' contents too, which `by_path` left out.
             let parent = c.parent.as_ref().and_then(|s| self.commit(s)).map(|p| p.tree);
             let mut out = vec![];
-            if crate::remote::cloud::object::diff(parent.as_deref(), Some(&c.tree), "", &fetch, &mut out).is_ok() {
+            if crate::object_model::diff(parent.as_deref(), Some(&c.tree), "", &fetch, &mut out).is_ok() {
                 for (p, _, new) in out { if let Some(i) = new && hidden.contains(&version_key(&id, &p)) { blobs.insert(i.sha); } }
             }
         }
@@ -649,7 +649,7 @@ impl Objects {
     pub fn blob(&self, sha: &str, path: Option<&str>) -> Option<Vec<u8>> {
         if let Some((Kind::Blob, b)) = self.get(sha) { return Some(b) }
         let b = crate::vfs::read(self.root.join(path?)).ok()?;
-        (crate::sync_base::blob_sha(&b) == sha).then_some(b)
+        (crate::hash::blob_sha(&b) == sha).then_some(b)
     }
 }
 
@@ -667,20 +667,14 @@ mod live {
     const PRUNE_EVERY_MS: u64 = 60 * 60_000;
 
     fn store(root: &Path) -> Objects {
-        let d = crate::store::device();
-        Objects::at(root, &root.join(crate::store::INTERNAL), &d.id, &d.label())
+        let d = crate::device::device();
+        Objects::at(root, &root.join(crate::library_paths::INTERNAL), &d.id, &d.label())
     }
 
     fn on(root: &Path) -> bool { ON.lock().unwrap().iter().any(|r| r.0 == root) }
-    /// Each folder's background work (`enable`'s start, a `close` that took longer than it waits), for `settle`.
-    static RUNNING: Mutex<Vec<(PathBuf, std::thread::JoinHandle<()>)>> = Mutex::new(Vec::new());
-
-    /// Wait for the background work of the folder at `root`, and of any inside it, to finish: a test removing it
-    /// after. Still going, it writes into what is being removed, or makes the folder again (`vfs::TestDir` asks).
-    pub fn settle(root: &Path) {
-        let mine: Vec<_> = { let mut r = RUNNING.lock().unwrap(); let (m, rest): (Vec<_>, Vec<_>) = r.drain(..).partition(|(p, _)| p.starts_with(root)); *r = rest; m };
-        for (_, h) in mine { let _ = h.join(); }
-    }
+    /// Wait for the background work of the folder at `root` (`enable`'s start, a `close` that took longer than
+    /// it waits), and of any inside it, to finish (`vfs::settle`).
+    pub fn settle(root: &Path) { crate::vfs::settle(root) }
 
     /// The folders `enable` was asked about in this process (on or off): the store asks once.
     static ASKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -697,8 +691,7 @@ mod live {
 
     fn reclaim(root: &Path) {
         let Some(limit) = ON.lock().unwrap().iter().find(|r| r.0 == root).map(|r| r.1) else { return };
-        let dir = crate::remote::engine::Dir(root.to_path_buf());
-        let bytes: u64 = crate::remote::engine::Folder::list(&dir).unwrap_or_default().iter().map(|l| l.size).sum();
+        let bytes: u64 = crate::library_files::list(root).unwrap_or_default().iter().map(|l| l.size).sum();
         let _ = store(root).prune(limit, budget(bytes));
     }
 
@@ -729,6 +722,7 @@ mod live {
     /// what was noted while it was closed and reclaims space.
     pub fn enable(root: &Path, setup: Option<Setup>) {
         if !wanted() { return }
+        crate::writers::on_flush(flushed);
         { let mut a = ASKED.lock().unwrap(); if !a.iter().any(|r| r == root) { a.push(root.to_path_buf()) } }
         let mut roots = ON.lock().unwrap();
         let had = roots.iter().position(|r| r.0 == root);
@@ -752,12 +746,12 @@ mod live {
             reclaim(&root);
         };
         // Tests see it done when the store opens.
-        if cfg!(test) { start() } else if let Ok(h) = std::thread::Builder::new().name("objects-baseline".into()).spawn(start) { let mut r = RUNNING.lock().unwrap(); r.retain(|(_, h)| !h.is_finished()); r.push((root_key, h)); }
+        if cfg!(test) { start() } else if let Ok(h) = std::thread::Builder::new().name("objects-baseline".into()).spawn(start) { crate::vfs::running(root_key, h); }
     }
 
     /// The old snapshots of the folder's pages (`.quiet/history/<id>/`), at each page's path now.
     fn snaps(root: &Path, pages: &std::collections::HashMap<String, String>) -> Vec<Snap> {
-        let quiet = root.join(crate::store::INTERNAL);
+        let quiet = root.join(crate::library_paths::INTERNAL);
         let Ok(rd) = crate::vfs::read_dir(quiet.join("history")) else { return vec![] };
         let mut out = vec![];
         for d in rd.flatten() {
@@ -786,7 +780,7 @@ mod live {
     type Scanned = BTreeMap<String, (u64, u128, Sha)>;
 
     fn scanned_path(root: &Path) -> PathBuf {
-        crate::store::local_data_dir().join("objects-scan").join(format!("{}.json", &crate::sync_base::blob_sha(root.to_string_lossy().as_bytes())[..16]))
+        crate::app_dirs::local_data_dir().join("objects-scan").join(format!("{}.json", &crate::hash::blob_sha(root.to_string_lossy().as_bytes())[..16]))
     }
 
     /// Every file of the folder by id, for its baseline; None when cut short (the folder closed or
@@ -794,23 +788,22 @@ mod live {
     /// (that would bring it down, and with Optimise Mac Storage the whole library): it joins the
     /// history when next written. Reads yield between files and rest a little every so often.
     pub(super) fn scan(root: &Path, stop: &dyn Fn() -> bool) -> Option<Vec<(String, Sha, u64)>> {
-        let dir = crate::remote::engine::Dir(root.to_path_buf());
-        let list = crate::remote::engine::Folder::list(&dir).unwrap_or_default();
+        let list = crate::library_files::list(root).unwrap_or_default();
         let at = scanned_path(root);
         let mut done: Scanned = crate::vfs::read(&at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let save = |done: &Scanned| { if let Some(p) = at.parent() { let _ = crate::vfs::create_dir_all(p); } let _ = crate::store::write_atomic(&at, &serde_json::to_vec(done).unwrap_or_default()); };
+        let save = |done: &Scanned| { if let Some(p) = at.parent() { let _ = crate::vfs::create_dir_all(p); } let _ = crate::disk::write_atomic(&at, &serde_json::to_vec(done).unwrap_or_default()); };
         let mut out = vec![];
         let mut read = 0usize;
-        for l in list.into_iter().filter(|l| crate::remote::engine::synced(&l.path)) {
+        for l in list.into_iter().filter(|l| crate::library_files::synced(&l.path)) {
             if let Some((size, modified, sha)) = done.get(&l.path) && *size == l.size && *modified == l.modified && l.modified != 0 {
                 out.push((l.path, sha.clone(), *size));
                 continue
             }
             let p = root.join(&l.path);
-            if crate::store::in_cloud(&p) { continue }
+            if crate::disk::in_cloud(&p) { continue }
             if stop() { save(&done); return None }
             let Ok(b) = crate::vfs::read(&p) else { continue };
-            let sha = crate::sync_base::blob_sha(&b);
+            let sha = crate::hash::blob_sha(&b);
             done.insert(l.path.clone(), (l.size, l.modified, sha.clone()));
             out.push((l.path, sha, b.len() as u64));
             read += 1;
@@ -821,7 +814,7 @@ mod live {
         Some(out)
     }
 
-    /// From `writers::flush`: a batch of `actor`'s writes under `root` (`paths`, relative), and sync's
+    /// From `writers::flush` (`on_flush`, set by `enable`): a batch of `actor`'s writes under `root` (`paths`, relative), and sync's
     /// (`synced`, another device's changes taken in). An agent's batch is a commit (its round's
     /// others join it); Quiet's own saves one at most every `COMMIT_EVERY_MS`, the rest when the folder
     /// closes (`close`); sync's a commit of their own, after what was yours.
@@ -862,7 +855,7 @@ mod live {
         if cfg!(test) { return run() }
         let (tx, rx) = std::sync::mpsc::channel();
         let Ok(h) = std::thread::Builder::new().name("objects-close".into()).spawn(move || { run(); let _ = tx.send(()); }) else { return };
-        if rx.recv_timeout(CLOSE_WAIT).is_err() { RUNNING.lock().unwrap().push((key, h)); }
+        if rx.recv_timeout(CLOSE_WAIT).is_err() { crate::vfs::running(key, h); }
     }
 
     /// Sync is about to write over `path` (in the folder), whose contents here are `here`: they're a
@@ -943,54 +936,6 @@ pub fn clear(quiet_dir: &Path) -> Result<()> {
 
 /// The message of a commit of sync's writes: another device's changes taken in.
 pub const SYNC: &str = "Quiet-Sync";
-
-#[cfg(not(target_family = "wasm"))]
-mod past {
-    use super::*;
-    use crate::git_export::{Commit as Point, Source};
-    use crate::history_ops::Past;
-    use crate::remote::cloud::api::FileVersion;
-    use std::collections::HashMap;
-
-    impl Source for Objects {
-        fn commits(&self) -> Result<Vec<Point>> {
-            Ok(self.log().into_iter().map(|(id, c)| Point {
-                author: crate::writers::parse(&c.message).first().map(|l| l.0.clone()).unwrap_or_default(),
-                id, time_ms: c.time, device: c.device, device_name: c.device_name, message: c.message,
-            }).collect())
-        }
-        fn files(&self, commit: &str) -> Result<BTreeMap<String, String>> {
-            let c = self.commit(commit).with_context(|| format!("历史里缺少提交 {}", &commit[..commit.len().min(12)]))?;
-            let mut items = vec![];
-            crate::remote::cloud::object::walk(&c.tree, "", &self.fetch(), &mut items).map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok(items.into_iter().map(|(p, it)| (p, it.sha)).collect())
-        }
-        fn blobs(&self, shas: &[String]) -> Result<HashMap<String, Vec<u8>>> {
-            Ok(shas.iter().filter_map(|s| Some((s.clone(), self.blob(s, None)?))).collect())
-        }
-    }
-
-    impl Past for Objects {
-        fn changed(&self, a: Option<&str>, b: &str) -> Result<Vec<String>> {
-            let tree = |s: &str| self.commit(s).map(|c| c.tree).with_context(|| format!("历史里缺少提交 {}", &s[..s.len().min(12)]));
-            let (ta, tb) = (a.map(tree).transpose()?, tree(b)?);
-            let mut out = vec![];
-            crate::remote::cloud::object::diff(ta.as_deref(), Some(&tb), "", &self.fetch(), &mut out).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let mut paths: Vec<String> = out.into_iter().map(|(p, _, _)| p).collect();
-            paths.sort();
-            paths.dedup();
-            Ok(paths)
-        }
-        fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> {
-            let c = self.commit(commit).with_context(|| format!("历史里缺少提交 {}", &commit[..commit.len().min(12)]))?;
-            Ok(self.item_at(&c.tree, path).map(|it| it.sha))
-        }
-        fn versions(&self, path: &str) -> Result<Vec<FileVersion>> {
-            Ok(self.versions_of(path).into_iter().map(|v| FileVersion { commit: v.commit, sha: v.sha, size: v.size, time: v.time, device_name: v.device_name }).collect())
-        }
-        fn blob(&self, sha: &str) -> Result<Option<Vec<u8>>> { Ok(Objects::blob(self, sha, None)) }
-    }
-}
 
 #[cfg(test)]
 mod tests;

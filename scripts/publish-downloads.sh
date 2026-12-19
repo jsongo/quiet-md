@@ -77,7 +77,7 @@ fi
 check_web() {
   local api format channel
   api=$(sed -n 's/^pub const API: u32 = \([0-9]*\);.*/\1/p' crates/cli/src/panel/mod.rs)
-  format=$(sed -n 's/^pub const FORMAT: u32 = \([0-9]*\);.*/\1/p' crates/core/src/store.rs)
+  format=$(sed -n 's/^pub const FORMAT: u32 = \([0-9]*\);.*/\1/p' crates/core/src/library_paths.rs)
   channel="a$api-f$format"
   curl -sf "$host/web-panel/$channel.json" >/dev/null && { echo "$host/web-panel/$channel.json is served"; return; }
   echo "No web build for the agent panel's channel $channel: run scripts/publish-web-panel.sh first" >&2
