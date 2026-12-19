@@ -549,6 +549,9 @@ pub struct Workspace {
     pub(crate) synced_note_generation: u64,
     /// 批量操作: the rows checked, the sidebar's and the folder page's.
     pub(crate) batch: Entity<crate::sidebar_batch::Batch>,
+    /// 标签: the sidebar's browse tree, search and note list (`browse.rs`).
+    pub(crate) browse: crate::browse::Browse,
+    pub(crate) browse_open: bool,
     /// The open confirmation dialog.
     pub confirm: Option<Confirm>,
     /// The dialog's focus while it is up, and where focus was before it
@@ -846,6 +849,8 @@ impl Workspace {
             versions_watched: None,
             synced_note_generation: 0,
             batch: cx.new(|_| crate::sidebar_batch::Batch::default()),
+            browse: Default::default(),
+            browse_open: false,
             confirm: None,
             confirm_focus: cx.focus_handle(),
             confirm_return: None,

@@ -43,12 +43,36 @@ impl Workspace {
         // out of the list, over the pages: where it would open there (tabs.rs)
         let out = { let s = self.sidebar.read(cx); s.drag.active.as_ref().is_some_and(|d| d.started && crate::shared_store::top_of_row(&d.id).is_none() && !s.list_scroll.bounds().contains(&at)) };
         self.tabs.doc_drop = if out { self.doc_drop_at(at, false) } else { None };
+        // Over the open note's body a dragged note becomes a doc link at the caret instead.
+        let caret = self.folder_link_target(cx, at).map(|(_, _, line)| line);
+        if caret.is_some() { self.tabs.doc_drop = None; }
+        self.sidebar.update(cx, |s, _| { if let Some(d) = &mut s.drag.active { d.link_caret = caret; } });
         cx.notify();
     }
 
-    /// The button up on a lifted row: over the pages, the row's page opens there (in a tab, or split
-    /// off by a pane's edge) and the row goes back where it was; otherwise it lands in the tree.
+    /// The note dragged over the open page's body: its entry, where the link lands and the caret's box.
+    fn folder_link_target(&self, cx: &App, at: Point<Pixels>) -> Option<(&crate::store::Entry, crate::editor::core::Pos, Bounds<Pixels>)> {
+        let d = self.sidebar.read(cx).drag.active.as_ref()?;
+        if !d.started || self.sidebar.read(cx).list_scroll.bounds().contains(&at) || self.view != crate::shell::View::Doc
+            || self.current.as_deref() == Some(d.id.as_str()) || self.batch.read(cx).on() { return None }
+        let (pos, line) = self.editor.as_ref()?.read(cx).sidebar_link_at(at)?;
+        let e = self.entries.iter().find(|e| e.id == d.id && e.meta.markdown && e.meta.folder.is_none() && e.note.is_none())?;
+        Some((e, pos, line))
+    }
+
+    /// The button up on a lifted row: over the note's body it drops a link there; over the pages,
+    /// the row's page opens there (in a tab, or split off by a pane's edge) and the row goes back
+    /// where it was; otherwise it lands in the tree.
     fn let_go_folder_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (at, caret) = { let s = self.sidebar.read(cx); s.drag.active.as_ref().filter(|d| d.started).map(|d| (d.at, d.link_caret.is_some())).unwrap_or((Point::default(), false)) };
+        // Over the body the tree move is cancelled even if the target vanished meanwhile.
+        if caret {
+            if let Some((e, pos, _)) = self.folder_link_target(cx, at) && let Some(ed) = &self.editor {
+                let link = crate::model::InlineDocLink { id: e.id.clone(), title: crate::l10n::display_title(&e.title).to_string() };
+                ed.update(cx, |ed, cx| ed.drop_sidebar_link(pos, link, window, cx));
+            }
+            return self.end_folder_drag(true, cx);
+        }
         let id = self.sidebar.read(cx).drag.active.as_ref().filter(|d| d.started).map(|d| d.id.clone());
         match (self.tabs.doc_drop.take(), id) {
             (Some(at), Some(id)) => { self.end_folder_drag(true, cx); self.open_dropped(vec![id], at, window, cx); }
@@ -308,6 +332,9 @@ impl Workspace {
                 .when(inside > 0, |g| g.child(div().flex_none().h(px(18.)).min_w(px(18.)).px(px(5.)).rounded(px(9.)).flex().items_center().justify_center()
                     .bg(Theme::sidebar_drop_slot()).text_size(px(11.)).text_color(Theme::sidebar_text()).font_weight(FontWeight::MEDIUM)
                     .opacity(a).child(inside.to_string()))));
+        }
+        if let Some(b) = self.sidebar.read(cx).drag.active.as_ref().and_then(|d| d.link_caret) {
+            layer = layer.child(div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).bg(Theme::primary()));
         }
         Some(deferred(layer.children(self.render_doc_drop(true, window))).with_priority(crate::design::layer::PAGE).into_any_element())
     }

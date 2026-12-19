@@ -137,6 +137,8 @@ pub(crate) struct Drag {
     pub(crate) original_index: usize,
     pub(crate) original_depth: usize,
     pub(crate) hover: Option<(String, Instant)>,
+    /// Where a dragged note would land in the open page's body (the 2px caret).
+    pub(crate) link_caret: Option<Bounds<Pixels>>,
     pub(crate) ghost: Spring,
     pub(crate) lift: Fade,
 }

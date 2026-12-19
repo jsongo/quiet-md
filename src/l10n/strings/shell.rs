@@ -405,4 +405,7 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("在后台标签页中打开", ["在背景分頁中開啟", "バックグラウンドのタブで開く", "백그라운드 탭에서 열기", "Ouvrir dans un onglet en arrière-plan", "Abrir en una pestaña en segundo plano", "فتح في علامة تبويب في الخلفية", "Arka plan sekmesinde aç", "Mở trong tab nền"]),
     ("⌘ + 点击 / 中键点击", ["⌘ + 點按 / 中鍵點按", "⌘ + クリック / 中クリック", "⌘ + 클릭 / 가운데 클릭", "⌘ + clic / clic du milieu", "⌘ + clic / clic central", "⌘ + نقرة / نقرة الزر الأوسط", "⌘ + tıklama / orta tıklama", "⌘ + nhấp / nhấp chuột giữa"]),
     ("在新标签页中打开搜索结果", ["在新分頁中開啟搜尋結果", "検索結果を新しいタブで開く", "검색 결과를 새 탭에서 열기", "Ouvrir le résultat dans un nouvel onglet", "Abrir el resultado en una pestaña nueva", "فتح نتيجة البحث في علامة تبويب جديدة", "Arama sonucunu yeni sekmede aç", "Mở kết quả tìm kiếm trong tab mới"]),
+    ("返回文档树", ["返回文件樹", "ドキュメントツリーに戻る", "문서 트리로 돌아가기", "Retour à l’arborescence", "Volver al árbol de documentos", "العودة إلى شجرة المستندات", "Belge ağacına dön", "Trở về cây tài liệu"]),
+    ("只看属性标签", ["只看屬性標籤", "プロパティのタグのみ", "속성 태그만 표시", "Tags des propriétés uniquement", "Solo etiquetas de propiedades", "وسوم الخصائص فقط", "Yalnızca özellik etiketleri", "Chỉ thẻ thuộc tính"]),
+    ("摘要", ["摘要", "概要", "요약", "Résumé", "Resumen", "ملخص", "Özet", "Tóm tắt"]),
 ];
