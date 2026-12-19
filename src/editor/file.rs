@@ -327,7 +327,7 @@ fn drop_link(p: &Path, dir: &Path, roots: &[PathBuf], reference: bool) -> std::i
     let dest = if note || reference { p.to_owned() } else { copy_drop(p, &dir.join("assets"))? };
     let link = if (!reference || note) && dir.components().next() == dest.components().next() {
         let slash = |s: &str| if cfg!(windows) { s.replace('\\', "/") } else { s.to_string() };
-        let rel = crate::store::relative(&slash(dir.to_str().ok_or(InvalidInput)?), &slash(dest.to_str().ok_or(InvalidInput)?));
+        let rel = fdl_core::paths::relative(&slash(dir.to_str().ok_or(InvalidInput)?), &slash(dest.to_str().ok_or(InvalidInput)?));
         let rel = rel.replace('%', "%25").replace('#', "%23").replace('?', "%3F").replace(':', "%3A").replace('\\', "%5C")
             .replace(' ', "%20").replace('(', "%28").replace(')', "%29").replace('<', "%3C").replace('>', "%3E");
         if rel.starts_with("www.") { format!("./{rel}") } else { rel }
@@ -1021,9 +1021,8 @@ impl Editor {
 
     /// Keep mixed Finder drops in order and insert the whole batch in one undo step.
     pub(super) fn drop_markdown_files(&mut self, paths: Vec<PathBuf>, target: Option<(BlockId, DropPlace)>, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let failed = crate::settings::tr("无法插入文件", "Could not insert file");
-        let Some(ws) = window.root::<crate::app::Workspace>().flatten() else { return self.toast(failed, cx) };
-        let store = ws.read(cx).store.clone();
+        let failed = crate::l10n::tr("无法插入文件", "Could not insert file");
+        let Some(store) = cx.try_global::<crate::shared_store::SharedStore>().cloned() else { return self.toast(failed, cx) };
         let doc_id = self.doc_id.clone();
         let Some(dir) = store.file_path(&doc_id).and_then(|p| p.parent().map(Path::to_owned)) else { return self.toast(failed, cx) };
         if self.read_only || !self.markdown { return self.toast(failed, cx) }
@@ -1267,7 +1266,7 @@ mod tests {
         let note = super::drop_link(&src, &dir, &[root.to_path_buf()], false).unwrap();
         assert_eq!(note.text.spans().next().unwrap().1.link.as_deref(), Some("../A%20B.MD"));
         let link = super::drop_link(&src, &dir, &[], true).unwrap();
-        assert_eq!(link.text.spans().next().unwrap().1.link.as_deref().and_then(crate::markdown::file_url), Some(src.clone()));
+        assert_eq!(link.text.spans().next().unwrap().1.link.as_deref().and_then(fdl_core::paths::file_url), Some(src.clone()));
         assert!(super::drop_link(&dir, &dir, &[], false).is_err());
         assert!(super::drop_link(&dir.join("missing"), &dir, &[], true).is_err());
         fs::write(dir.join("assets"), b"occupied").unwrap();
