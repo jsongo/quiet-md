@@ -3,6 +3,9 @@ name: Fork macOS build
 # A quick single-architecture .app for trying the fork. No dist LTO, DMG, release
 # signature, notarization, or upstream secrets. Pushes to main upload the zip to the
 # rolling `fork-latest` GitHub release, so the newest build is always one click away.
+# Each build is `-fork.<run number>` and signed with the fork minisign key (the secret
+# `FORK_MINISIGN_KEY` is the base64 of ~/.minisign/quiet-md-fork.key); the app updates
+# itself from `fork-latest/update-macos-arm64.json`.
 on:
   workflow_dispatch:
   push:
@@ -15,6 +18,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'build.rs'
+      - 'packaging/fork-update-key.pub'
 
 permissions:
   contents: write
@@ -35,16 +39,44 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
       CARGO_BUILD_JOBS: '4'
       QUIET_GOOGLE_DESKTOP_SECRET: ''
+      QUIET_MD_FORK: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set fork version
+        run: |
+          base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version="${base}-fork.${{ github.run_number }}"
+          echo "Fork version: $version"
+          BASE="$base" VERSION="$version" python3 - <<'PY'
+          import os, pathlib, re
+          base, version = os.environ["BASE"], os.environ["VERSION"]
+          for name in ("Cargo.toml", "crates/core/Cargo.toml", "crates/cli/Cargo.toml"):
+              p = pathlib.Path(name)
+              text, n = re.subn(r'(?m)^version = "' + re.escape(base) + r'"$', f'version = "{version}"', p.read_text(), count=1)
+              if n != 1:
+                  raise SystemExit(f"{name}: package version {base} not found")
+              p.write_text(text)
+          p = pathlib.Path("Cargo.lock")
+          text = p.read_text()
+          for crate in ("fdl_core", "quiet_cli", "quiet_md"):
+              text, n = re.subn(r'(\[\[package\]\]\nname = "' + crate + r'"\nversion = ")' + re.escape(base) + r'"', r'\g<1>' + version + '"', text)
+              if n != 1:
+                  raise SystemExit(f"Cargo.lock: {crate} version {base} not found")
+          p.write_text(text)
+          PY
+          cargo metadata --locked --no-deps >/dev/null
+          grep -n '^version = ' Cargo.toml | head -1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: fork-macos-quick
           cache-on-failure: true
           env-vars: MACOSX_DEPLOYMENT_TARGET
+      - name: Install minisign
+        run: command -v minisign >/dev/null || brew install minisign
       - name: Build single-architecture app
         run: |
           unset QUIET_GOOGLE_DESKTOP_SECRET NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
+          unset QUIET_MD_UPDATE_PUBKEY QUIET_MD_UPDATE_URL
           rustup target add aarch64-apple-darwin
           cargo build --profile quick --locked --target aarch64-apple-darwin -p quiet_md
           binary='target/aarch64-apple-darwin/quick/quiet_md'
@@ -78,15 +110,49 @@ jobs:
             lipo -info "$app/Contents/MacOS/quiet_md"
             [ "$(lipo -archs "$app/Contents/MacOS/quiet_md")" = arm64 ]
           fi
-          ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" dist-fork/quiet-md-fork-quick-macos-arm64.zip
-          shasum -a 256 dist-fork/quiet-md-fork-quick-macos-arm64.zip | tee dist-fork/quiet-md-fork-quick-macos-arm64.zip.sha256
-          ls -lh dist-fork/quiet-md-fork-quick-macos-arm64.zip
+          name="quiet-md-${version}-macos-arm64.zip"
+          ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "dist-fork/$name"
+          (cd dist-fork && shasum -a 256 "$name" | tee "$name.sha256")
+          ls -lh "dist-fork/$name"
+      - name: Sign update package and write manifest
+        env:
+          FORK_MINISIGN_KEY: ${{ secrets.FORK_MINISIGN_KEY }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          name="quiet-md-${version}-macos-arm64.zip"
+          if [ -z "${FORK_MINISIGN_KEY:-}" ]; then echo "FORK_MINISIGN_KEY secret is missing" >&2; exit 1; fi
+          key="$RUNNER_TEMP/quiet-md-fork.key"
+          export KEY_B64="$FORK_MINISIGN_KEY"
+          python3 - "$key" <<'PY'
+          import base64, os, sys
+          open(sys.argv[1], "wb").write(base64.b64decode(os.environ["KEY_B64"].strip()))
+          PY
+          chmod 600 "$key"
+          minisign -S -W -s "$key" -m "dist-fork/$name" -x "dist-fork/$name.minisig" -t "$name"
+          minisign -V -p packaging/fork-update-key.pub -m "dist-fork/$name" -x "dist-fork/$name.minisig"
+          VERSION="$version" python3 - <<'PY'
+          import json, os, pathlib
+          version = os.environ["VERSION"]
+          name = f"quiet-md-{version}-macos-arm64.zip"
+          dist = pathlib.Path("dist-fork")
+          manifest = {
+              "version": version,
+              "url": f"https://github.com/jsongo/quiet-md/releases/download/fork-latest/{name}",
+              "size": (dist / name).stat().st_size,
+              "signature": (dist / f"{name}.minisig").read_text(),
+          }
+          (dist / "update-macos-arm64.json").write_text(json.dumps(manifest, ensure_ascii=False) + "\n")
+          PY
+          cat dist-fork/update-macos-arm64.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: quiet-md-fork-macos-quick
           path: |
-            dist-fork/quiet-md-fork-quick-macos-arm64.zip
-            dist-fork/quiet-md-fork-quick-macos-arm64.zip.sha256
+            dist-fork/quiet-md-*-macos-arm64.zip
+            dist-fork/quiet-md-*-macos-arm64.zip.sha256
+            dist-fork/quiet-md-*-macos-arm64.zip.minisig
+            dist-fork/update-macos-arm64.json
           if-no-files-found: error
           retention-days: 14
       - name: Publish to the rolling fork release
@@ -104,11 +170,15 @@ jobs:
           - built: $(date -u +%Y-%m-%dT%H:%M:%SZ)
           - platform: macOS Apple Silicon (arm64), ad-hoc signed, unnotarized
 
-          Unzip \`quiet-md-fork-quick-macos-arm64.zip\` and open \`Quiet.app\`.
+          Unzip \`quiet-md-${version}-macos-arm64.zip\` and open \`Quiet.app\`. Once installed,
+          Settings › About › Check for updates updates it to newer fork builds signed by the
+          fork key (older quick builds must be replaced manually once).
           NOTES
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$title" --notes-file dist-fork/notes.md --latest \
-            dist-fork/quiet-md-fork-quick-macos-arm64.zip \
-            dist-fork/quiet-md-fork-quick-macos-arm64.zip.sha256
+            "dist-fork/quiet-md-${version}-macos-arm64.zip" \
+            "dist-fork/quiet-md-${version}-macos-arm64.zip.sha256" \
+            "dist-fork/quiet-md-${version}-macos-arm64.zip.minisig" \
+            dist-fork/update-macos-arm64.json
