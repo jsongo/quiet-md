@@ -167,4 +167,37 @@ mod tests {
         assert_eq!(index.rows("live", &HashSet::new())[0].path, "Music/Live");
         assert!(index.rows("root", &HashSet::new()).is_empty());
     }
+
+    /// 首版验收第 6 条：切换标签/搜索只查内存索引，不重新遍历磁盘，索引构建与查询够快。
+    #[test]
+    fn switching_tags_reads_memory_not_disk_and_stays_fast() {
+        let mut entries = vec![entry("folder", None, true, 0)];
+        for i in 0..5_000 {
+            let mut page = entry(&i.to_string(), Some("folder"), false, i);
+            page.tags = vec![format!("topic/{}", i % 50), "topic/shared".into()];
+            page.props = Some(format!("tags: [topic/prop-{}]", i % 20).into());
+            entries.push(page);
+        }
+        let entries = Entries::from(entries);
+        let started = std::time::Instant::now();
+        let index = BrowseIndex::new(&entries, false);
+        let build = started.elapsed();
+        let expanded = HashSet::from(["topic".to_owned()]);
+        let started = std::time::Instant::now();
+        for i in 0..200 {
+            let _ = index.rows("topic/shared", &expanded);
+            let _ = index.rows(&format!("topic/{i}"), &HashSet::new());
+            let _ = index.notes(&format!("topic/{}", i % 50));
+        }
+        let queries = started.elapsed();
+        assert_eq!(index.notes("topic").len(), 5_000);
+        assert!(build.as_secs_f64() < 1.0, "index build took {build:?}");
+        assert!(queries.as_secs_f64() < 1.0, "200 queries took {queries:?}");
+        // 属性标签模式复用同一份 entries：只是另一份内存索引，不回读磁盘。
+        let props = BrowseIndex::new(&entries, true);
+        assert_eq!(props.notes("topic").len(), 5_000);
+        assert_eq!(props.notes("topic/shared").len(), 0);
+        assert_eq!(props.notes("topic/prop-0").len(), 250);
+        assert_eq!(props.notes("topic/prop-0").first().map(String::as_str), Some("4980"));
+    }
 }
