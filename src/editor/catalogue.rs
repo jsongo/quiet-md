@@ -25,8 +25,10 @@ const UNFOLD: f32 = 236.5;
 const CAT_MIN: f32 = 88.;
 /// The measured width is rounded up to this step, so typing in a heading seldom changes the layout.
 const CAT_STEP: f32 = 20.;
-/// EDITOR_MIN_EXTRUDING_WIDTH: the narrowest full-width text column beside a pinned catalogue.
-const EDITOR_MIN: f32 = 520.;
+/// The narrowest text column an opened outline leaves beside it: the text steps aside for the
+/// list rather than being covered by it. Below this the outline gives up its own width, and a
+/// pane too narrow for both floats it over the text.
+const TEXT_MIN: f32 = 300.;
 /// RESPONSE_MAX.
 const RESPONSE_MAX: f32 = 265.;
 /// Catalogue padding-top; the pin row (PIN_HEIGHT 40) sits below it.
@@ -53,7 +55,7 @@ pub enum CatMode {
     Pinned(f32),
     /// Only the 展开目录 button.
     Unpinned,
-    /// The margin can't hold the opened list: it floats over the text as an opaque panel (飞书's narrow outline).
+    /// The pane holds neither the opened list nor a readable column beside it: the list floats over the text as an opaque panel (飞书's narrow outline).
     Forced,
 }
 
@@ -70,9 +72,11 @@ pub struct PageLayout {
 }
 
 /// `cat`: the outline's measured width, `None` when there's none to show.
-/// A centred column never moves for the outline: the outline sits in the
-/// left margin when it fits there and floats over the text otherwise. A
-/// full-width column (no `max`) narrows for it while it stays readable.
+/// The text steps aside for the opened outline: the list sits in the margin
+/// when it fits there, and the column moves over for it when it doesn't, so
+/// the list never covers the text. Only a pane too narrow for both floats it
+/// over. A full-width column (no `max`) always moves over: its margins are
+/// too small to hold a list.
 /// `right`: the outline's margin is the right one.
 pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool, right: bool) -> PageLayout {
     // A phone (iOS, narrow pane): the text takes the width, with the system's
@@ -90,14 +94,18 @@ pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool, rig
         return centered(CatMode::Unpinned);
     }
     let c = centered(CatMode::Pinned(w));
-    match max {
-        None if o - w - GAP - PAD >= EDITOR_MIN => {
-            let (ml, mr) = if right { (PAD, w + GAP) } else { (w + GAP, PAD) };
-            PageLayout { ml, mr, content: o - w - GAP - PAD, cat: CatMode::Pinned(w), right }
-        }
-        Some(_) if c.ml >= w + GAP => c,
-        _ => centered(CatMode::Forced),
+    if c.ml >= w + GAP {
+        return c;
     }
+    // The margin can't hold the list: the column moves over for it, and the list gives up its own
+    // width first, down to CAT_MIN, so the text keeps TEXT_MIN beside it. A pane that holds
+    // neither floats the list over the text.
+    let uw = w.min((o - GAP - c.ml - TEXT_MIN).max(CAT_MIN));
+    let (ml, mr) = if right { (c.ml, uw + GAP) } else { (uw + GAP, c.ml) };
+    if o - ml - mr < TEXT_MIN {
+        return centered(CatMode::Forced);
+    }
+    PageLayout { ml, mr, content: o - ml - mr, cat: CatMode::Pinned(uw), right }
 }
 
 /// An outline `w` wide (rows whole), clamped and rounded up to a step.
@@ -758,7 +766,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{CAT_MIN, CatMode, PageLayout, UNFOLD, cat_width, entries, page_layout};
+    use super::{CAT_MIN, CatMode, GAP, PageLayout, TEXT_MIN, UNFOLD, cat_width, entries, page_layout};
     use crate::model::*;
 
     #[test]
@@ -823,28 +831,55 @@ mod tests {
         let l = page_layout(1380., Some(820.), Some(140.), true, false);
         assert_eq!((l.ml, l.mr, l.cat), (280., 280., CatMode::Pinned(140.)));
         assert_eq!(page_layout(1380., Some(820.), Some(140.), false, false).ml, l.ml);
-        // a long outline in the same pane floats instead of pushing the column
-        let l = page_layout(1380., Some(820.), Some(236.5), true, false);
-        assert_eq!((l.ml, l.mr, l.cat), (280., 280., CatMode::Forced));
     }
 
     #[test]
-    fn narrow_panes_float_the_outline() {
-        for o in [500., 800., 1000., 1150.] {
+    fn narrow_panes_move_the_text_over_for_the_outline() {
+        // The margin can't hold the list: the column moves over, the list keeps its own width.
+        for o in [800., 1000., 1150.] {
             let l = page_layout(o, Some(820.), Some(140.), true, false);
-            assert_eq!(l.cat, CatMode::Forced, "{o}");
-            assert_eq!(l, page_layout(o, Some(820.), Some(140.), false, false).with_cat(CatMode::Forced));
+            assert_eq!(l.cat, CatMode::Pinned(140.), "{o}");
+            assert!(l.ml >= 140. + 52., "{o}: {l:?}");
+            assert_eq!(l.ml + l.content + l.mr, o, "{o}");
+        }
+        // Too narrow for both: only then does it float.
+        let l = page_layout(500., Some(820.), Some(140.), true, false);
+        assert_eq!(l.cat, CatMode::Forced);
+        assert_eq!(l, page_layout(500., Some(820.), Some(140.), false, false).with_cat(CatMode::Forced));
+    }
+
+    #[test]
+    fn the_list_gives_up_its_width_before_the_text_does() {
+        // A pane between: the list narrows so the column keeps TEXT_MIN beside it.
+        let l = page_layout(520., Some(820.), Some(UNFOLD), true, false);
+        assert!(matches!(l.cat, CatMode::Pinned(u) if u < UNFOLD), "{l:?}");
+        assert!(l.content >= TEXT_MIN, "{l:?}");
+        // A column whose margin holds the list never moves, whatever the pane's width.
+        let mut o = 400.;
+        while o < 2400. {
+            let (a, b) = (page_layout(o, Some(820.), Some(140.), true, false), page_layout(o, Some(820.), None, true, false));
+            if b.ml >= 140. + GAP {
+                assert_eq!((a.ml, a.mr), (b.ml, b.mr), "{o}");
+            }
+            o += 0.5;
         }
     }
 
     #[test]
-    fn the_column_never_jumps_while_resizing() {
-        // A centred column's margins follow the pane alone, whatever the outline does.
+    fn the_text_is_never_covered_by_the_list() {
+        // Whatever the pane and the list's width, a pinned list ends GAP short of the column.
         let mut o = 400.;
         while o < 2400. {
             for w in [CAT_MIN, 180., UNFOLD] {
-                let (a, b) = (page_layout(o, Some(820.), Some(w), true, false), page_layout(o, Some(820.), None, true, false));
-                assert_eq!((a.ml, a.mr), (b.ml, b.mr));
+                for right in [false, true] {
+                    let l = page_layout(o, Some(820.), Some(w), true, right);
+                    if let CatMode::Pinned(u) = l.cat {
+                        let side = if right { l.mr } else { l.ml };
+                        assert!(side >= u + GAP, "{o} {w} {right}: {l:?}");
+                        assert!(l.content >= TEXT_MIN, "{o} {w} {right}: {l:?}");
+                        assert_eq!(l.ml + l.content + l.mr, o, "{o} {w} {right}: {l:?}");
+                    }
+                }
             }
             o += 0.5;
         }
@@ -859,8 +894,12 @@ mod tests {
                 let o = phys / scale - 280.;
                 for (max, w) in [(820., 140.), (1020., 236.5)] {
                     let l = page_layout(o, Some(max), Some(w), true, false);
-                    assert!((l.ml - l.mr).abs() < 1e-3, "{scale} {phys}: {l:?}");
-                    assert!(matches!(l.cat, CatMode::Pinned(x) if x == w) || l.cat == CatMode::Forced, "{scale} {phys}: {l:?}");
+                    let c = page_layout(o, Some(max), None, true, false);
+                    assert!((c.ml - c.mr).abs() < 1e-3, "{scale} {phys}: {c:?}");
+                    if c.ml >= w + 52. {
+                        assert!((l.ml - l.mr).abs() < 1e-3, "{scale} {phys}: {l:?}");
+                        assert_eq!(l.cat, CatMode::Pinned(w), "{scale} {phys}: {l:?}");
+                    }
                 }
             }
         }
@@ -870,7 +909,7 @@ mod tests {
     fn full_width_narrows_for_the_outline_while_readable() {
         let l = page_layout(1200., None, Some(160.), true, false);
         assert_eq!((l.ml, l.mr, l.cat), (212., 66., CatMode::Pinned(160.)));
-        assert_eq!(page_layout(700., None, Some(160.), true, false).cat, CatMode::Forced);
+        assert_eq!(page_layout(500., None, Some(160.), true, false).cat, CatMode::Forced);
     }
 
     #[test]
@@ -881,7 +920,7 @@ mod tests {
         assert_eq!(cat_width(400.), UNFOLD);
     }
 
-    /// #518: on the right, a full-width column gives up its right margin instead; a centred one stays.
+    /// #518: on the right, the column gives up its right margin instead of its left.
     #[test]
     fn the_outline_can_sit_on_the_right() {
         let l = page_layout(1200., None, Some(160.), true, true);
