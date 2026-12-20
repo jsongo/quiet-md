@@ -76,6 +76,7 @@ pub mod spell;
 pub mod store;
 pub mod sync_base;
 pub mod table;
+pub mod tags;
 pub mod table_model;
 pub mod template;
 pub mod time;
