@@ -1,8 +1,9 @@
 name: Fork macOS build
 
-# A quick single-architecture .app for trying the fork. No dist LTO, DMG, release
-# signature, notarization, or upstream secrets. Pushes to main upload the zip to the
-# rolling `fork-latest` GitHub release, so the newest build is always one click away.
+# A quick single-architecture .app for trying the fork. No dist LTO, upstream release
+# signature, notarization, or upstream secrets. Pushes to main upload the zip and a
+# plain DMG to the rolling `fork-latest` GitHub release, so the newest build is always
+# one click away.
 # Each build is `-fork.<run number>` and signed with the fork minisign key (the secret
 # `FORK_MINISIGN_KEY` is the base64 of ~/.minisign/quiet-md-fork.key); the app updates
 # itself from `fork-latest/update-macos-arm64.json`.
@@ -95,13 +96,21 @@ jobs:
           cp "$binary" "$app/Contents/MacOS/"
           ln -s quiet_md "$app/Contents/MacOS/quiet"
           cp assets/branding/app-icon.png "$app/Contents/Resources/app-icon.png"
-          cp assets/branding/app-icon.png "$app/Contents/Resources/AppIcon.icns"
+          icons="$RUNNER_TEMP/AppIcon.iconset"
+          mkdir -p "$icons"
+          for size in 16 32 128 256 512; do
+            sips -z "$size" "$size" assets/branding/app-icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
+            double=$((size * 2))
+            sips -z "$double" "$double" assets/branding/app-icon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
           cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "version=$version"
           /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string quiet_md' \
             -c 'Add :CFBundleIdentifier string com.s1dashu.quietmd.quick' \
             -c 'Add :CFBundleName string Quiet' \
+            -c 'Add :CFBundleIconFile string AppIcon' \
             -c 'Add :CFBundlePackageType string APPL' \
             -c "Add :CFBundleShortVersionString string $version" \
             -c "Add :CFBundleVersion string $version" \
@@ -123,6 +132,13 @@ jobs:
           ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "dist-fork/$name"
           (cd dist-fork && shasum -a 256 "$name" | tee "$name.sha256")
           ls -lh "dist-fork/$name"
+          dmg="dist-fork/quiet-md-${version}-macos-arm64.dmg"
+          SIGNING_IDENTITY=- scripts/make-dmg.sh "$app" "$dmg"
+          codesign --force --sign - "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+          hdiutil verify -quiet "$dmg"
+          (cd dist-fork && shasum -a 256 "$(basename "$dmg")" | tee "$(basename "$dmg").sha256")
+          ls -lh "$dmg"
       - name: Sign update package and write manifest
         env:
           FORK_MINISIGN_KEY: ${{ secrets.FORK_MINISIGN_KEY }}
@@ -161,6 +177,8 @@ jobs:
             dist-fork/quiet-md-*-macos-arm64.zip
             dist-fork/quiet-md-*-macos-arm64.zip.sha256
             dist-fork/quiet-md-*-macos-arm64.zip.minisig
+            dist-fork/quiet-md-*-macos-arm64.dmg
+            dist-fork/quiet-md-*-macos-arm64.dmg.sha256
             dist-fork/update-macos-arm64.json
           if-no-files-found: error
           retention-days: 14
@@ -179,7 +197,7 @@ jobs:
           - built: $(date -u +%Y-%m-%dT%H:%M:%SZ)
           - platform: macOS Apple Silicon (arm64), ad-hoc signed, unnotarized
 
-          Unzip \`quiet-md-${version}-macos-arm64.zip\` and open \`Quiet.app\`. Once installed,
+          Open \`quiet-md-${version}-macos-arm64.dmg\` (or unzip the zip) and drag \`Quiet.app\` to Applications. Once installed,
           Settings › About › Check for updates updates it to newer fork builds signed by the
           fork key (older quick builds must be replaced manually once).
           NOTES
@@ -190,4 +208,6 @@ jobs:
             "dist-fork/quiet-md-${version}-macos-arm64.zip" \
             "dist-fork/quiet-md-${version}-macos-arm64.zip.sha256" \
             "dist-fork/quiet-md-${version}-macos-arm64.zip.minisig" \
+            "dist-fork/quiet-md-${version}-macos-arm64.dmg" \
+            "dist-fork/quiet-md-${version}-macos-arm64.dmg.sha256" \
             dist-fork/update-macos-arm64.json
