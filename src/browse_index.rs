@@ -197,5 +197,7 @@ mod tests {
         let props = BrowseIndex::new(&entries, true);
         assert_eq!(props.notes("topic").len(), 5_000);
         assert_eq!(props.notes("topic/shared").len(), 0);
+        assert_eq!(props.notes("topic/prop-0").len(), 250);
+        assert_eq!(props.notes("topic/prop-0").first().map(String::as_str), Some("4980"));
     }
 }
