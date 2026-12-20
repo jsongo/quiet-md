@@ -97,7 +97,7 @@ impl Sidebar {
         self.drag.active = Some(Drag {
             id: id.to_string(), start: at, at, offset: at - origin, started: false, excluded,
             index, depth: rows[index].depth, initial_depth: rows[index].depth, parent: rows[index].entry.meta.parent.clone(),
-            original_index: index, original_depth: rows[index].depth, hover: None,
+            original_index: index, original_depth: rows[index].depth, hover: None, link_caret: None,
             ghost: Spring::new([f32::from(origin.x), f32::from(origin.y), s.p[2]]), lift: Fade::new(0., 520., 24.),
         });
     }

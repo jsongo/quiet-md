@@ -11,7 +11,8 @@ use gpui::{div, linear_color_stop, linear_gradient, px, relative, AnyElement, Cl
 use crate::design::{Button, ButtonSize, Card};
 use crate::theme::Theme;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// A fork build shares its base release's notes: no new card for every -fork.N run.
+fn version() -> &'static str { crate::releases::notes_version(env!("CARGO_PKG_VERSION")) }
 
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// The library just moved to real folders: (documents, folders), until the card is closed.
@@ -65,10 +66,11 @@ fn clause(s: &'static str) -> &'static str {
 /// Records this version either way, so it shows only once.
 pub fn startup(existed: bool) {
     let mut p = crate::prefs::prefs();
-    if p.seen_version == VERSION { return }
-    let upgraded = existed && (p.seen_version.is_empty() || crate::update::newer(VERSION, &p.seen_version));
+    let v = version();
+    if p.seen_version == v { return }
+    let upgraded = existed && (p.seen_version.is_empty() || crate::update::newer(v, &p.seen_version));
     PENDING.store(upgraded && notes().is_some(), Ordering::Relaxed);
-    p.seen_version = VERSION.into();
+    p.seen_version = v.into();
     if let Err(e) = crate::prefs::save(&p) { log::warn!("changelog: {e:#}"); }
 }
 
@@ -80,7 +82,7 @@ pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_
     let notes = notes().filter(|_| PENDING.load(Ordering::Relaxed));
     let moved = *MIGRATED.lock().unwrap();
     if notes.is_none() && moved.is_none() { return None }
-    let title: String = if notes.is_some() { crate::localized_format!("已更新到 {}", "Updated to {}", VERSION) } else { crate::l10n::tr("文档库已改为真实文件夹", "Your library now uses real folders").into() };
+    let title: String = if notes.is_some() { crate::localized_format!("已更新到 {}", "Updated to {}", version()) } else { crate::l10n::tr("文档库已改为真实文件夹", "Your library now uses real folders").into() };
     // the notes are the card's body: in the dark `muted-foreground` (#a3a3a3, about 6:1 on the card)
     // rather than the caption grey, which sank to 3.7:1 there
     let body = if crate::theme::dark() { crate::design::color::muted_foreground() } else { Theme::text_caption() };

@@ -1,0 +1,52 @@
+name: Fork Android build
+
+# Build an installable test APK for jsongo's fork without the upstream secrets.
+# This is a debug-signed package, not an auto-updating release. Builds only on manual dispatch.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-android-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Android arm64 test APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android toolchain
+        run: |
+          sudo apt-get update && sudo apt-get install -y zsh
+          rustup target add aarch64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" "platforms;android-36" "build-tools;36.0.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-android
+          cache-on-failure: true
+      - name: Build Rust library
+        run: CARGO_BUILD_JOBS=4 packaging/android/build-rust.sh
+      - name: Build APK and verify signature
+        run: |
+          cd packaging/android
+          ./gradlew --no-daemon -q assembleDebug
+          f=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$f"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$f"
+          sha256sum "$f"
+          ls -lh "$f"
+      - name: Upload test APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quiet-md-fork-android-debug
+          path: packaging/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

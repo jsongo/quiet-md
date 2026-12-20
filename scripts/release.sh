@@ -58,7 +58,12 @@ cp "$binary" "$app/Contents/MacOS/"
 # a relative link, so it survives the bundle being moved, and links made to it (设置 › Agent's
 # ~/.local/bin/quiet, Homebrew's) keep working.
 ln -s quiet_md "$app/Contents/MacOS/quiet"
-"$app/Contents/MacOS/quiet" --version | grep -q '^quiet ' || { echo "Contents/MacOS/quiet does not run as the command line" >&2; exit 1; }
+if [ "$(uname -m)" = "$arch" ]; then
+  "$app/Contents/MacOS/quiet" --version | grep -q '^quiet ' || { echo "Contents/MacOS/quiet does not run as the command line" >&2; exit 1; }
+else
+  # Cross-compiled package (Apple Silicon on an Intel runner): the binary cannot run here.
+  echo "Skipping the command-line run of the $arch package on $(uname -m)."
+fi
 # Kept beside the package, not in it: resolves the addresses a panic logs
 # (`atos -o <dSYM> -l <base> <addresses>`) and crash reports, matched by UUID.
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$binary.dSYM/" "$out/dSYM-quiet-md-$version-macos-$arch.zip"

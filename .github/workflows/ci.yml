@@ -3,6 +3,7 @@ name: CI
 # Pushes to main run only the quick job (clippy for Linux, the Windows cfg and the web build, a few
 # minutes). The full jobs (tests, packages, self-tests on macOS, Windows and Linux)
 # run on pull requests, every night and on workflow_dispatch (run it before a release).
+# On the jsongo/quiet-md fork only the macOS validation job runs; the other platforms are skipped.
 on:
   push:
     # check/*: a branch pushed there gets the quick job alone, to lint the other systems before it goes to main.
@@ -32,13 +33,14 @@ jobs:
   quick:
     # GitHub appends the matrix values: "quick (Linux clippy, …)"; a skipped run shows just "quick".
     name: quick
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository != 'jsongo/quiet-md'
     runs-on: ${{ matrix.os || 'ubuntu-22.04' }}
     timeout-minutes: 30
     # The iOS entry needs a macOS runner, which GitHub sometimes can't give ("not acquired by Runner … capacity",
     # three pushes in a row on 12-15): that is no failure of the code, so it doesn't turn main red. Its result still
-    # shows here when it runs, and the nightly macOS job checks the same target in full.
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
+    # shows here when it runs, and the nightly macOS job checks the same target in full. It runs on the Intel
+    # runner, which starts at once; macos-15 (Apple Silicon) sat queued for hours on 12-17.
+    continue-on-error: ${{ matrix.os == 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +61,7 @@ jobs:
           # need Xcode's iOS SDK, so this one runs on macOS; it only lints, no app is built.
           - name: iOS clippy
             target: aarch64-apple-ios-sim
-            os: macos-15
+            os: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -130,7 +132,10 @@ jobs:
     needs: gate
     if: needs.gate.outputs.full == 'true'
     # Exercise AppKit and Metal on macOS; Windows checks run separately.
-    runs-on: macos-15
+    # macos-15 (Apple Silicon) is often not handed out ("not acquired by Runner … capacity",
+    # 12-17); macos-15-intel starts at once. Tests run natively on Intel, and the Apple
+    # Silicon package cross-compiles (MACOS_TARGET) as Intel's already did on Apple Silicon.
+    runs-on: macos-15-intel
     # Packaging is two fat-LTO `dist` builds (Apple Silicon, then Intel), close to an hour each since
     # 2026-12-06 (the codebase grew); with the tests that is about 2.5 hours, and 90 / 120 cut it off.
     timeout-minutes: 180
@@ -158,7 +163,7 @@ jobs:
         if: steps.filter.outputs.skip != 'true'
         run: |
           rustup component add clippy
-          rustup target add x86_64-apple-darwin aarch64-apple-ios-sim
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin aarch64-apple-ios-sim
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.filter.outputs.skip != 'true'
@@ -188,38 +193,36 @@ jobs:
           FDL_FUZZ_SEEDS: "200"
         run: cargo test --release --locked -p fdl_core devices_converge_through_a_bad_network
 
-      # Both packages share this ARM runner; do not allocate a second Mac job.
+      # Both packages share this Intel runner; do not allocate a second Mac job.
       # Ad-hoc CI packages are for validation, not public distribution.
-      - name: Package Apple Silicon
-        if: steps.filter.outputs.skip != 'true'
-        env:
-          SIGNING_IDENTITY: '-'
-        run: scripts/release.sh
-
-      - name: Cross-compile and package Intel
+      - name: Package Intel
         if: steps.filter.outputs.skip != 'true'
         env:
           SIGNING_IDENTITY: '-'
           MACOS_TARGET: x86_64-apple-darwin
         run: scripts/release.sh
 
-      - name: Test Intel update validation under Rosetta
+      - name: Cross-compile and package Apple Silicon
         if: steps.filter.outputs.skip != 'true'
-        run: |
-          sudo softwareupdate --install-rosetta --agree-to-license
-          cargo test --release --locked --no-fail-fast --target x86_64-apple-darwin --bin quiet_md update::tests
+        env:
+          SIGNING_IDENTITY: '-'
+          MACOS_TARGET: aarch64-apple-darwin
+        run: scripts/release.sh
+
+      - name: Test update validation
+        if: steps.filter.outputs.skip != 'true'
+        run: cargo test --release --locked --no-fail-fast --bin quiet_md update::tests
 
       # The packages as shipped, end to end (src/selftest.rs): unpacked into a
       # path with spaces and CJK, each runs its built-in scenarios on a
-      # temporary library; Intel runs under Rosetta.
-      - name: Release self-test of both packages
+      # temporary library. Only the package matching this runner's architecture
+      # runs: a cross-compiled one (the other arch) cannot start here, and its
+      # binary is verified with lipo in scripts/release.sh.
+      - name: Release self-test of the package for this runner
         if: steps.filter.outputs.skip != 'true'
         run: |
-          status=0
-          for arch in arm64 x86_64; do
-            scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-$arch-unsigned.zip "self-test/macos-$arch" || status=1
-          done
-          exit $status
+          if [ "$(uname -m)" = x86_64 ]; then arch=x86_64; else arch=arm64; fi
+          scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-$arch-unsigned.zip "self-test/macos-$arch"
 
       - name: Upload self-test reports
         if: always() && steps.filter.outputs.skip != 'true'
@@ -246,7 +249,7 @@ jobs:
   windows-build:
     name: Windows x64 build
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: windows-2022
     timeout-minutes: 75
     steps:
@@ -331,7 +334,7 @@ jobs:
   linux-build:
     name: Linux x64 build + checks
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     # The AppImage shipped with a release comes from this job: build Google sign-in's desktop secret in (signin.rs).
@@ -438,7 +441,7 @@ jobs:
   web-panel:
     name: Web build (agent panel)
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -474,7 +477,7 @@ jobs:
   android-build:
     name: Android build
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Google sign-in's browser fallback (signin.rs), as the Linux job builds it in.

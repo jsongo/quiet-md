@@ -163,23 +163,37 @@ mod tests {
         b.check(&m, None, grammar).into_iter().map(|i| (s[i.range].to_string(), i.kind, i.detail, i.guesses)).collect()
     }
 
+    /// The spell server starts on first use and can time out while it loads
+    /// ("NSSpellServer dataFromCheckingString timed out", seen on a busy CI Intel
+    /// runner); ask again until it answers, as the next check in the editor would.
+    fn eventually<T>(mut f: impl FnMut() -> T, ok: impl Fn(&T) -> bool) -> T {
+        let mut v = f();
+        for _ in 0..20 {
+            if ok(&v) { break }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            v = f();
+        }
+        v
+    }
+
     #[test]
     fn the_system_checker_flags_misspellings_and_offers_guesses() {
         let Some(b) = Mac::new() else { return };
         // from a background thread, as the editor calls it
         std::thread::spawn(move || {
-            assert!(b.languages().iter().any(|l| l.starts_with("en")));
-            let f = flagged(&b, "Teh quick brwn fox 今天很好 jumps", false);
+            let langs = eventually(|| b.languages(), |l| l.iter().any(|l| l.starts_with("en")));
+            assert!(langs.iter().any(|l| l.starts_with("en")));
+            let f = eventually(|| flagged(&b, "Teh quick brwn fox 今天很好 jumps", false), |f| !f.is_empty());
             let words: Vec<&str> = f.iter().map(|x| x.0.as_str()).collect();
             assert!(words.contains(&"Teh") && words.contains(&"brwn"), "{f:?}");
             assert!(!words.iter().any(|w| w.contains('今')));
             let s = "中文 recieve";
             let r = s.find("recieve").unwrap();
-            let g = b.guesses(s, r..r + 7, None);
+            let g = eventually(|| b.guesses(s, r..r + 7, None), |g| !g.is_empty());
             assert!(g.iter().any(|g| g == "receive"), "{g:?}");
             // grammar, with the language left to the system (which issue it names varies by macOS:
             // "has" → "have" on one, "a" → "an" on another)
-            let gr = flagged(&b, "I has a apple. 我有一个苹果。", true);
+            let gr = eventually(|| flagged(&b, "I has a apple. 我有一个苹果。", true), |gr| !gr.is_empty());
             assert!(gr.iter().any(|(w, k, d, g)| ["has", "a"].contains(&w.as_str()) && *k == Kind::Grammar && !d.is_empty() && !g.is_empty()), "{gr:?}");
         }).join().unwrap();
     }

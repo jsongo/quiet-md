@@ -59,11 +59,22 @@ use std::process::Command;
 pub struct Host { pub quit: fn(&mut App), pub main_window: fn(&App) -> Option<AnyWindowHandle> }
 pub static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
 
-const BASE: &str = "https://download.quiet.md/latest";
+/// This build updates from the fork's rolling release (`fork-latest` in
+/// jsongo/quiet-md) with the fork's own minisign key, not from quiet.md.
+pub(crate) const FORK: bool = cfg!(fork);
+const UPSTREAM_BASE: &str = "https://download.quiet.md/latest";
+const UPSTREAM_PACKAGES: &str = "https://download.quiet.md/";
+const FORK_BASE: &str = "https://github.com/jsongo/quiet-md/releases/download/fork-latest";
+const FORK_PACKAGES: &str = "https://github.com/jsongo/quiet-md/releases/download/fork-latest/";
+const FORK_WEBSITE: &str = "https://github.com/jsongo/quiet-md/releases/tag/fork-latest";
+const BASE: &str = if FORK { FORK_BASE } else { UPSTREAM_BASE };
 /// Where every package lives (`v<version>/<name>`); a manifest naming any
 /// other host is refused.
-const PACKAGES: &str = "https://download.quiet.md/";
-const KEY: &str = match option_env!("QUIET_MD_UPDATE_PUBKEY") { Some(k) => k, None => include_str!("../packaging/update-key.pub") };
+const PACKAGES: &str = if FORK { FORK_PACKAGES } else { UPSTREAM_PACKAGES };
+const KEY: &str = match option_env!("QUIET_MD_UPDATE_PUBKEY") {
+    Some(k) => k,
+    None => if FORK { include_str!("../packaging/fork-update-key.pub") } else { include_str!("../packaging/update-key.pub") },
+};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 pub struct Manifest {
@@ -159,13 +170,15 @@ pub fn init(cx: &mut App) {
     #[cfg(target_os = "windows")]
     std::thread::spawn(tidy_moved_aside);
     // The policy, while 自动检查更新 is on (#771): soon after launch, then whenever it is due.
-    cx.spawn(async |cx| {
-        cx.background_executor().timer(Duration::from_secs(3)).await;
-        loop {
-            cx.update(|cx| if policy_due(cx) { check_policy(cx) });
-            cx.background_executor().timer(LOOK_EVERY).await;
-        }
-    }).detach();
+    if !FORK {
+        cx.spawn(async |cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            loop {
+                cx.update(|cx| if policy_due(cx) { check_policy(cx) });
+                cx.background_executor().timer(LOOK_EVERY).await;
+            }
+        }).detach();
+    }
 }
 
 /// The wall clock moved this much over one look's timer: the computer slept in between.
@@ -341,7 +354,7 @@ pub fn install(cx: &mut App) {
 }
 
 /// Where a copy that cannot update itself gets the new version.
-const WEBSITE: &str = "https://quiet.md";
+const WEBSITE: &str = if FORK { FORK_WEBSITE } else { "https://quiet.md" };
 
 /// A package is ready: a toast says so once per version (立即重启 / 稍后), in the window in front.
 /// Not over a required update's banner, which already asks.
@@ -373,7 +386,7 @@ pub fn rollback_state(cx: &App) -> RollbackState { cx.try_global::<RollbackState
 
 /// This copy can put another version in its place (an installed, release-signed build): else
 /// 更新日志 offers the version's download page instead.
-pub fn can_replace_itself() -> bool { supported() }
+pub fn can_replace_itself() -> bool { supported() && !FORK }
 
 /// Where `version`'s packages are: `v<version>/` beside `latest/` (a test server's too).
 fn release_base(version: &str) -> String {
@@ -390,7 +403,7 @@ fn release_manifest(version: &str) -> Result<Manifest, String> {
     let size = head.lines().rev().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<u64>().ok())).unwrap_or(0);
     let signature = String::from_utf8(curl(&["--max-time", "20", &format!("{url}.minisig")])?).map_err(|e| e.to_string())?;
     let m = Manifest { version: version.to_string(), url, size, signature };
-    validate(&m, platform, override_url().is_some())?;
+    validate_with(&m, platform, override_url().is_some(), FORK)?;
     Ok(m)
 }
 
@@ -638,6 +651,8 @@ fn offers(manifest: &Manifest, min: &str) -> bool { !newer(min, &manifest.versio
 fn policy_cache() -> PathBuf { updates_dir().with_file_name("policy.json") }
 
 fn fetch_required() -> Result<Required, Error> {
+    // The fork's rolling release has no policy endpoint (nor 日活 ping).
+    if FORK { return Ok(Required::None) }
     if !supported() { return Err(Error::Unsupported) }
     let platform = platform().unwrap();
     let key = public_key().ok_or(Error::Unsupported)?;
@@ -698,18 +713,22 @@ fn public_key() -> Option<minisign_verify::PublicKey> {
 
 /// `a` is a later version than `b` (dotted numbers; a missing part is 0; a
 /// `-rc.1` suffix comes before the release it leads up to, and two candidates
-/// of the same release do not replace each other).
+/// of the same release do not replace each other; a fork build's `-fork.N`
+/// comes after its base release, with N compared numerically).
 pub(crate) fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Option<(Vec<u64>, bool)> {
+    let parts = |v: &str| -> Option<(Vec<u64>, u8, u64)> {
         let (numbers, suffix) = v.split_once('-').unwrap_or((v, ""));
         let numbers = numbers.split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u64>>>()?;
-        Some((numbers, suffix.is_empty()))
+        let (rank, n) = if suffix.is_empty() { (1, 0) }
+            else if let Some(n) = suffix.strip_prefix("fork.") { (2, n.parse().ok()?) }
+            else { (0, 0) };
+        Some((numbers, rank, n))
     };
-    let (Some((mut a, a_released)), Some((mut b, b_released))) = (parts(a), parts(b)) else { return false };
+    let (Some((mut a, a_rank, a_n)), Some((mut b, b_rank, b_n))) = (parts(a), parts(b)) else { return false };
     let n = a.len().max(b.len());
     a.resize(n, 0);
     b.resize(n, 0);
-    (a, a_released) > (b, b_released)
+    (a, a_rank, a_n) > (b, b_rank, b_n)
 }
 
 /// This copy can replace itself: an installed, release-signed build. On macOS
@@ -726,7 +745,7 @@ fn supported() -> bool {
         // The updater probes this on a background thread at startup; the changelog asks while
         // drawing each rollback row. Don't run codesign again on every scroll frame.
         static RELEASE_SIGNED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *RELEASE_SIGNED.get_or_init(|| app_bundle().is_some_and(|app| team(&app).is_some() && developer_id(&app)))
+        *RELEASE_SIGNED.get_or_init(|| app_bundle().is_some_and(|app| if FORK { true } else { team(&app).is_some() && developer_id(&app) }))
     }
     #[cfg(target_os = "windows")]
     { std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").is_file())).unwrap_or(false) }
@@ -749,17 +768,26 @@ fn read_manifest(platform: &str) -> Result<Manifest, String> {
     // Past any cache: an older manifest would point at an older package.
     let body = curl(&[NO_CACHE, &["--max-time", "20", &url]].concat())?;
     let m: Manifest = serde_json::from_slice(&body).map_err(|e| format!("{}: {e}", crate::l10n::tr("更新信息无法识别", "Unrecognised update information")))?;
-    validate(&m, platform, override_url().is_some())?;
+    validate_with(&m, platform, override_url().is_some(), FORK)?;
     Ok(m)
 }
 
-/// The manifest names this platform's package for its version, over HTTPS,
-/// with a signature for that very file.
+/// The upstream manifest rules (tests); builds pass their channel's `fork`.
+#[cfg(test)]
 fn validate(m: &Manifest, platform: &str, testing: bool) -> Result<(), String> {
+    validate_with(m, platform, testing, false)
+}
+
+fn validate_with(m: &Manifest, platform: &str, testing: bool, fork: bool) -> Result<(), String> {
     let name = package_name(&m.version, platform);
     let bad = |what: &str| Err(format!("{}: {what}", crate::l10n::tr("更新信息无效", "Invalid update information")));
-    if m.version.split('.').any(|p| p.parse::<u64>().is_err()) { return bad("version") }
-    if !(m.url.starts_with(PACKAGES) || testing) || !m.url.ends_with(&format!("/{name}")) { return bad("url") }
+    let (numbers, suffix) = m.version.split_once('-').unwrap_or((&m.version, ""));
+    let suffix_ok = if suffix.is_empty() { !fork || testing }
+        else if fork { suffix.strip_prefix("fork.").is_some_and(|n| n.parse::<u64>().is_ok()) }
+        else { false };
+    if numbers.split('.').any(|p| p.parse::<u64>().is_err()) || !suffix_ok { return bad("version") }
+    let packages = if fork { FORK_PACKAGES } else { UPSTREAM_PACKAGES };
+    if !(m.url.starts_with(packages) || testing) || !m.url.ends_with(&format!("/{name}")) { return bad("url") }
     if m.size == 0 || m.size > 1 << 30 { return bad("size") }
     match minisign_verify::Signature::decode(&m.signature) { Ok(sig) if sig.trusted_comment() == name => Ok(()), _ => bad("signature") }
 }
@@ -824,7 +852,7 @@ fn stage(m: &Manifest, download: bool) -> Result<PathBuf, String> {
             run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).map_err(|_| failed("codesign"))?;
             // Signed by the same team as this copy (unsigned only against unsigned, when testing).
             let mine = app_bundle().and_then(|a| team(&a));
-            if team(&app) != mine || mine.is_none() && override_url().is_none() { return Err(failed("team")) }
+            if team(&app) != mine || mine.is_none() && override_url().is_none() && !FORK { return Err(failed("team")) }
             warm(&app.join("Contents/MacOS/quiet_md"));
             Ok(app)
         })();
@@ -915,7 +943,7 @@ fn stage_package(m: &Manifest, dir: &Path, name: &str, key: &minisign_verify::Pu
 fn staged() -> Option<(Manifest, PathBuf)> {
     let platform = platform()?;
     let m = newest_staged(&updates_dir(), env!("CARGO_PKG_VERSION"))?;
-    validate(&m, platform, override_url().is_some()).ok()?;
+    validate_with(&m, platform, override_url().is_some(), FORK).ok()?;
     stage(&m, false).ok().map(|path| (m, path))
 }
 
@@ -1465,7 +1493,7 @@ mod tests {
         assert_eq!(active_flags(Some(wed + 5), wed), "dwm");
     }
 
-    use super::{backoff, drop_newer, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy};
+    use super::{backoff, drop_newer, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, validate_with, verified, verify_policy, Manifest, Policy};
     use std::time::Duration;
 
     #[test]
@@ -1484,6 +1512,13 @@ mod tests {
         assert!(!newer("0.1.15-rc.2", "0.1.15-rc.1"));
         assert!(newer("0.1.15", "0.1.15-rc.1"));
         assert!(!newer("0.1.15-rc.1", "0.1.15"));
+        // A fork build comes after its base release, and fork numbers count in order.
+        assert!(newer("0.2.13-fork.1", "0.2.13"));
+        assert!(!newer("0.2.13", "0.2.13-fork.1"));
+        assert!(newer("0.2.13-fork.10", "0.2.13-fork.2"));
+        assert!(!newer("0.2.13-fork.2", "0.2.13-fork.2"));
+        assert!(newer("0.2.14", "0.2.13-fork.99"));
+        assert!(!newer("0.2.13-fork.99", "0.2.14"));
     }
 
     // A throwaway key (not the release key) and its signature of b"quiet.md" as quiet-md-0.2.0-macos-arm64.zip.
@@ -1497,6 +1532,22 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
     fn manifest(version: &str, url: &str, comment: &str) -> Manifest {
         let signature = TEST_SIG.replace("trusted comment: quiet-md-0.2.0-macos-arm64.zip", &format!("trusted comment: {comment}"));
         Manifest { version: version.into(), url: url.into(), size: 8, signature }
+    }
+
+    // The fork release key and a sample it signed (b"quiet.md").
+    const FORK_KEY: &str = include_str!("../packaging/fork-update-key.pub");
+    const FORK_SIG: &str = "untrusted comment: signature from minisign secret key
+RUQaudR37ptbIk+t64OpNf2WgF0jXsg6u9rDOybfRPiYkEdk4fgg0a27dhZXOd9mGTZgghXwpcPCL34m2gu4a0zsLngq/vwmkA8=
+trusted comment: quiet-md-0.2.13-fork.1-macos-arm64.zip
+pbCA33eviKLj4swhs0FLaCDe5E8sisWYn2Iq96eYE/icEdb/Z44aiCT/nDYyrvxN2ERGz1Z9qvLU2OjQZ4WbDw==
+";
+
+    #[test]
+    fn the_fork_key_is_ed25519_and_verifies_its_signature() {
+        let key = minisign_verify::PublicKey::decode(FORK_KEY.trim()).expect("fork public key decodes");
+        assert!(minisign_verify::PublicKey::from_base64(FORK_KEY.lines().nth(1).unwrap()).is_ok());
+        assert!(signed(b"quiet.md", FORK_SIG, "quiet-md-0.2.13-fork.1-macos-arm64.zip", &key));
+        assert!(!signed(b"quiet.mD", FORK_SIG, "quiet-md-0.2.13-fork.1-macos-arm64.zip", &key));
     }
 
     #[test]
@@ -1712,6 +1763,24 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
         assert!(validate(&linux, "windows-x64", false).is_err());
         let wrong_linux = manifest("0.2.0", "https://download.quiet.md/v0.2.0/quiet-md-0.2.0-linux-x86_64.zip", "quiet-md-0.2.0-linux-x86_64.zip");
         assert!(validate(&wrong_linux, "linux-x86_64", false).is_err());
+    }
+
+    #[test]
+    fn fork_manifests_use_the_fork_release_and_fork_versions() {
+        let name = "quiet-md-0.2.13-fork.4-macos-arm64.zip";
+        let url = format!("https://github.com/jsongo/quiet-md/releases/download/fork-latest/{name}");
+        let ok = manifest("0.2.13-fork.4", &url, name);
+        assert_eq!(validate_with(&ok, "macos-arm64", false, true), Ok(()));
+        // The upstream host, or a version without the fork suffix, is not accepted in fork builds.
+        let upstream = manifest("0.2.13-fork.4", "https://download.quiet.md/v0.2.13-fork.4/quiet-md-0.2.13-fork.4-macos-arm64.zip", name);
+        assert!(validate_with(&upstream, "macos-arm64", false, true).is_err());
+        let plain = manifest("0.2.13", &url.replace("0.2.13-fork.4", "0.2.13"), "quiet-md-0.2.13-macos-arm64.zip");
+        assert!(validate_with(&plain, "macos-arm64", false, true).is_err());
+        assert_eq!(validate_with(&plain, "macos-arm64", true, true), Ok(()));
+        // An upstream build refuses the fork host.
+        let upstream_ok = manifest("0.2.0", "https://download.quiet.md/v0.2.0/quiet-md-0.2.0-macos-arm64.zip", "quiet-md-0.2.0-macos-arm64.zip");
+        assert!(validate_with(&upstream_ok, "macos-arm64", false, false).is_ok());
+        assert!(validate_with(&ok, "macos-arm64", false, false).is_err());
     }
 
     // Another throwaway key and a policy.json it signed (requires 0.2.0, 0.3.0 on Windows).

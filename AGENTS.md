@@ -27,6 +27,8 @@ Maintain the code, bundled guides, documentation and assets in this repository. 
 
 ## Before committing
 
+- Before merging or starting work that will merge into `main`, sync the original repository's main first: `git fetch origin main && git merge origin/main` (in the `jsongo/quiet-md` fork, `origin` is `s1dashu/quiet-md`). Never merge a branch that is behind the upstream main.
+
 The checks come in three tiers (`scripts/check.py` picks what to run from the files changed since `origin/main`):
 
 ```sh

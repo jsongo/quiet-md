@@ -22,6 +22,12 @@ use std::rc::Rc;
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The release notes this build shows: a fork build (`0.2.13-fork.4`) reads
+/// the notes of its base release (`0.2.13`).
+pub(crate) fn notes_version(v: &str) -> &str {
+    match v.split_once('-') { Some((base, suffix)) if suffix.starts_with("fork.") => base, _ => v }
+}
+
 /// Versions shown initially and added per click on 「更早的版本」.
 const PAGE_SIZE: usize = 5;
 
@@ -84,7 +90,10 @@ pub fn all() -> &'static [Release] {
 }
 
 /// This version's notes, if they are there.
-pub fn current() -> Option<&'static Release> { all().iter().find(|r| r.version == VERSION) }
+pub fn current() -> Option<&'static Release> {
+    let base = notes_version(VERSION);
+    all().iter().find(|r| r.version == VERSION || r.version == base)
+}
 
 /// The one version 回滚 offers: the newest older than `running` (`releases` newest first), none
 /// when there is none. Never another: going back is to the version before, not any.
@@ -190,7 +199,7 @@ pub(crate) fn page(library: u32, scroll: &ScrollHandle, rollback: Rc<dyn Fn(&'st
     // the changelog, 「还是保留一个回滚」): its row above the list, the version and its date, the
     // button or why not; none when there is no earlier version; offered where an update is
     // (not the web, not iOS)
-    let back: Vec<AnyElement> = if cfg!(any(target_family = "wasm", target_os = "ios")) { vec![] } else {
+    let back: Vec<AnyElement> = if crate::update::FORK || cfg!(any(target_family = "wasm", target_os = "ios")) { vec![] } else {
         previous(releases, VERSION).into_iter().map(|r| {
             let desc = match blocked(r.format, library) {
                 Some(why) => why.into(),
@@ -221,7 +230,7 @@ pub(crate) fn page(library: u32, scroll: &ScrollHandle, rollback: Rc<dyn Fn(&'st
             .child(crate::ui::icon(if open { "chevron-down" } else { "chevron-right" }, 14., color::muted_foreground()))
             .child(div().text_size(px(size + 1.)).line_height(px(size + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(v.clone()))
             .when(!r.date.is_empty(), |d| d.child(div().text_size(px(size)).text_color(color::muted_foreground()).child(r.date)))
-            .when(r.version == VERSION, |d| d.child(Badge::outline(tr("当前版本", "Current")).text_color(color::muted_foreground())));
+            .when(r.version == VERSION || r.version == notes_version(VERSION), |d| d.child(Badge::outline(tr("当前版本", "Current")).text_color(color::muted_foreground())));
         let body = open.then(|| {
             div().pl(px(22.)).pt(px(8.)).flex().flex_col().gap(px(6.)).text_size(px(size)).line_height(px(size + 8.)).text_color(color::foreground())
                 .children(r.intro.iter().map(|p| div().text_color(color::muted_foreground()).child(rich(p))))
@@ -347,12 +356,13 @@ mod tests {
 
     #[test]
     fn this_release_has_notes_in_its_own_format() {
-        let here = all_with(false).into_iter().find(|r| r.version == env!("CARGO_PKG_VERSION"));
+        let base = super::notes_version(env!("CARGO_PKG_VERSION"));
+        let here = all_with(false).into_iter().find(|r| r.version == base);
         let here = here.expect("assets/releases has no notes for this version (scripts/release-notes.py)");
         assert_eq!(here.format, fdl_core::library_paths::FORMAT);
         // the update card shows each point by its one line: written in both languages (dist/notes-<version>.md)
         for zh in [true, false] {
-            let here = all_with(zh).into_iter().find(|r| r.version == env!("CARGO_PKG_VERSION")).unwrap();
+            let here = all_with(zh).into_iter().find(|r| r.version == base).unwrap();
             for i in here.items.iter().filter(|i| !crate::changelog::catch_all(i.text)) {
                 assert!(i.card.is_some(), "{} ({}): `{}` has no `<!-- card: … -->` line for the update card", here.version, if zh { "中文" } else { "English" }, i.text);
             }

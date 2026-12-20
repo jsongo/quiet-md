@@ -14,6 +14,10 @@ fn main() {
     // `cfg(mobile)`: a phone or tablet build (iOS, Android), for what both have in common.
     println!("cargo::rustc-check-cfg=cfg(mobile)");
     if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("ios" | "android")) { println!("cargo::rustc-cfg=mobile"); }
+    // `cfg(fork)`: this fork's rolling GitHub release (jsongo/quiet-md), signed with its own key.
+    println!("cargo::rustc-check-cfg=cfg(fork)");
+    println!("cargo::rerun-if-env-changed=QUIET_MD_FORK");
+    if std::env::var("QUIET_MD_FORK").as_deref() == Ok("1") { println!("cargo::rustc-cfg=fork"); }
     // Noto Color Emoji is for Linux only: macOS and Windows have color emoji fonts GPUI draws.
     let linux = matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("linux" | "freebsd"));
     // Xiaolai (14 MB) is fetched the first time a board needs it (src/font_downloads.rs);
