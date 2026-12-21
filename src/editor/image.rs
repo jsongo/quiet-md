@@ -175,6 +175,20 @@ struct Lightbox {
     diagram: Option<crate::mermaid::Diagram>,
 }
 
+/// `blocks` with each picture from the web named by its copy downloaded into `remote_dir`, where it is
+/// there (#849): its address alone left other apps an HTML picture to fetch, which WPS never showed.
+pub(crate) fn with_local_copies(blocks: &[Block], remote_dir: &Path) -> Vec<Block> {
+    fn walk(dir: &Path, b: &mut Block) {
+        if let BlockKind::Image { src, .. } = &mut b.kind
+            && (src.starts_with("http://") || src.starts_with("https://"))
+            && let p = dir.join(remote_name(src)) && p.fs_is_file() { *src = p.to_string_lossy().into_owned(); }
+        for c in &mut b.children { walk(dir, c) }
+    }
+    let mut out = blocks.to_vec();
+    for b in &mut out { walk(remote_dir, b) }
+    out
+}
+
 pub struct ImageUi {
     dims: RefCell<HashMap<PathBuf, Option<(f32, f32)>>>,
     /// Box of every image drawn this frame (window coordinates).
@@ -202,6 +216,7 @@ pub struct ImageUi {
     retried: HashMap<String, Instant>,
     /// Where dragged-in files would land, and the drop line.
     /// Where dragged files would land, its line, and the side of a picture they'd go beside.
+    pub(super) html_drop: Option<BlockId>,
     pub(super) file_drop: Option<(BlockId, DropPlace, Bounds<Pixels>, Option<bool>)>,
 }
 
@@ -225,6 +240,7 @@ impl ImageUi {
             remote_dir: Store::assets_dir().join("remote"),
             generation: 0,
             retried: HashMap::new(),
+            html_drop: None,
             file_drop: None,
         }
     }
@@ -232,6 +248,9 @@ impl ImageUi {
     fn remote_path(&self, url: &str) -> PathBuf {
         self.remote_dir.join(remote_name(url))
     }
+
+    /// `blocks` for the clipboard, a picture from the web as the copy of it already downloaded (#849).
+    pub(super) fn with_local_copies(&self, blocks: &[Block]) -> Vec<Block> { with_local_copies(blocks, &self.remote_dir) }
 
     fn resolve(&self, src: &str) -> Src {
         if src.starts_with("http://") || src.starts_with("https://") {
@@ -1263,7 +1282,7 @@ impl Editor {
                 btn("itb-copy", "copy")
                     .tip_above(crate::l10n::text("复制"), None)
                     .on_mouse_down(MouseButton::Left, act(|e, id, _, cx| {
-                        if e.copy_image(id, cx) { e.toast_kind(ToastKind::Success, crate::l10n::text("已复制图片"), cx); }
+                        if e.copy_single_block(id, cx) { e.toast_kind(ToastKind::Success, crate::l10n::text("已复制图片"), cx); }
                     })),
             );
             widths.extend([tw::SEPARATOR, tw::BUTTON]);
@@ -1690,6 +1709,7 @@ impl Editor {
     pub(super) fn tick_image_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !cx.has_active_drag() {
             self.img.file_drop = None;
+            self.img.html_drop = None;
         }
         // The image stays selected (toolbar, outline) while its description
         // is typed in. gpui's focus listeners don't see fields inside list
@@ -2056,6 +2076,13 @@ impl Editor {
 
     /// `file_drag_move` at `p`, `inside` the page.
     pub fn file_drag_over(&mut self, p: Point<Pixels>, paths: &[PathBuf], inside: bool, cx: &mut Context<Self>) {
+        let slot = if inside && let [path] = paths && super::html_preview::html_path(path) {
+            self.block_bounds.borrow().iter().find_map(|(&id, bounds)| {
+                (bounds.contains(&p) && matches!(self.core.kind_of(id), Some(BlockKind::Html(s)) if s.source.is_empty())).then_some(id)
+            })
+        } else { None };
+        if slot != self.img.html_drop { self.img.html_drop = slot; cx.notify(); }
+        if slot.is_some() { self.img.file_drop = None; return }
         // Pictures only: beside a picture, to make a row with it.
         let pics = !paths.is_empty() && paths.iter().all(|f| is_image_name(f));
         let side = (pics && inside).then(|| self.picture_side_at(p)).flatten();
@@ -2084,6 +2111,9 @@ impl Editor {
 
     /// `drop_files` of these paths, where the last `file_drag_over` put the drop.
     pub fn drop_file_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.img.html_drop.take() && let [path] = paths && super::html_preview::html_path(path) {
+            return self.load_html(path.clone(), Some(id), window, cx)
+        }
         let drop = self.img.file_drop.take();
         let side = drop.and_then(|d| d.3);
         let target = drop.map(|(t, p, _, _)| (t, p)).or_else(|| self.caret_drop());
@@ -2162,6 +2192,7 @@ impl Editor {
     /// Files dropped or pasted, at `target`: pictures become image blocks, anything else an attachment after them.
     /// `side`: beside the target picture (true: on its left), the pictures in a row with it.
     pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.files_dir(cx);
         let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
             takes(&ext)
@@ -2169,7 +2200,7 @@ impl Editor {
         let mut blocks = vec![];
         let mut err = None;
         for p in pics {
-            match image_block_from_file(p) {
+            match image_block_from_file_in(&dir, p) {
                 Ok(b) => blocks.push(b),
                 Err(e) => err = Some(e),
             }
@@ -2187,6 +2218,8 @@ impl Editor {
     pub(super) fn insert_drop_blocks(&mut self, mut blocks: Vec<Block>, target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         for b in &mut blocks { self.size_new_image(b) }
         let Some(last) = blocks.last().map(|b| b.id) else { return cx.notify() };
+        #[cfg(not(any(mobile, target_family = "wasm")))]
+        let upload = self.new_uploads(&blocks);
         let beside = match (target, side) {
             (Some((t, _)), Some(before)) if self.core.takes_images_beside(t) => Some((t, before)),
             _ => None,
@@ -2203,6 +2236,8 @@ impl Editor {
         self.core.clear_block_sel();
         self.core.cell_sel = None;
         self.core.sel = Selection::caret(Pos::new(last, 0));
+        #[cfg(not(any(mobile, target_family = "wasm")))]
+        self.upload_new(upload, window, cx);
         window.focus(&self.focus, cx);
         self.changed(window, cx);
     }
@@ -2294,6 +2329,18 @@ impl Editor {
         cx.notify();
     }
 
+    /// Where this page's new pictures and attachments go: beside it or in the top-level folder's
+    /// `.assets/` (设置 › 文档库 › 图片存放位置; `Store::assets_dir_for`), asked as they come in.
+    pub(crate) fn files_dir(&self, cx: &App) -> PathBuf {
+        cx.try_global::<crate::shared_store::SharedStore>().map_or_else(Store::assets_dir, |s| s.assets_dir_for(&self.doc_id))
+    }
+
+    /// Pictures and attachments pasted from another page (`blocks`) that are in that page's own
+    /// folder (`周报.assets/`), copied into this one's, so each page keeps what it shows.
+    pub(crate) fn adopt_pasted_files(&self, blocks: &mut Vec<Block>, cx: &App) {
+        if let Some(s) = cx.try_global::<crate::shared_store::SharedStore>() { s.adopt_files(&self.doc_id, blocks); }
+    }
+
     /// Points this document's pasted web images at their downloaded copies,
     /// copying a download into the assets folder the first time (not an undo
     /// step: the undo history is relinked too). Saves like any other edit.
@@ -2304,12 +2351,13 @@ impl Editor {
         let mut srcs = std::collections::HashSet::new();
         self.core.doc.for_each_block(|b| if let BlockKind::Image { src, .. } = &b.kind && src.starts_with("http") { srcs.insert(src.clone()); });
         let mut changed = false;
+        let dir = self.files_dir(cx);
         pasted.retain_mut(|(url, copy)| {
             if !srcs.contains(url.as_str()) { return true }
             if copy.is_none() {
                 let Some(cached) = cached_remote(url) else { return true };
                 // Not an image we can keep (too big, odd format): it stays a link.
-                let Some(p) = adopt_file(&cached) else { return false };
+                let Some(p) = adopt_file(&cached, &dir) else { return false };
                 *copy = Some(p);
             }
             let to = copy.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
@@ -2353,9 +2401,9 @@ fn looks_svg(bytes: &[u8]) -> bool {
 }
 
 /// A downloaded remote image (no extension in the cache) as a new asset.
-fn adopt_file(cached: &Path) -> Option<PathBuf> {
+fn adopt_file(cached: &Path, dir: &Path) -> Option<PathBuf> {
     let bytes = fdl_core::vfs::read(cached).ok()?;
-    if looks_svg(&bytes) { return store_image(&bytes, "svg").ok() }
+    if looks_svg(&bytes) { return store_image_in(dir, &bytes, "svg", None).ok() }
     let ext = match image::guess_format(&bytes).ok()? {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpg",
@@ -2364,7 +2412,7 @@ fn adopt_file(cached: &Path) -> Option<PathBuf> {
         image::ImageFormat::Bmp => "bmp",
         _ => return None,
     };
-    store_image(&bytes, ext).ok()
+    store_image_in(dir, &bytes, ext, None).ok()
 }
 
 /// Some image hosts refuse requests that don't look like a browser — 知乎's
@@ -2485,7 +2533,7 @@ fn decode_rotated(path: &Path, crop: [f32; 4], rot: u8) -> Option<Arc<RenderImag
 
 /// A new image block for pasted or picked bytes, stored in the assets
 /// folder (format, size and pixel checks on upload).
-pub(super) fn image_block_from(bytes: &[u8], ext: &str) -> Result<Block, &'static str> { image_block_named(&Store::assets_dir(), bytes, ext, None) }
+pub(super) fn image_block_from(assets: &Path, bytes: &[u8], ext: &str) -> Result<Block, &'static str> { image_block_named(assets, bytes, ext, None) }
 
 /// `image_block_from` for a file that has a name of its own, which its copy keeps.
 /// The picture copied into `assets`, as an image block.
@@ -2501,9 +2549,7 @@ fn image_block_named(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>)
     Ok(b)
 }
 
-pub(crate) fn image_block_from_file(p: &Path) -> Result<Block, &'static str> { image_block_from_file_in(&Store::assets_dir(), p) }
-
-/// `image_block_from_file`, copied into `assets`.
+/// A picked or dropped picture file, copied into `assets` (`Editor::files_dir`), as an image block.
 pub(crate) fn image_block_from_file_in(assets: &Path, p: &Path) -> Result<Block, &'static str> {
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
     if !p.fs_is_file() || !takes(&ext) {
@@ -2539,7 +2585,7 @@ pub(crate) fn local_file(src: &str) -> Option<PathBuf> {
 }
 
 /// File name of a remote image's download in `assets/remote`.
-fn remote_name(url: &str) -> String {
+pub(crate) fn remote_name(url: &str) -> String {
     let mut h = rustc_hash::FxHasher::default();
     url.hash(&mut h);
     format!("{:016x}", h.finish())
@@ -2550,11 +2596,8 @@ pub fn cached_remote(url: &str) -> Option<PathBuf> {
     Some(Store::assets_dir().join("remote").join(remote_name(url))).filter(|p| p.fs_is_file())
 }
 
-/// Pasted HTML images: `data:` URIs and local files become owned assets;
-/// unreadable ones are dropped. Remote images stay remote.
-pub(crate) fn localize_pasted_images(blocks: &mut Vec<Block>) { localize_images_in(&Store::assets_dir(), blocks) }
-
-/// `localize_pasted_images` into `assets` (an import's library's).
+/// Pasted HTML images: `data:` URIs and local files become owned assets in `assets`
+/// (`Editor::files_dir`, an import's library's); unreadable ones are dropped. Remote images stay remote.
 pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
     use base64::Engine;
     blocks.retain_mut(|b| {

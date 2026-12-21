@@ -15,7 +15,7 @@ impl Workspace {
         // a phone's page shows the folder's view as near as it can (`phone_list`)
         let list = if self.phone_paged() { self.phone_list(cx) } else { !self.folder_page.read(cx).grid };
         let folder_card = self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some() && e.note.is_none());
-        let order = if self.manual_page_sort(cx) { self.level_entries(self.folder_current.as_deref(), cx).iter().map(|e| e.id.clone()).collect() } else { vec![] };
+        let order = if self.level_order(self.folder_current.as_deref(), cx).field == crate::folder_page::PageSort::Manual { self.level_entries(self.folder_current.as_deref(), cx).iter().map(|e| e.id.clone()).collect() } else { vec![] };
         let folder = self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some());
         let excluded = if folder { crate::tree::Tree::new(&self.entries).subtree(id).into_iter().collect() } else { Default::default() };
         self.folder_page.update(cx, |p, _| p.folders.arm(id, at, Pickup { list, folder_card, order, excluded }));

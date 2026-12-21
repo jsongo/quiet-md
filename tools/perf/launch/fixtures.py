@@ -8,6 +8,12 @@ empty       an empty folder: the first launch puts the bundled guides in it
 notes-1k    1,000 Markdown notes in nested folders (gen_library.py --vault 1000)
 notes-10k   10,000 Markdown notes in nested folders (gen_library.py --vault 10000)
 flat-10k    one folder of 10,000 short notes: the folder page and sidebar list test
+blank       a library with nothing in it (the harness's preferences make it a library already: no guides)
+guides      the bundled guides (shared-mock/library), as a new user has them
+photos      8 notes with a 4032x3024 photo each (gen_photo_library.py): the memory test
+gallery     24 albums of photo notes and 30 loose ones at the top (gen_gallery.py): Home is their cards, for hovering
+mermaid     Diagrams.md: five Mermaid diagrams, 10 to 200 nodes
+long        Long.md, 3 MB of ordinary notes (as md-100mb): typing, scrolling, dragging the scrollbar
 normal      one 3,000-word Markdown note (Normal.md) with headings, lists and a table
 flat-15k    the 15,000 notes of gen_library.py --vault 15000 in one folder Notes/, with the vault's
             attachments/ (docs/MEMORY.md, large libraries): the memory test
@@ -89,10 +95,14 @@ def flat(out, n):
 
 
 def make(root, name):
-    out = os.path.join(root, name)
-    if os.path.exists(out):
-        print(f"{out} exists, kept")
+    final = os.path.join(root, name)
+    if os.path.exists(final):
+        print(f"{final} exists, kept")
         return
+    # Made beside it and renamed when complete: a fixture that failed half-way is never kept.
+    out = final + ".part"
+    import shutil
+    shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     if name in ("notes-1k", "notes-10k"):
         subprocess.run([sys.executable, os.path.join(HERE, "..", "gen_library.py"), "--vault", name == "notes-1k" and "1000" or "10000", out], check=True)
@@ -113,12 +123,47 @@ def make(root, name):
         markdown(os.path.join(out, "Big.md"), 50 * 1024 * 1024, 100)
     elif name == "md-100mb":
         markdown(os.path.join(out, "Big.md"), 100 * 1024 * 1024, 100)
-    elif name != "empty":
+    elif name == "guides":
+        # The bundled guides as a library (shared-mock/library): what a new user has after the first launch.
+        import shutil
+        os.rmdir(out)
+        shutil.copytree(os.path.join(HERE, "..", "..", "..", "shared-mock", "library"), out)
+    elif name == "photos":
+        # Home full of phone photos (docs/MEMORY.md): 8 notes, each with its own 4032x3024 photo.
+        subprocess.run([sys.executable, os.path.join(HERE, "..", "gen_photo_library.py"), out], check=True)
+    elif name == "gallery":
+        # A library of folders of photo notes (gen_gallery.py): Home is folder cards with photos, for hovering.
+        subprocess.run([sys.executable, os.path.join(HERE, "..", "gen_gallery.py"), out], check=True)
+        # its albums at the top: Home is their cards
+        for n in os.listdir(os.path.join(out, "Gallery")): os.rename(os.path.join(out, "Gallery", n), os.path.join(out, n))
+        os.rmdir(os.path.join(out, "Gallery"))
+    elif name == "long":
+        # A long Markdown note (Long.md, 3 MB: about a million characters, a third of them Chinese) to open
+        # on the command line, type into, scroll and drag the scrollbar of.
+        markdown(os.path.join(out, "Long.md"), 3 * 1024 * 1024, 7)
+    elif name == "mermaid":
+        # Diagrams.md: Mermaid flowcharts of 10, 50 and 200 nodes and sequences of 10 and 60 messages, the
+        # same as src/mermaid.rs's `timings` test draws.
+        def flow(n):
+            s = "flowchart TD\n"
+            for i in range(n):
+                label = f"步骤 {i} 检查数据" if i % 3 == 0 else f"Step {i}: process"
+                s += f'  n{i}["{label}"]\n'
+                if i % 5: s += f"  n{i - 1} --> n{i}\n"
+                elif i: s += f"  n{i // 2} -.-> n{i}\n"
+            return s
+        seq = lambda n: "sequenceDiagram\n" + "".join(f"  P{i % 5}->>P{(i * 3 + 1) % 5}: message {i} 消息\n" for i in range(n))
+        with open(os.path.join(out, "Diagrams.md"), "w") as f:
+            f.write("# Diagrams\n\n")
+            for title, src in (("10 nodes", flow(10)), ("10 messages", seq(10)), ("50 nodes", flow(50)), ("60 messages", seq(60)), ("200 nodes", flow(200))):
+                f.write(f"## {title}\n\n```mermaid\n{src}```\n\n")
+    elif name not in ("empty", "blank"):
         sys.exit(f"unknown fixture {name}")
-    print(f"made {out}")
+    os.rename(out, final)
+    print(f"made {final}")
 
 
-ALL = ["empty", "notes-1k", "notes-10k", "flat-10k", "flat-15k", "normal", "md-50mb", "md-100mb"]
+ALL = ["empty", "blank", "guides", "photos", "gallery", "long", "mermaid", "notes-1k", "notes-10k", "flat-10k", "flat-15k", "normal", "md-50mb", "md-100mb"]
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)

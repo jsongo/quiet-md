@@ -184,19 +184,6 @@ impl Editor {
         ).into_any_element())
     }
 
-    /// An `.html` page's line under its title: it is read here as a page (no styles, no scripts,
-    /// nothing from the web), and 在浏览器中打开 shows it as it is.
-    pub(super) fn html_bar_el(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        let path = self.html_file.clone()?;
-        Some(div().pt(px(12.)).pb(px(8.)).flex().items_center().gap(px(12.))
-            .text_size(px(14.)).line_height(px(22.)).text_color(Theme::text_caption())
-            .child(crate::l10n::tr("HTML 页面，只能阅读：样式和脚本不显示", "HTML page, read-only: styles and scripts aren't shown"))
-            .child(crate::design::Button::outline("html-open-browser").sized(crate::design::ButtonSize::Sm).icon("globe")
-                .label(crate::l10n::tr("在浏览器中打开", "Open in Browser"))
-                .on_click(move |_, _, cx| cx.open_with_system(&path)))
-            .into_any_element())
-    }
-
     /// 选择要展示的文档信息 (创建时间, 修改时间: one stays picked) and 隐藏文档信息, which the
     /// header's 展示文档信息 undoes.
     pub(super) fn info_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -76,14 +76,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A phone: `folder`'s own sort, in a sheet. Under 手动排序 no folder has one, which it says.
+    /// A phone: `folder`'s own sort, in a sheet.
     pub(crate) fn open_folder_sort(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.row_menu = None;
-        self.folder_page.update(cx, |p, _| p.view_menu = false);
-        if self.folder_page.read(cx).sort == PageSort::Manual {
-            self.show_toast(crate::l10n::tr("手动排序时，文件夹不能单独排序", "Folders can’t sort on their own while pages are sorted manually"), cx);
-        } else { self.folder_page.update(cx, |p, _| p.sort_sheet = Some(folder.to_string())); }
+        self.folder_page.update(cx, |p, _| { p.view_menu = false; p.sort_sheet = Some(folder.to_string()); });
         cx.notify();
+    }
+
+    /// Whether the rows under `parent` keep the order they were dragged into; if not, a toast says
+    /// why and what lets them: 手动排序 in 显示, or — under a folder sorted on its own — 跟随全局 there.
+    pub(crate) fn placed_by_hand(&mut self, parent: Option<&str>, cx: &mut Context<Self>) -> bool {
+        if self.level_order(parent, cx).field == PageSort::Manual { return true }
+        let own = self.folder_page.read(cx).sort_owner(parent, &self.entries).is_some();
+        let how = if own { crate::l10n::tr("所在文件夹设了自己的排序，在它的「排序」里选「跟随全局」后可以拖动", "Its folder sorts on its own. Choose Follow global in that folder's Sort menu to drag them") }
+            else { crate::l10n::tr("在文件夹页的「显示」里选「手动排序」后可以拖动", "Choose Manual order in a folder's View menu to drag them") };
+        self.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::l10n::tr("当前按自动顺序排列", "Pages are sorted automatically")).description(how), cx);
+        false
     }
 
     /// Pick a sort field. Picking the current one flips 升序 / 降序; picking

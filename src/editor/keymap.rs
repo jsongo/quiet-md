@@ -64,6 +64,8 @@ actions!(
         InlineCode,
         Link,
         ApplyLastColor,
+        CopyFormat,
+        PasteFormat,
         ApplyColorPreset1,
         ApplyColorPreset2,
         ApplyColorPreset3,
@@ -190,6 +192,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-ctrl-c", InlineCode, c),
         KeyBinding::new("cmd-k", Link, c),
         KeyBinding::new("cmd-alt-h", ApplyLastColor, c),
+        KeyBinding::new("cmd-ctrl-shift-c", CopyFormat, c),
+        KeyBinding::new("cmd-ctrl-shift-v", PasteFormat, c),
         // 我的配色: ⌃⌥ with its number (⌥⌘ with one is a heading); Alt+Shift on Windows and Linux.
         KeyBinding::new("ctrl-alt-1", ApplyColorPreset1, c),
         KeyBinding::new("ctrl-alt-2", ApplyColorPreset2, c),

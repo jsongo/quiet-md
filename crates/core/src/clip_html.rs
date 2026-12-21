@@ -104,6 +104,7 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
         BlockKind::Table(t) => table(t, dir, out),
         BlockKind::Grid | BlockKind::Column { .. } => write_blocks(&b.children, dir, out),
         BlockKind::File(f) => { let _ = write!(out, "<p>{}</p>", esc(&f.name)); }
+        BlockKind::Embed { .. } => { let _ = write!(out, "<p>{}</p>", esc(&b.text.plain_text())); }
         BlockKind::DataTable(t) => {
             let grid = crate::table::block_grid(dir, t);
             if grid.is_empty() { return }
@@ -118,6 +119,7 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
         BlockKind::Board(bd) => {
             for line in bd.plain_text().lines().filter(|l| !l.trim().is_empty()) { let _ = write!(out, "<p>{}</p>", esc(line)); }
         }
+        BlockKind::Html(HtmlBlock { source, .. }) => { let _ = write!(out, "<pre><code>{}</code></pre>", esc(source)); }
         BlockKind::Countdown(_) | BlockKind::SubPageList => {}
         BlockKind::Raw { xml, .. } => match crate::docxml::raw_summary(xml) {
             (text, Some(link)) if crate::paste::link_ok(&link) => {
@@ -165,6 +167,9 @@ fn table(t: &Table, dir: &Path, out: &mut String) {
 
 /// Inline images up to this size; a larger one stays a `file:` URL.
 const INLINE_IMAGE: u64 = 10 * 1024 * 1024;
+/// A picture copied alone up to this size goes as the picture (a camera's photo is often past
+/// `INLINE_IMAGE`, and as HTML naming a `file:` URL WPS showed nothing, #849).
+const PICTURE_ALONE: u64 = 64 * 1024 * 1024;
 
 /// Remote and inline images as they are; a library image as a data URI
 /// (online documents upload it), or a `file:` URL when too big for that.
@@ -206,7 +211,7 @@ pub fn picture_only(blocks: &[Block], dir: &Path) -> Option<(Vec<u8>, &'static s
     }
     let path = crate::library_paths::export_path_in(dir, src)
         .or_else(|| crate::library_paths::image_path_in(dir, src).filter(|p| p.fs_is_file()))?;
-    let bytes = crate::vfs::read_bounded(&path, INLINE_IMAGE).ok()?;
+    let bytes = crate::vfs::read_bounded(&path, PICTURE_ALONE).ok()?;
     let mime = crate::image_bytes::image_mime(&bytes)?;
     Some((bytes, mime))
 }

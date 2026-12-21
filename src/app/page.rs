@@ -242,6 +242,13 @@ impl Workspace {
             Act::Copy(id) => self.duplicate_doc(&id, window, cx),
             // 存为模板 (#603): a copy in the top-level folder's templates folder, for 新建 › 从模板新建
             Act::Template(id) => { self.close_doc_menu(cx); self.row_menu = None; crate::templates::save_as(&self.store, &id, self.window, cx) }
+            Act::UploadPictures => {
+                self.close_doc_menu(cx);
+                #[cfg(not(any(mobile, target_family = "wasm")))]
+                if let Some(ed) = self.editor.clone() {
+                    ed.update(cx, |e, cx| e.upload_pictures(None, window, cx));
+                }
+            }
             Act::CopyMd => {
                 self.close_doc_menu(cx);
                 if let Some(ed) = self.editor.clone() {

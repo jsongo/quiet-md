@@ -511,6 +511,7 @@ impl SharedStore {
     pub fn load(&self, id: &str) -> Result<Document> { self.on_res(id, |s| s.load(id)) }
     /// The file of `id` while it is still only in iCloud (#406).
     pub fn cloud_only(&self, id: &str) -> Option<std::path::PathBuf> { self.on(id, |s| s.cloud_only(id)).flatten() }
+    pub fn loaded_html(&self, id: &str) -> Option<std::sync::Arc<str>> { self.on(id, |s| s.loaded_html(id)).flatten() }
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> { self.on_res(id, |s| s.load_for_edit(id, shared)) }
     pub fn markdown_load(&self, id: &str) -> Option<crate::store::MarkdownLoad> { self.on(id, |s| s.markdown_load(id)).flatten() }
     pub fn finish_markdown_load(&self, id: &str, read: crate::store::ReadMarkdown, shared: bool) -> Result<Document> {
@@ -573,6 +574,30 @@ impl SharedStore {
         let mut out = Ok(());
         self.each(|s| { let mut v = s.settings(); v.set_trash_days(n); if let Err(e) = s.save_settings(&v) { out = Err(e) } });
         out
+    }
+    /// 图片存放位置 (#833): the top-level folder in front's; set on every one, as the setting is one.
+    pub fn assets_beside(&self) -> bool { self.put(None, |s, _| Ok(s.assets_beside())).unwrap_or(true) }
+    pub fn set_assets_beside(&self, on: bool) -> Result<()> {
+        let mut out = Ok(());
+        self.each(|s| { let mut v = s.settings(); v.set_assets_beside(on); if let Err(e) = s.save_settings(&v) { out = Err(e) } });
+        out
+    }
+    /// Where page `id`'s new pictures and attachments go (`Store::assets_dir_for`), made; the
+    /// top-level folder in front's `.assets/` when the page is not in a library (or the store is
+    /// busy: never waited on here).
+    pub fn assets_dir_for(&self, id: &str) -> std::path::PathBuf {
+        let d = self.0.try_borrow_mut().ok().and_then(|mut sh| sh.tops.store_of(id).map(|s| s.assets_dir_for(id))).unwrap_or_else(Store::assets_dir);
+        let _ = fdl_core::vfs::create_dir_all(&d);
+        d
+    }
+    /// `blocks`, going into page `id`, showing files in another page's own folder: those copied
+    /// into `id`'s (`Store::adopt_into`). Left as they are when the store is busy.
+    pub fn adopt_files(&self, id: &str, blocks: &mut Vec<fdl_core::model::Block>) {
+        let Ok(mut sh) = self.0.try_borrow_mut() else { return };
+        let Some(s) = sh.tops.store_of(id) else { return };
+        let mut doc = fdl_core::model::Document { blocks: std::mem::take(blocks), ..Default::default() };
+        s.adopt_into(id, &mut doc, &mut Default::default());
+        *blocks = doc.blocks;
     }
     pub fn scroll_top(&self, id: &str) -> Option<(usize, f32)> { self.on(id, |s| s.scroll_top(id)).flatten() }
     pub fn remember_scroll(&self, id: &str, top: Option<(usize, f32)>) { self.on(id, |s| s.remember_scroll(id, top)); }

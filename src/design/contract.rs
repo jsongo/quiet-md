@@ -33,7 +33,7 @@
 //! - 9102e714 composing after the text was emptied .......... test: field_ours::composes_after_emptied
 //! - b4d64b1d #563 lists filter by the text, not the 拼音 ..... test: field_ours::query_skips_composition
 //! - 9bda46b2 fields undo their typing and a composition .... test: field_ours::undoes_typing (its menu keys: menu::tests)
-//! - 366d03b8 email field: 。＠ full-width to ASCII ........... test: field_ours::email_is_ascii; device: the email keyboard (Android, iOS)
+//! - 366d03b8 email field: 。＠ full-width to ASCII ........... test: field_ours::email_is_ascii, asks_for_its_keyboard; device: the keyboard shown (Android, iOS)
 //! - 8bebfaf8 #143 a long line scrolls with the caret ....... test: field_ours::scrolls_with_the_caret
 //! - (forms) ↩ / Esc reach the form once, ↑↓ too, Tab goes on  test: field_ours::keys_are_the_forms
 //! - f26d249e #620 a tap brings Android's keyboard back ..... device: Android (the test platform has no software keyboard)
@@ -51,7 +51,7 @@
 //! - 9fb68633 keyboard menus: ↑↓ skip disabled and wrap, letters  test: menu::tests::arrows_skip_disabled_rows_and_wrap, letters_find_rows; Tab order and dialog traps: focus::tests::tab_wraps_round, from_outside_the_first_or_last
 //! - 4446a173 a focused hover-only button shows; Esc closes a keyboard menu first  shot: Tab onto a sidebar row's …, then Esc
 //! - (modal: a click outside only closes) .................. test: menu_ours::is_modal
-//! - (selects: the keys on the trigger, ↑↓ stop at the ends, ↩'s release doesn't reopen; opened by the pointer the list takes the keys)  test: select_ours::keys, select_ours::pointer; shot: 设置's dropdowns, light and dark
+//! - (selects: ↩ / space / ↑↓ open and the keys go into the list, ↑↓ stop at the ends, ↩'s release doesn't reopen; opened by the pointer the list takes the keys)  test: select_ours::keys, select_ours::pointer; shot: 设置's dropdowns, light and dark
 //!
 //! Dialogs, toasts, tooltips
 //! - cbbcf627 #472 a dialog's scrim takes the pointer ....... test: dialog_ours::scrim_takes_the_pointer
@@ -122,6 +122,8 @@ pub(crate) trait FieldDriver: Sized {
     /// which places an input method's candidates).
     fn field_bounds(&mut self) -> Bounds<Pixels>;
     fn caret_bounds(&mut self) -> Option<Bounds<Pixels>>;
+    /// The software keyboard the field asks for, as its input handler reports it to GPUI.
+    fn keyboard(&mut self) -> KeyboardKind;
     /// The events the field sent its form since last asked.
     fn events(&mut self) -> Vec<crate::input::TextFieldEvent> { FIELD_SAID.with(|e| e.take()) }
     /// The keys that went on past the field to what is around it, since last asked.
@@ -145,54 +147,81 @@ fn around() -> Div {
     })
 }
 
+/// The contract's keys, written as the Mac's, as this platform's are: on a PC what `shortcuts`
+/// maps them to (⌥← Ctrl+←, ⌥⌫ Ctrl+⌫, ⌘Z Ctrl+Z, ⌘↩ Ctrl+↩: `shortcuts::pc_key`).
+fn os(keys: &str) -> String {
+    if cfg!(target_os = "macos") { keys.into() } else { keys.split(' ').map(crate::shortcuts::pc_key).collect::<Vec<_>>().join(" ") }
+}
+
+/// The bound keys as the app has them on this platform (`shortcuts::init`): on a PC Quiet's mapped,
+/// GPUI Kit's as Kit bound them. Once a test.
+fn keys_as_the_app(cx: &mut VisualTestContext) {
+    struct Mapped;
+    impl Global for Mapped {}
+    if cfg!(target_os = "macos") { return }
+    cx.update(|_, cx| if !cx.has_global::<Mapped>() {
+        let bound = crate::shortcuts::for_pc(cx.key_bindings().borrow().bindings().cloned().collect());
+        cx.clear_key_bindings(); cx.bind_keys(bound); cx.set_global(Mapped);
+    });
+}
+
 // ---- the contract ----
 
 /// #175: ⌥← / ⌥→ move a word, with ⇧ they select it.
 fn field_moves_by_word<F: FieldDriver>(cx: &mut TestAppContext) {
     let mut f = F::open(cx, "hello brave world", false);
-    f.keys("alt-left");
+    f.keys(&os("alt-left"));
     assert_eq!(f.selection(), 12..12, "⌥← from the end: before the last word");
-    f.keys("alt-left");
+    f.keys(&os("alt-left"));
     assert_eq!(f.selection(), 6..6);
-    f.keys("alt-shift-right");
+    f.keys(&os("alt-shift-right"));
     assert_eq!(f.selection(), 6..11, "⌥⇧→ selects the word");
-    f.keys("home alt-right");
+    f.keys(&os("home alt-right"));
     assert_eq!(f.selection(), 5..5, "⌥→ from the start: after the first word");
 }
 
 /// #802: ⌥⌫ / ⌥⌦ delete a word back / forward; with a selection, the selection.
 fn field_deletes_a_word<F: FieldDriver>(cx: &mut TestAppContext) {
     let mut f = F::open(cx, "hello brave world", false);
-    f.keys("alt-backspace");
+    f.keys(&os("alt-backspace"));
     assert_eq!(f.text(), "hello brave ");
-    f.keys("home alt-delete");
+    f.keys(&os("home alt-delete"));
     assert_eq!(f.text(), " brave ");
-    f.keys("right shift-right shift-right alt-backspace");
+    f.keys(&os("right shift-right shift-right alt-backspace"));
     assert_eq!(f.text(), " ave ", "with a selection, ⌥⌫ deletes only the selection");
 }
 
 /// 79dbdc79 (macOS): ⌘⌫ deletes from the caret to the start of the line; with a selection, the selection.
 fn field_deletes_to_the_start<F: FieldDriver>(cx: &mut TestAppContext) {
+    // a PC has no such key (Ctrl+⌫ is a word, `shortcuts::pc_binding`), in either field
+    if !cfg!(target_os = "macos") { return }
     let mut f = F::open(cx, "hello brave world", false);
-    f.keys("home alt-right alt-right cmd-backspace");
+    f.keys(&os("home alt-right alt-right cmd-backspace"));
     assert_eq!(f.text(), " world");
     assert_eq!(f.selection(), 0..0);
-    f.keys("end shift-left shift-left cmd-backspace");
+    f.keys(&os("end shift-left shift-left cmd-backspace"));
     assert_eq!(f.text(), " wor", "with a selection, ⌘⌫ deletes only the selection");
+}
+
+/// 366d03b8: an email field asks a phone for its email keyboard (vendor patch 0065), a plain one
+/// for the text keyboard: a library's field must pass the kind on, not only its own fields.
+fn field_asks_for_its_keyboard<F: FieldDriver>(cx: &mut TestAppContext) {
+    assert_eq!(F::open(cx, "", true).keyboard(), KeyboardKind::Email);
+    assert_eq!(F::open(cx, "", false).keyboard(), KeyboardKind::Text);
 }
 
 /// 9102e714: a composition deleted by a key leaves nothing behind for the next one to replace.
 fn field_composes_after_emptied<F: FieldDriver>(cx: &mut TestAppContext) {
     let mut f = F::open(cx, "", false);
     f.mark("nihao");
-    f.keys("cmd-a backspace");
+    f.keys(&os("cmd-a backspace"));
     assert_eq!(f.text(), "");
     f.mark("ni");
     assert_eq!(f.text(), "ni", "the next composition stands alone");
     f.commit("你");
     assert_eq!(f.text(), "你");
     f.mark("h");
-    f.keys("backspace");
+    f.keys(&os("backspace"));
     f.mark("hao");
     f.commit("好");
     assert_eq!(f.text(), "你好");
@@ -212,15 +241,15 @@ fn field_query_skips_composition<F: FieldDriver>(cx: &mut TestAppContext) {
 fn field_undoes_typing<F: FieldDriver>(cx: &mut TestAppContext) {
     let mut f = F::open(cx, "", false);
     f.typed("hello");
-    f.keys("cmd-z");
+    f.keys(&os("cmd-z"));
     assert_eq!(f.text(), "", "the run of typing goes in one step");
-    f.keys("cmd-shift-z");
+    f.keys(&os("cmd-shift-z"));
     assert_eq!(f.text(), "hello");
     f.mark("n");
     f.mark("ni");
     f.commit("你");
     assert_eq!(f.text(), "hello你");
-    f.keys("cmd-z");
+    f.keys(&os("cmd-z"));
     assert_eq!(f.text(), "hello", "a composition is one step");
 }
 
@@ -229,6 +258,12 @@ fn field_email_is_ascii<F: FieldDriver>(cx: &mut TestAppContext) {
     let mut f = F::open(cx, "", true);
     f.typed("ａｂ＠ｃ。ｃｏｍ");
     assert_eq!(f.text(), "ab@c.com");
+    // a word back from the end of Latin then Chinese: one Chinese character, as the text field did
+    let mut f = F::open(cx, "", true);
+    for c in "sida@quiet 周报".chars() { f.typed(&c.to_string()) }
+    assert_eq!(f.text(), "sida@quiet周报", "no space in an address");
+    f.keys(&os("alt-shift-left"));
+    assert_eq!(f.selection(), "sida@quiet周".len().."sida@quiet周报".len());
 }
 
 /// #143: a single-line text longer than the field scrolls with the caret, at either end.
@@ -237,7 +272,7 @@ fn field_scrolls_with_the_caret<F: FieldDriver>(cx: &mut TestAppContext) {
     f.typed(&"https://example.com/a/very/long/path".repeat(8));
     let (field, caret) = (f.field_bounds(), f.caret_bounds().expect("the caret is placed"));
     assert!(caret.left() >= field.left() && caret.left() <= field.right(), "the caret at the end is in view: {caret:?} in {field:?}");
-    f.keys("home");
+    f.keys(&os("home"));
     let caret = f.caret_bounds().expect("the caret is placed");
     assert!(caret.left() >= field.left() && caret.left() <= field.right(), "back at the start, in view again: {caret:?} in {field:?}");
 }
@@ -249,16 +284,16 @@ fn field_keys_are_the_forms<F: FieldDriver>(cx: &mut TestAppContext) {
     use crate::input::TextFieldEvent::*;
     let mut f = F::open(cx, "name", false);
     f.events(); f.passed();
-    f.keys("enter");
+    f.keys(&os("enter"));
     assert_eq!(f.events(), [Submit]);
-    f.keys("shift-enter cmd-enter");
+    f.keys(&os("shift-enter cmd-enter"));
     assert_eq!(f.events(), [ShiftSubmit, SecondarySubmit]);
-    f.keys("escape");
+    f.keys(&os("escape"));
     assert_eq!(f.events(), [Cancel]);
-    f.keys("up down");
+    f.keys(&os("up down"));
     assert_eq!(f.events(), [Up, Down]);
     assert_eq!(f.passed(), Vec::<String>::new(), "the form's keys stop at the field");
-    f.keys("tab");
+    f.keys(&os("tab"));
     assert_eq!((f.events(), f.passed()), (vec![], vec!["tab".to_string()]), "Tab goes on to the window");
     assert_eq!(f.text(), "name");
 }
@@ -274,6 +309,7 @@ macro_rules! field_contract {
             #[gpui::test] fn composes_after_emptied(cx: &mut TestAppContext) { field_composes_after_emptied::<$driver>(cx) }
             #[gpui::test] fn query_skips_composition(cx: &mut TestAppContext) { field_query_skips_composition::<$driver>(cx) }
             #[gpui::test] fn undoes_typing(cx: &mut TestAppContext) { field_undoes_typing::<$driver>(cx) }
+            #[gpui::test] fn asks_for_its_keyboard(cx: &mut TestAppContext) { super::field_asks_for_its_keyboard::<$driver>(cx) }
             #[gpui::test] fn email_is_ascii(cx: &mut TestAppContext) { field_email_is_ascii::<$driver>(cx) }
             #[gpui::test] fn scrolls_with_the_caret(cx: &mut TestAppContext) { super::field_scrolls_with_the_caret::<$driver>(cx) }
             #[gpui::test] fn keys_are_the_forms(cx: &mut TestAppContext) { super::field_keys_are_the_forms::<$driver>(cx) }
@@ -305,9 +341,11 @@ impl OurField {
 
 impl FieldDriver for OurField {
     fn open(cx: &mut TestAppContext, text: &str, email: bool) -> Self {
-        cx.update(crate::input::bind_keys);
+        struct Bound;
+        impl Global for Bound {}
+        cx.update(|cx| if !cx.has_global::<Bound>() { crate::input::bind_keys(cx); cx.set_global(Bound) });
         let at = std::rc::Rc::new(std::cell::Cell::new(None));
-        let (host, vcx) = { let at = at.clone(); cx.add_window_view(move |_, cx| Host(cx.new(|cx| crate::input::TextField::new("", cx)), at)) };
+        let (host, vcx) = { let at = at.clone(); window_view(cx, move |_, cx| Host(cx.new(|cx| crate::input::TextField::new("", cx)), at)) };
         let mut vcx = vcx.clone();
         let field = vcx.update(|_, cx| host.read(cx).0.clone());
         vcx.update(|window, cx| field.update(cx, |t, cx| {
@@ -316,6 +354,7 @@ impl FieldDriver for OurField {
             window.focus(&t.focus_handle(cx), cx);
         }));
         field_heard(&mut vcx, &field);
+        keys_as_the_app(&mut vcx);
         vcx.run_until_parked();
         OurField { cx: vcx, field, at }
     }
@@ -330,6 +369,7 @@ impl FieldDriver for OurField {
     fn selection(&mut self) -> Range<usize> { self.handler(|t, _, _| t.selection()) }
     fn query(&mut self) -> String { self.handler(|t, _, _| t.query().into_owned()) }
     fn field_bounds(&mut self) -> Bounds<Pixels> { self.cx.update(|window, _| window.refresh()); self.cx.run_until_parked(); self.at.get().expect("the field is drawn") }
+    fn keyboard(&mut self) -> KeyboardKind { self.handler(|t, window, cx| t.keyboard_kind(window, cx)) }
     fn caret_bounds(&mut self) -> Option<Bounds<Pixels>> {
         self.cx.update(|window, _| window.refresh());
         self.cx.run_until_parked();
@@ -339,6 +379,58 @@ impl FieldDriver for OurField {
 }
 
 field_contract!(field_ours, super::OurField);
+
+// ---- Quiet's input on GPUI Kit's (`design::Input`) ----
+
+struct KitHost(Entity<super::Input>, std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>);
+impl Render for KitHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let at = self.1.clone();
+        around().child(div().relative().flex().w(px(240.)).h(px(32.)).child(self.0.clone())
+            .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()))
+    }
+}
+
+pub(crate) struct KitField { cx: VisualTestContext, field: Entity<super::Input>, at: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>> }
+impl KitField {
+    /// The platform's side: the input handler the field gave the window this frame.
+    fn platform<R>(&mut self, f: impl FnOnce(&mut dyn InputHandler, &mut Window, &mut App) -> R) -> R {
+        let field = self.field.clone();
+        let r = self.cx.update(|window, cx| super::Input::platform(&field, window, cx, f));
+        self.cx.run_until_parked();
+        r
+    }
+}
+impl FieldDriver for KitField {
+    fn open(cx: &mut TestAppContext, text: &str, email: bool) -> Self {
+        let at = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (host, vcx) = { let at = at.clone(); window_view(cx, move |window, cx| KitHost(cx.new(|cx| { let mut f = super::Input::new("", window, cx); f.email = email; f }), at)) };
+        let mut vcx = vcx.clone();
+        let field = vcx.update(|_, cx| host.read(cx).0.clone());
+        let text = text.to_string();
+        vcx.update(|window, cx| field.update(cx, |t, cx| { t.set_text(&text, cx); window.focus(&t.focus_handle(cx), cx); }));
+        field_heard(&mut vcx, &field);
+        keys_as_the_app(&mut vcx);
+        vcx.run_until_parked();
+        KitField { cx: vcx, field, at }
+    }
+    fn keys(&mut self, keys: &str) { self.cx.simulate_keystrokes(keys); self.cx.run_until_parked(); }
+    fn typed(&mut self, text: &str) { self.cx.simulate_input(text); self.cx.run_until_parked(); }
+    fn mark(&mut self, text: &str) { let n = text.encode_utf16().count(); self.platform(|h, w, cx| h.replace_and_mark_text_in_range(None, text, Some(n..n), w, cx)) }
+    fn commit(&mut self, text: &str) { self.platform(|h, w, cx| h.replace_text_in_range(None, text, w, cx)) }
+    fn text(&mut self) -> String { self.cx.update(|_, cx| self.field.read(cx).text.clone()) }
+    fn selection(&mut self) -> Range<usize> { self.cx.update(|_, cx| self.field.read(cx).selection(cx)) }
+    fn query(&mut self) -> String { self.cx.update(|_, cx| self.field.read(cx).query().into_owned()) }
+    fn field_bounds(&mut self) -> Bounds<Pixels> { self.cx.update(|window, _| window.refresh()); self.cx.run_until_parked(); self.at.get().expect("the field is drawn") }
+    fn keyboard(&mut self) -> KeyboardKind { self.platform(|h, w, cx| h.keyboard_kind(w, cx)) }
+    fn caret_bounds(&mut self) -> Option<Bounds<Pixels>> {
+        self.field_bounds();
+        let c = { let t = self.text(); let e = self.selection().end; crate::input::to16(&t, e) };
+        self.platform(|h, w, cx| h.bounds_for_range(c..c, w, cx))
+    }
+}
+
+field_contract!(field_kit, super::KitField);
 
 // ---- selects ----
 
@@ -361,9 +453,10 @@ pub(crate) trait SelectDriver: Sized {
     fn before(&mut self) -> bool;
 }
 
-/// design/FOCUS.md: Tab reaches the trigger, ↩ opens it on the choice; ↑ ↓ light the rows (the
-/// ends stay put), the keyboard staying on the trigger; ↩ picks and closes, and its release doesn't
-/// click the trigger open again; Esc closes without picking.
+/// design/FOCUS.md, Base UI's: Tab reaches the trigger, ↩ opens it on the choice and the keyboard
+/// moves into the list; ↑ ↓ light the rows (the ends stay put); ↩ picks and closes, the keyboard
+/// back on the trigger, and its release doesn't click the trigger open again; Esc closes without
+/// picking; ↓ on a shut one opens it too.
 fn select_keys<S: SelectDriver>(cx: &mut TestAppContext) {
     let mut s = S::open(cx);
     assert!(!s.on_trigger());
@@ -379,10 +472,10 @@ fn select_keys<S: SelectDriver>(cx: &mut TestAppContext) {
     s.key("up");
     s.key("up");
     assert_eq!(s.lit(), Some("alpha"), "↑ stops at the first");
-    assert!(s.on_trigger(), "the keyboard stays on the trigger");
+    assert!(!s.on_trigger(), "the keyboard is in the list");
     s.key("enter");
     assert_eq!((s.is_open(), s.picked()), (false, "alpha"), "↩ picks and closes, and stays closed");
-    assert!(s.on_trigger());
+    assert!(s.on_trigger(), "the keyboard back on the trigger");
     s.key("space");
     assert!(s.is_open(), "space opens it");
     s.key("down");
@@ -393,6 +486,12 @@ fn select_keys<S: SelectDriver>(cx: &mut TestAppContext) {
     s.key("down");
     s.key("space");
     assert_eq!((s.is_open(), s.picked()), (false, "bravo"), "space picks too");
+    assert!(s.on_trigger());
+    s.key("down");
+    assert_eq!((s.is_open(), s.lit()), (true, Some("bravo")), "↓ opens a shut one on the choice");
+    assert!(!s.on_trigger(), "the keyboard in the list");
+    s.key("escape");
+    assert!(!s.is_open() && s.on_trigger());
 }
 
 /// The pointer: a click on the trigger opens it and another closes it; a row clicked is picked;
@@ -463,6 +562,7 @@ impl OurSelect {
 }
 impl SelectDriver for OurSelect {
     fn open(cx: &mut TestAppContext) -> Self {
+        cx.update(super::kit::init);
         let (host, vcx) = cx.add_window_view(|_, cx| SelectHost { before: cx.focus_handle().tab_stop(true), open: false, lit: None, picked: 1, at: None });
         let vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(800.), px(600.)));
@@ -698,7 +798,7 @@ pub(crate) struct OurMenu { cx: VisualTestContext, host: Entity<MenuHost> }
 
 impl MenuDriver for OurMenu {
     fn open(cx: &mut TestAppContext, left: f32) -> Self {
-        let (host, vcx) = cx.add_window_view(|_, _| MenuHost { left, sub: false, clicked: vec![], long: None, shut: false, under: (false, false) });
+        let (host, vcx) = window_view(cx, move |_, _| MenuHost { left, sub: false, clicked: vec![], long: None, shut: false, under: (false, false) });
         let mut vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(MENU_WINDOW), px(600.)));
         vcx.update(|window, cx| { super::menu::set_viewport(window); window.refresh(); let _ = cx; });
@@ -849,7 +949,7 @@ impl OurDialog {
 }
 impl DialogDriver for OurDialog {
     fn open(cx: &mut TestAppContext) -> Self {
-        let (host, vcx) = cx.add_window_view(|_, cx| DialogHost { clicked: false, hovered: false, at: None, open: true, answer: None, under: cx.focus_handle().tab_stop(true), scope: super::dialog::DialogFocus::new(cx), cancel: cx.focus_handle().tab_stop(true), action: cx.focus_handle().tab_stop(true) });
+        let (host, vcx) = window_view(cx, |_, cx| DialogHost { clicked: false, hovered: false, at: None, open: true, answer: None, under: cx.focus_handle().tab_stop(true), scope: super::dialog::DialogFocus::new(cx), cancel: cx.focus_handle().tab_stop(true), action: cx.focus_handle().tab_stop(true) });
         let mut vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(800.), px(600.)));
         vcx.run_until_parked();
@@ -893,6 +993,12 @@ impl DialogDriver for OurDialog {
 }
 
 dialog_contract!(dialog_ours, super::OurDialog);
+
+/// A window showing the view `build` makes, under GPUI Kit's root as every window of the app is
+/// (`design::kit::open`).
+fn window_view<V: Render + 'static>(cx: &mut TestAppContext, build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static) -> (Entity<V>, VisualTestContext) {
+    super::kit::test_window(cx, move |window, cx| cx.new(|cx| build(window, cx)))
+}
 
 /// `ms` of the test's clock a frame (16ms) at a time, each frame drawn: what opens on the way (a
 /// submenu, a tooltip) is born on time and its entrance runs as on screen.
@@ -1035,7 +1141,7 @@ pub(crate) struct OurTooltip { cx: VisualTestContext, at: std::rc::Rc<std::cell:
 impl TooltipDriver for OurTooltip {
     fn open(cx: &mut TestAppContext, p: Point<Pixels>) -> Self {
         let at = std::rc::Rc::new(std::cell::Cell::new(None));
-        let (v, vcx) = { let at = at.clone(); cx.add_window_view(move |_, cx| TipHost(p, at, cx.focus_handle())) };
+        let (v, vcx) = { let at = at.clone(); window_view(cx, move |_, cx| TipHost(p, at, cx.focus_handle())) };
         let mut vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(TIP_WINDOW.0), px(TIP_WINDOW.1)));
         let host = v.read_with(&vcx, |h, _| h.2.clone());
@@ -1114,7 +1220,7 @@ impl Render for ButtonHost {
 pub(crate) struct OurButton { cx: VisualTestContext, host: Entity<ButtonHost> }
 impl ButtonDriver for OurButton {
     fn open(cx: &mut TestAppContext, disabled: bool) -> Self {
-        let (host, vcx) = cx.add_window_view(|_, _| ButtonHost { disabled, clicks: 0, at: Default::default() });
+        let (host, vcx) = window_view(cx, move |_, _| ButtonHost { disabled, clicks: 0, at: Default::default() });
         let vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(600.), px(400.)));
         vcx.run_until_parked();
@@ -1253,7 +1359,7 @@ impl OurScroll {
 impl ScrollDriver for OurScroll {
     fn open(cx: &mut TestAppContext) -> Self {
         let (handle, at) = (ScrollHandle::new(), std::rc::Rc::new(std::cell::Cell::new(None)));
-        let (_, vcx) = { let (h, a) = (handle.clone(), at.clone()); cx.add_window_view(move |_, _| ScrollHost(h, a)) };
+        let (_, vcx) = { let (h, a) = (handle.clone(), at.clone()); window_view(cx, move |_, _| ScrollHost(h, a)) };
         let mut s = OurScroll { cx: vcx.clone(), handle, at };
         s.frame();
         s.frame();
@@ -1373,7 +1479,7 @@ impl Render for ChoiceHost {
         let spy = |at: &At| { let at = at.clone(); canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0() };
         let switch = super::rows::switch("contract-switch", self.sw).on_click(cx.listener(|h: &mut Self, _, _, cx| { h.sw = !h.sw; cx.notify() }));
         let check = super::focus::focusable(div().id("contract-check").relative().child(super::Checkbox::new(self.ck)).child(spy(&self.at[1])), 6.)
-            .space_only().on_click(cx.listener(|h: &mut Self, _, _, cx| { h.ck = !h.ck; cx.notify() }));
+            .space_only().kind(super::focus::Kind::Check { on: self.ck, partial: false }).on_click(cx.listener(|h: &mut Self, _, _, cx| { h.ck = !h.ck; cx.notify() }));
         let mut seg = super::Segmented::new("contract-seg");
         for (i, l) in ["aa", "bb", "cc"].iter().enumerate() {
             seg = seg.child(super::Segment::new(("contract-seg", i), *l).selected(self.seg == i).on_click(cx.listener(move |h: &mut Self, _, _, cx| { h.seg = i; cx.notify() })));

@@ -241,14 +241,12 @@ impl Workspace {
     }
 
     /// 移到最前 / 移到最后 on the checked rows: each to the top or the bottom among its siblings, keeping
-    /// their order. Under an automatic order nothing moves and a toast says why, as a drag's does.
+    /// their order. Where an automatic order lists them nothing moves and a toast says why, as a drag's does.
     pub(crate) fn batch_to_end(&mut self, last: bool, cx: &mut Context<Self>) {
-        if self.folder_page.read(cx).order().field != crate::folder_page::PageSort::Manual {
-            self.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::l10n::tr("当前按自动顺序排列", "Pages are sorted automatically"))
-                .description(crate::l10n::tr("在文件夹页的「显示」里选「手动排序」后可以拖动", "Choose Manual order in a folder's View menu to drag them")), cx);
-            return;
-        }
         let Some(sel) = self.batch.read(cx).ids.clone() else { return };
+        let mut levels: Vec<Option<String>> = self.entries.iter().filter(|e| sel.contains(&e.id)).map(|e| e.meta.parent.clone()).collect();
+        levels.dedup();
+        for l in levels { if !self.placed_by_hand(l.as_deref(), cx) { return } }
         let tree = Tree::new(&self.entries);
         let ids = tree.outermost(&sel);
         let rows: Vec<(String, Option<String>)> = tree.rows(|_| true).into_iter().map(|(e, _)| (e.id.clone(), e.meta.parent.clone())).collect();

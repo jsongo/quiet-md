@@ -25,6 +25,21 @@ pub const TOAST: Duration = Duration::from_millis(400);
 /// `slide-in-from-*-2`.
 pub const SLIDE: f32 = 8.;
 
+/// The springs' clock (hover, drags, the sidebar's rows): the wall clock, or under a UI script
+/// with `FDL_CLOCK` one that stands still between frames the script draws itself, each 1/120 s
+/// on (`tick`, from `wait`), so a shot mid-animation is the same picture every run and in every
+/// build (tools/harness/compare.py). Frames the display link draws between see no time pass.
+pub fn now() -> Instant {
+    match *CLOCK { Some(t0) => t0 + FRAME * TICKS.load(std::sync::atomic::Ordering::Relaxed) as u32, None => Instant::now() }
+}
+/// Under `FDL_CLOCK`: one frame's time on.
+pub fn tick() { TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+/// The clock is the script's (`FDL_CLOCK`).
+pub fn fixed() -> bool { CLOCK.is_some() }
+pub const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 120);
+static CLOCK: std::sync::LazyLock<Option<Instant>> = std::sync::LazyLock::new(|| (crate::devtools::scripted() && std::env::var_os("FDL_CLOCK").is_some()).then(Instant::now));
+static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Whether layers move: not with the system's 减弱动态效果 (`prefers-reduced-motion`), nor under a
 /// UI script (a shot right after a click must not catch a layer halfway) unless `FDL_ANIMATE` asks
 /// for the frames.
@@ -66,11 +81,14 @@ struct Born { at: Option<Instant>, side: Option<Side> }
 /// A layer coming in: `child` fades in and slides `SLIDE` in from its `side` over `dur`, counted
 /// from the first frame it is drawn under `id` (a layer drawn again under the same id doesn't come
 /// in again). It moves where it paints and takes the pointer, never its layout.
-pub struct Enter { id: ElementId, child: AnyElement, dur: Duration, side: Option<Option<Side>>, by: Option<f32>, at: Option<f32> }
+pub struct Enter { id: ElementId, child: AnyElement, dur: Duration, side: Option<Option<Side>>, toward: Option<Point<Pixels>>, by: Option<f32>, at: Option<f32> }
 impl Enter {
-    pub fn new(id: impl Into<ElementId>, child: impl IntoElement, dur: Duration) -> Self { Enter { id: id.into(), child: child.into_any_element(), dur, side: None, by: Some(SLIDE), at: None } }
+    pub fn new(id: impl Into<ElementId>, child: impl IntoElement, dur: Duration) -> Self { Enter { id: id.into(), child: child.into_any_element(), dur, side: None, toward: None, by: Some(SLIDE), at: None } }
     /// The side it is on, rather than guessed from the pointer (`side_of`); None: it only fades.
     pub fn side(mut self, s: Option<Side>) -> Self { self.side = Some(s); self }
+    /// Its side from where it is against `p` (`side_of`), not against the pointer: a tooltip's
+    /// trigger, which the keyboard may have opened it from.
+    pub fn toward(mut self, p: Point<Pixels>) -> Self { self.toward = Some(p); self }
     /// It slides its own height (or width) rather than `SLIDE` (Sonner's `translateY(100%)`).
     pub fn whole(mut self) -> Self { self.by = None; self }
     /// Its progress is the caller's (0 out, 1 in): a toast going away as its clock runs out.
@@ -85,7 +103,7 @@ impl Element for Enter {
         (self.child.request_layout(window, cx), ())
     }
     fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, b: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> f32 {
-        let mouse = window.mouse_position();
+        let mouse = self.toward.unwrap_or_else(|| window.mouse_position());
         let (want, dur) = (self.side, self.dur.as_secs_f32());
         // the executor's clock: a test's simulated time, the wall's in the app
         let now = cx.background_executor().now();

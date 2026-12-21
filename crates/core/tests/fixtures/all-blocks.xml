@@ -76,6 +76,7 @@
     B --&gt;|是| C[结束]</code></pre>
 <pre lang="mermaid" view="code"><code>sequenceDiagram
     A-&gt;&gt;B: 你好</code></pre>
+<html name="demo.html" view="interactive">&lt;button&gt;预览&lt;/button&gt;</html>
 <pre lang="html" md-raw="true"><code>&lt;details&gt;
 &lt;summary&gt;更多&lt;/summary&gt;</code></pre>
 <hr/>
@@ -134,6 +135,8 @@
 <datatable src=".assets/3f2a.sqlite" table="任务" view="表格" height="420"/>
 <datatable src=".assets/3f2a.sqlite" height="320" width="960"/>
 <datatable doc-id="d7af" src="Projects/Tasks.sqlite" table="Tasks" view="This week" height="420"/>
+<figure view-type="Card"><cite type="doc" href="../工作/周报.xml" file-type="docx">周报</cite></figure>
+<figure view-type="Preview" height="480" align="center"><cite type="doc" href="画板/流程.excalidraw" file-type="docx">流程</cite></figure>
 <sheet token="shtabc"/>
 <bookmark href="https://example.com" title="书签"/>
 <p>评论 <span comment-ids="ctext00000001">被评论的<b>文字</b></span><span comment-ids="ctext00000001 ctext00000002"><span text-color="red">重叠</span></span> 之后</p>

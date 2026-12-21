@@ -57,21 +57,6 @@ pub(crate) struct OpenNote {
     _sub: Subscription,
 }
 
-thread_local! {
-    /// Every 记录详情's note, by id: one document with the windows showing it as a page
-    /// (`Workspace::document_peers`, `mirror_note`) and with each other (#488).
-    static OPEN: std::cell::RefCell<Vec<(String, WeakEntity<Editor>)>> = Default::default();
-}
-
-/// The 记录详情 editors showing note `id`, but `but`.
-pub(crate) fn editors(id: &str, but: Option<&Entity<Editor>>) -> Vec<Entity<Editor>> {
-    OPEN.with(|o| {
-        let mut o = o.borrow_mut();
-        o.retain(|(_, e)| e.upgrade().is_some());
-        o.iter().filter(|(i, _)| i == id).filter_map(|(_, e)| e.upgrade()).filter(|e| Some(e) != but).collect()
-    })
-}
-
 /// Records or fields about to go, whose notes are asked about first.
 pub(crate) struct Ask {
     records: Vec<RecId>,
@@ -288,36 +273,15 @@ fn make(v: &mut TableView, h: &Place, cell: CellId, title: &str, cx: &mut Contex
     Some(id)
 }
 
-/// What a note asks of the windows (`app::note_host`, given at the start): the editors of the
-/// windows' pages showing a document, and a change to one followed in them.
-pub struct Host {
-    pub showing: fn(&str, &mut App) -> Vec<Entity<Editor>>,
-    pub mirror: fn(&str, &fdl_core::editor::core::Core, &mut App),
-}
-pub static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
-fn showing(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { HOST.get().map(|h| (h.showing)(id, cx)).unwrap_or_default() }
-
 /// Show document `id` in 记录详情 as `cell`'s note.
 fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut Context<TableView>) {
     if v.notes.open.as_ref().is_some_and(|o| o.cell == cell && o.id == id) { return; }
     close(v, cx);
-    let Some(store) = store(cx) else { return };
-    // Open elsewhere already (a window's page, another 记录详情): its live state, its save baseline (#488).
-    let peer = showing(id, cx).into_iter().chain(editors(id, None)).next();
-    let doc = match store.load_for_edit(id, peer.is_some()) {
-        Ok(d) => d,
+    // Open elsewhere already (a window's page, another 记录详情, a 嵌入): its live state, its save baseline (#488).
+    let editor = match crate::editor::linked::open(id, window, cx) {
+        Ok(e) => e,
         Err(e) => { log::error!("笔记打不开 {id}: {e:#}"); return; }
     };
-    let meta = store.listed(|tops| tops.iter().flat_map(|r| &r.1).find(|e| e.id == id).map(|e| e.meta.clone()));
-    let editor = cx.new(|cx| {
-        let mut e = Editor::new(doc, meta.as_ref().map_or_else(crate::time::now, |m| m.modified), Default::default(), window, cx);
-        if let Some(m) = &meta { e.created = m.created; }
-        // the panel is narrow: no outline beside the text
-        e.cat_pinned = false;
-        e
-    });
-    if let Some(p) = peer { let core = p.read(cx).core.clone(); editor.update(cx, |e, cx| e.receive_document(&core, cx)); }
-    OPEN.with(|o| o.borrow_mut().push((id.to_string(), editor.downgrade())));
     let sub = cx.subscribe_in(&editor, window, |v, _, ev: &EditorEvent, _, cx| match ev {
         EditorEvent::Changed => changed(v, cx),
         EditorEvent::Save => save(v, cx),
@@ -332,10 +296,9 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
 fn changed(v: &mut TableView, cx: &mut Context<TableView>) {
     let Some(o) = v.notes.open.as_mut() else { return };
     o.dirty = true;
-    // The windows and other 记录详情 showing it follow at once.
-    let (id, core) = (o.id.clone(), o.editor.read(cx).core.clone());
-    if let Some(host) = HOST.get() { (host.mirror)(&id, &core, cx) }
-    for e in editors(&id, Some(&o.editor)) { e.update(cx, |e, cx| e.receive_document(&core, cx)); }
+    // The windows and other views showing it follow at once.
+    let (id, editor) = (o.id.clone(), o.editor.clone());
+    crate::editor::linked::mirror(&id, &editor, cx);
     o.save = Some(cx.spawn(async move |this, cx| {
         cx.background_executor().timer(Duration::from_millis(800)).await;
         let _ = this.update(cx, save);
@@ -349,30 +312,22 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
     let Some(o) = v.notes.open.as_mut().filter(|o| o.dirty) else { return };
     o.save = None;
     let (id, cell, editor) = (o.id.clone(), o.cell, o.editor.clone());
-    let Some(store) = store(cx) else { return };
     let doc = editor.read(cx).core.doc.clone();
-    match store.with(Some(&id), |s| s.save_editor(&id, &doc)) {
-        Ok(meta) => {
-            if let Some(o) = v.notes.open.as_mut() { o.dirty = false; }
-            // changed outside since it was read: the save merged the two, the editor takes the merge
-            if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { editor.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
-            editor.update(cx, |e, _| e.modified = meta.modified);
-            // the cell follows the file; the index is put right at once so the cell never reads 找不到笔记 in between
-            if let Some(h) = v.notes.place.clone() {
-                let mut index = (*v.notes.index).clone();
-                index.retain(|_, n| n.id != id);
-                index.insert(meta.rel.clone(), NoteInfo { id: id.clone(), title: doc.title.text.clone(), empty: doc.plain_text().trim().is_empty() });
-                v.notes.index = Rc::new(index);
-                if let Some(rel) = v.notes.mine.get_mut(&id) { *rel = meta.rel.clone(); }
-                let (tid, href) = (v.table, field::note_href(&h.rel, &meta.rel));
-                let stale = v.state.read(cx).doc.base.table(tid).and_then(|t| t.record(cell.0)).is_some_and(|r| matches!(r.get(cell.1), Value::Text(old) if *old != href));
-                if stale { v.edit(cx, |d| d.set_cells(tid, vec![(cell.0, cell.1, Value::Text(href))])); }
-            }
-            let saved = NoteSaved { id, title: doc.title.text.clone(), icon: doc.icon.clone(), body: doc.plain_text().into(), meta };
-            store.update_listed(&saved.id, |e| { (e.title, e.icon, e.body) = (saved.title.clone(), saved.icon.clone(), saved.body.clone()); e.meta.rel = saved.meta.rel.clone(); e.meta.modified = saved.meta.modified; });
-            cx.emit(TableEvent::NoteSaved(Box::new(saved)));
+    if let Some(saved) = crate::editor::linked::save(&id, &editor, cx) {
+        let meta = &saved.meta;
+        if let Some(o) = v.notes.open.as_mut() { o.dirty = false; }
+        // the cell follows the file; the index is put right at once so the cell never reads 找不到笔记 in between
+        if let Some(h) = v.notes.place.clone() {
+            let mut index = (*v.notes.index).clone();
+            index.retain(|_, n| n.id != id);
+            index.insert(meta.rel.clone(), NoteInfo { id: id.clone(), title: doc.title.text.clone(), empty: doc.plain_text().trim().is_empty() });
+            v.notes.index = Rc::new(index);
+            if let Some(rel) = v.notes.mine.get_mut(&id) { *rel = meta.rel.clone(); }
+            let (tid, href) = (v.table, field::note_href(&h.rel, &meta.rel));
+            let stale = v.state.read(cx).doc.base.table(tid).and_then(|t| t.record(cell.0)).is_some_and(|r| matches!(r.get(cell.1), Value::Text(old) if *old != href));
+            if stale { v.edit(cx, |d| d.set_cells(tid, vec![(cell.0, cell.1, Value::Text(href))])); }
         }
-        Err(e) => log::error!("笔记保存失败 {id}: {e:#}"),
+        cx.emit(TableEvent::NoteSaved(Box::new(saved)));
     }
     cx.notify();
 }
@@ -381,9 +336,8 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
 pub(crate) fn close(v: &mut TableView, cx: &mut Context<TableView>) {
     save(v, cx);
     if let Some(o) = v.notes.open.take() {
-        // The baseline stays while a window or another 记录详情 shows it.
-        let shown = !showing(&o.id, cx).is_empty() || !editors(&o.id, Some(&o.editor)).is_empty();
-        if !shown && let Some(store) = store(cx) { store.forget_loaded(&o.id); }
+        // The baseline stays while a window or another view shows it.
+        crate::editor::linked::close(&o.id, &o.editor, cx);
         cx.notify();
     }
 }

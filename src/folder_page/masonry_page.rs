@@ -58,7 +58,7 @@ impl FolderPage {
         let resized = changed && had && m.width != width;
         m.width = width;
         let old_targets = if changed { std::mem::replace(&mut m.targets, cards.list.iter().zip(&lay.rects).map(|(c, r)| (c.key.clone(), *r)).collect()) } else { HashMap::new() };
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         let dt = m.last.map_or(0., |t| now.duration_since(t).as_secs_f32()).min(1. / 30.);
         m.last = Some(now);
         if (top - m.top).abs() > 0.5 { m.heading = (top - m.top).signum(); m.scrolled = Some(now); }
@@ -69,7 +69,16 @@ impl FolderPage {
         let mut moving = false;
         let mut seen = std::collections::HashSet::new();
         let mut shown: Vec<(usize, [f32; 4])> = vec![];
-        for (i, (c, t)) in cards.list.iter().zip(&lay.rects).enumerate() {
+        // The shortest column only grows, so tops are sorted. During reflow a spring
+        // can still be in sight far from its new target: keep the full pass then.
+        let range = if changed || m.springs.values().any(|s| s.p != s.target) {
+            0..lay.rects.len()
+        } else {
+            let tallest = layout::card_h(lay.col_w, layout::MIN_RATIO);
+            lay.rects.partition_point(|r| r[1] + tallest < lo)..lay.rects.partition_point(|r| r[1] <= hi)
+        };
+        for i in range {
+            let (c, t) = (&cards.list[i], &lay.rects[i]);
             let near = meets(t) || m.springs.get(&c.key).is_some_and(|s| meets(&s.p));
             if !near { continue }
             // a card coming into view as the layout changes starts from where it was, if that was near
@@ -120,6 +129,7 @@ impl FolderPage {
         let mut boxes = HashMap::new();
         let mut els: Vec<AnyElement> = Vec::with_capacity(shown.len());
         let mut fading = false;
+        let animate = crate::folder_card::hover_motion();
         for (i, p) in shown {
             let c = &cards.list[i];
             let [x, y, w, h] = p;
@@ -142,10 +152,14 @@ impl FolderPage {
                     let shown_a = 1. - (1. - t) * (1. - t);
                     // under the pointer: in slowly, out quickly, from wherever it is
                     let on = resting.is_some_and(|(h, _)| h == pi) && hidden.is_none();
-                    let f = m.hovers.entry(c.key.clone()).or_insert(Lean { from: 0., to: 0., at: now, dur: HOVER_OUT });
-                    if (f.to == 1.) != on { *f = Lean { from: f.value(now), to: if on { 1. } else { 0. }, at: now, dur: if on { HOVER_IN } else { HOVER_OUT } }; }
-                    if !f.done(now) { fading = true; }
-                    let hz = f.value(now);
+                    let hz = if !animate {
+                        if on { 1. } else { 0. }
+                    } else if on || m.hovers.contains_key(&c.key) {
+                        let f = m.hovers.entry(c.key.clone()).or_insert(Lean { from: 0., to: 0., at: now, dur: HOVER_OUT });
+                        if (f.to == 1.) != on { *f = Lean { from: f.value(now), to: if on { 1. } else { 0. }, at: now, dur: if on { HOVER_IN } else { HOVER_OUT } }; }
+                        fading |= !f.done(now);
+                        f.value(now)
+                    } else { 0. };
                     let zoom = 1. + HOVER_ZOOM * hz;
                     let zoomed = hz > 0. && shown_a >= 1.;
                     let (path3, long) = (pic.path.clone(), decode_long(dec, ratio));
@@ -176,7 +190,7 @@ impl FolderPage {
                 }
             });
         }
-        m.hovers.retain(|_, f| f.to != 0. || !f.done(now));
+        m.hovers.retain(|_, f| animate && (f.to != 0. || !f.done(now)));
         m.shown = boxes;
         drop(m);
         if moving || fading { window.request_animation_frame(); }

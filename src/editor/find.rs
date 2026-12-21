@@ -64,6 +64,12 @@ const BTN_W: f32 = 80.;
 impl Editor {
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.core.extra.clear();
+        self.html_full = None;
+        if let Some(code) = self.source_view(window, cx) {
+            code.update(cx, |e, cx| e.open_find(false, window, cx));
+            return
+        }
+        let replace = replace && self.html_file.is_none();
         // a 数据库 in front searches its cells (it has no 替换)
         if self.find_in_table(window, cx) { return }
         // Seed the query with a single-line selection, like the browser find bar.
@@ -98,7 +104,9 @@ impl Editor {
         // Leave the current hit selected.
         if let Some((id, r)) = f.current.and_then(|i| f.matches.get(i).cloned()) {
             self.core.block_sel = None;
-            self.core.sel = Selection { anchor: Pos::new(id, r.start), head: Pos::new(id, r.end) };
+            self.core.sel = if let Some(src) = &self.source_index {
+                Selection { anchor: src.pos(&self.core, r.start), head: src.pos(&self.core, r.end) }
+            } else { Selection { anchor: Pos::new(id, r.start), head: Pos::new(id, r.end) } };
             self.toolbar_hidden = true;
         }
         window.focus(&self.focus, cx);
@@ -111,6 +119,28 @@ impl Editor {
     /// 画板's text before any in the text opens the board at it (`show_board_hit`).
     /// With `on`, the hit [`body_hit_on`] that line finds (#467).
     pub fn reveal_body_hit(&mut self, q: &str, on: Option<(&str, usize)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.html_full = None;
+        if let Some(code) = self.source_view(window, cx) {
+            return code.update(cx, |e, cx| e.reveal_body_hit(q, on, window, cx))
+        }
+        if let Some(src) = &self.source_index {
+            let Ok(Some(re)) = compile(&regex::escape(q)) else { return false };
+            let hit = on.and_then(|(line, nth)| {
+                src.text.match_indices(line).filter(|(i, _)| {
+                    let end = i + line.len();
+                    (*i == 0 || src.text.as_bytes()[i - 1] == b'\n') && (end == src.text.len() || src.text.as_bytes()[end] == b'\n')
+                }).flat_map(|(i, s)| re.find_iter(s).map(move |m| i + m.start()..i + m.end())).nth(nth)
+            }).or_else(|| re.find(&src.text).map(|m| m.range()));
+            let Some(hit) = hit else { return false };
+            let anchor = src.pos(&self.core, hit.start);
+            let head = src.pos(&self.core, hit.end);
+            self.core.sel = Selection { anchor, head };
+            self.restore_top = None;
+            self.reveal = Some((super::render::Reveal::Find(anchor), 0));
+            window.refresh();
+            cx.notify();
+            return true
+        }
         if self.table_file { return false; }
         if let Some((line, nth)) = on.filter(|_| !self.board_file) { return self.reveal_hit(body_hit_on(&self.core, q, line, nth), window, cx) }
         let hit = if self.board_file { None } else { first_body_hit(&self.core, q) };
@@ -137,6 +167,22 @@ impl Editor {
     pub fn refresh_find(&mut self, from_caret: bool, cx: &App) {
         let Some(old) = self.find.take() else { return };
         let q = self.find_field.read(cx).text.clone();
+        // A match can span more than one displayed page. Keep source hits in
+        // original byte coordinates, mapping only for scrolling and painting.
+        if let Some(src) = &self.source_index {
+            let pattern = if old.regex { q.to_string() } else { regex::escape(&q) };
+            let re = compile(&pattern);
+            let invalid = re.is_err();
+            let mut matches: Vec<_> = re.ok().flatten().map(|re| re.find_iter(&src.text).filter(|m| !m.is_empty())
+                .take(MAX_HITS + 1).map(|m| (src.pos(&self.core, m.start()).block, m.range())).collect()).unwrap_or_default();
+            let capped = matches.len() > MAX_HITS;
+            matches.truncate(MAX_HITS);
+            let anchor = if from_caret { src.offset(&self.core, self.core.ordered().0) }
+                else { old.current.and_then(|i| old.matches.get(i)).map_or(0, |(_, r)| r.start) };
+            let current = (!matches.is_empty()).then(|| matches.iter().position(|(_, r)| r.start >= anchor).unwrap_or(0));
+            self.find = Some(Find { replace: false, regex: old.regex, invalid, capped, matches, current });
+            return
+        }
         let units = self.core.units();
         let re = if old.regex { compile(&q) } else { Ok(None) };
         let invalid = re.is_err();
@@ -175,6 +221,13 @@ impl Editor {
     /// Hits inside one text line, for painting.
     pub fn find_hits(&self, id: BlockId) -> Vec<(Range<usize>, bool)> {
         let Some(f) = &self.find else { return vec![] };
+        if let Some(src) = &self.source_index {
+            let start = src.page(&self.core, id).start;
+            let end = start + self.core.len_of(id);
+            let first = f.matches.partition_point(|(_, r)| r.end <= start);
+            return f.matches.iter().enumerate().skip(first).take_while(|(_, (_, r))| r.start < end)
+                .map(|(i, (_, r))| (r.start.saturating_sub(start)..r.end.min(end) - start, f.current == Some(i))).collect()
+        }
         f.matches
             .iter()
             .enumerate()
@@ -201,7 +254,8 @@ impl Editor {
     /// Bring the current hit into view (centered when it was off screen).
     fn scroll_to_current(&mut self, window: &mut Window) {
         let Some((id, r)) = self.find.as_ref().and_then(|f| f.matches.get(f.current?).cloned()) else { return };
-        self.reveal = Some((super::render::Reveal::Find(Pos::new(id, r.start)), 0));
+        let start = self.source_index.as_ref().map_or_else(|| Pos::new(id, r.start), |s| s.pos(&self.core, r.start));
+        self.reveal = Some((super::render::Reveal::Find(start), 0));
         window.refresh();
     }
 
@@ -449,7 +503,7 @@ impl Editor {
                     .border_b_1()
                     .border_color(Theme::line_divider())
                     .child(tab("find-tab", crate::l10n::text("查找"), !replace, false))
-                    .child(tab("replace-tab", crate::l10n::text("替换"), replace, true))
+                    .when(self.html_file.is_none(), |d| d.child(tab("replace-tab", crate::l10n::text("替换"), replace, true)))
                     .child(
                         Button::ghost("find-close")
                             .sized(ButtonSize::Xs)

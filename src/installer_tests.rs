@@ -1,4 +1,6 @@
 //! Contract tests for the Windows Inno Setup installer script (`packaging/windows/quiet-md.iss`).
+//! Unit tests of the app rather than an integration test in tests/: a package with integration tests has
+//! `cargo test` build its binary as well, a second whole build of the app on every test run.
 
 use std::collections::HashMap;
 

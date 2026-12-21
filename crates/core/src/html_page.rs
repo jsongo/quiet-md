@@ -7,10 +7,7 @@
 use crate::model::*;
 use std::path::Path;
 
-/// File names an HTML page has, in any case.
-pub fn is_html_name(name: &str) -> bool {
-    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, e)| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
-}
+pub use crate::model::is_html_name;
 
 /// `text` (an HTML file named `name` in `dir`) as a page to read.
 pub fn read(text: &str, name: &str, dir: Option<&Path>) -> Document {

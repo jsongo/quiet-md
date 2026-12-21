@@ -484,8 +484,30 @@ fn objects(c: &Core, f: impl Fn(&InlineKind) -> bool) -> Vec<Pos> {
 fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(37) {
+    match rng.below(41) {
+        40 => {
+            let ids = visible(c, |b| matches!(b.kind, BlockKind::Html(_)));
+            let view = *rng.pick(&[HtmlView::Preview, HtmlView::Card, HtmlView::Link, HtmlView::Interactive]);
+            if let Some(&id) = ids.get(rng.below(ids.len().max(1))) {
+                c.set_html_view(id, view);
+                return format!("set_html_view({id:?}, {view:?})")
+            }
+            c.paste_blocks(vec![Block::new(BlockKind::Html(HtmlBlock { source: "<p>HTML</p>".into(), view, ..Default::default() }), RichText::default())]);
+            format!("paste_html({view:?})")
+        }
         35 | 36 => comment_step(c, rng),
+        37 | 38 => {
+            // 格式刷: picked up here, then painted over another selection (or a caret's block)
+            let Some(brush) = c.pick_format() else { return "pick_format(none)".into() };
+            let (a, h) = (any(rng), any(rng));
+            let off = |c: &Core, id: BlockId, rng: &mut Rng| { let t = c.text_of(id).map_or(String::new(), |t| t.text.clone()); let mut k = rng.below(t.len() + 1); while !t.is_char_boundary(k) { k -= 1 } k };
+            let (oa, oh) = (off(c, a, rng), off(c, h, rng));
+            c.sel = Selection { anchor: Pos::new(a, oa), head: Pos::new(h, oh) };
+            c.block_sel = None;
+            c.fix_selection();
+            c.paint_format(&brush);
+            format!("paint_format({brush:?})")
+        }
         33 => {
             // 属性 panel: set, rename, move, remove one, or write the YAML by hand.
             use crate::props::{self, Value};
@@ -529,7 +551,7 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
         3 => {
             let ps = objects(c, |k| matches!(k, InlineKind::Reminder(_)));
             let Some(&p) = ps.get(rng.below(ps.len().max(1))) else { return "set_reminder(none)".into() };
-            c.set_reminder(p, &InlineReminder { expire: 1_800_000_000_000, notify: 1_799_999_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50) });
+            c.set_reminder(p, &InlineReminder { expire: 1_800_000_000_000, notify: 1_799_999_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50), countdown: false });
             format!("set_reminder({p:?})")
         }
         4 => {
@@ -546,6 +568,24 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
             let Some(&p) = ps.get(rng.below(ps.len().max(1))) else { return "inline_to_file(none)".into() };
             let v = *rng.pick(&[FileView::Card, FileView::Preview]);
             format!("inline_to_file({p:?}, {v:?}) = {:?}", c.inline_to_file(p, v))
+        }
+        // 嵌入 (#831): a mention shown as a card or a preview, its view and height, and back
+        39 => {
+            let es = visible(c, |b| matches!(b.kind, BlockKind::Embed { .. }));
+            if let Some(&id) = es.get(rng.below(es.len().max(1))).filter(|_| rng.chance(60)) {
+                return match rng.below(3) {
+                    0 => { c.set_embed(id, FileView::Card, None); format!("set_embed({id:?}, Card)") }
+                    1 => { let h = rng.chance(50).then_some(240.); c.set_embed(id, FileView::Preview, h); format!("set_embed({id:?}, Preview, {h:?})") }
+                    _ => { c.embed_to_inline(id); format!("embed_to_inline({id:?})") }
+                };
+            }
+            let ps = objects(c, |k| matches!(k, InlineKind::DocLink(_)));
+            let Some(&p) = ps.get(rng.below(ps.len().max(1))) else {
+                c.insert_doc_link(&InlineDocLink { id: "../工作/周报.xml".into(), title: "周报".into() });
+                return "insert_doc_link".into();
+            };
+            let v = *rng.pick(&[FileView::Card, FileView::Preview]);
+            format!("inline_to_embed({p:?}, {v:?}) = {:?}", c.inline_to_embed(p, v))
         }
         6 => {
             let ts = visible(c, |b| matches!(b.kind, BlockKind::DataTable(_)));
@@ -1372,7 +1412,7 @@ fn object_step(c: &mut Core, rng: &mut Rng) -> String {
             "insert_button".into()
         }
         2 => {
-            c.insert_reminder(&InlineReminder { expire: 1_700_000_000_000, notify: 1_700_000_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50) });
+            c.insert_reminder(&InlineReminder { expire: 1_700_000_000_000, notify: 1_700_000_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50), countdown: false });
             "insert_reminder".into()
         }
         3 => {

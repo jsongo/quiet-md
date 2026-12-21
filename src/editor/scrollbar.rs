@@ -58,6 +58,9 @@ const TRIES: u8 = 8;
 /// while the thumb is held, where every frame lands somewhere new and rows
 /// nobody sees were most of the frame.
 pub(super) const OVERDRAW: f32 = 600.;
+// A source item already spans many wrapped lines. Measuring another screen
+// on both sides would shape thousands of invisible glyphs on every scroll.
+pub(super) const SOURCE_OVERDRAW: f32 = 80.;
 /// How long the pointer rests before the page is aimed again.
 const REST: Duration = Duration::from_millis(80);
 
@@ -93,6 +96,7 @@ fn reaim(g: &Grab, offset: Pixels, content: Pixels, view: Pixels, now: Instant) 
 impl Editor {
     pub(super) fn page_scrollbar(&self) -> impl IntoElement {
         let list = self.list.clone();
+        let overdraw = if self.source_index.is_some() { SOURCE_OVERDRAW } else { OVERDRAW };
         let sb = self.scrollbar.clone();
         let sb2 = sb.clone();
         let list2 = list.clone();
@@ -108,7 +112,7 @@ impl Editor {
                     } else if !g.down {
                         // Let go and settled: the estimate has the thumb again.
                         sb.held.set(None);
-                        list.set_overdraw(px(OVERDRAW));
+                        list.set_overdraw(px(overdraw));
                         grab = None;
                     }
                 }
@@ -125,7 +129,7 @@ impl Editor {
                 let sb = sb2;
                 let Some((top, h, f, hitbox)) = state else {
                     if sb.held.take().is_some() {
-                        list2.set_overdraw(px(OVERDRAW));
+                        list2.set_overdraw(px(overdraw));
                     }
                     return;
                 };

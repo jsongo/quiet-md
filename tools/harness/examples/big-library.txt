@@ -28,8 +28,12 @@ wait 1000
 move 700 790
 shot big-3-scrolled
 bench 60 noop
-# 主页, with the Inbox's folder card.
-row Home
+# The top-level folder's page (主页 is gone: the heading opens it), with the Inbox's folder card.
+wheel 150 400 -300
+wait 200
+wheel 150 400 -300
+wait 1000
+row lib
 wait 4000
 move 700 790
 shot big-4-home

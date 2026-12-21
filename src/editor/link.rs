@@ -709,6 +709,8 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| { cx.stop_propagation(); e.menu = None; e.selection_to_equation(window, cx); }))),
                 Tool::Comment => rows.push(row("tm-comment", "comment", text("评论"), false, false).shortcut(hint("editor::AddComment", "⌘ + Option + M"))
                     .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| { cx.stop_propagation(); e.menu = None; e.start_comment(window, cx); }))),
+                Tool::Brush => rows.push(row("tm-brush", "paint-roller", text("格式刷"), false, false).checked(self.painter.is_some()).shortcut(hint("editor::CopyFormat", "⌘ + Control + Shift + C"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|e, ev: &MouseDownEvent, window, cx| { cx.stop_propagation(); e.brush_button(ev.click_count, window, cx); }))),
                 Tool::Turn | Tool::Color | Tool::More | Tool::Rule => {}
             }
         }

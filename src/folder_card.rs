@@ -61,7 +61,7 @@ impl FolderCards {
 /// each card's papers and count by (folder, front paper). Looking for a
 /// card's papers walked every entry once per folder under it, each frame.
 #[derive(Default)]
-pub(crate) struct Papers { pub(crate) key: Option<u64>, pub(crate) children: HashMap<String, Vec<usize>>, pub(crate) cards: HashMap<(String, Option<String>), (Vec<Entry>, usize)> }
+pub(crate) struct Papers { pub(crate) key: Option<u64>, pub(crate) children: HashMap<String, Vec<usize>>, pub(crate) cards: HashMap<(String, Option<String>), (Rc<[Entry]>, usize)> }
 
 pub(crate) struct FolderFx {
     /// Hover: the papers rise, the front leans back.
@@ -91,7 +91,23 @@ impl FolderFx {
             last: None,
         }
     }
+
+    /// One frame of the hover, drop and press springs; true while any still moves. Not
+    /// animating, each is put straight where it goes.
+    pub(crate) fn settle(&mut self, dt: f32, animate: bool) -> bool {
+        let mut moving = false;
+        for f in [&mut self.open, &mut self.mouth, &mut self.dip].into_iter().chain(&mut self.papers) {
+            if animate { moving |= f.step(dt); } else { f.p = f.to; f.v = 0.; }
+        }
+        moving
+    }
 }
+
+/// Whether folder cards and the 瀑布流's pictures move under the pointer: always, at every
+/// 设置 › 动效 (克制, the default, too — the rise is the card's look), unless the system asks
+/// for less motion (`reduce_motion`), which puts them straight where they go.
+pub(crate) fn hover_motion() -> bool { hover_motion_with(crate::reduce_motion::on()) }
+pub(crate) fn hover_motion_with(reduce_motion: bool) -> bool { !reduce_motion }
 
 pub(crate) struct CardDrag {
     pub(crate) id: String,
@@ -150,7 +166,7 @@ pub(crate) const CHIP_W: f32 = 260.;
 pub(crate) enum Face { Sketch, Titled, Content }
 
 /// One paper's pose in card coordinates: centre, size and tilt (radians).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Paper { pub(crate) cx: f32, pub(crate) cy: f32, pub(crate) w: f32, pub(crate) h: f32, pub(crate) rot: f32, pub(crate) seed: u64 }
 
 /// Everything both canvases need for one frame.
@@ -197,6 +213,22 @@ fn append_rounded(pb: &mut PathBuilder, o: Point<Pixels>, c: (f32, f32), w: f32,
     pb.close();
 }
 
+// Paths share their curves on clone. Keep the last geometry per sheet and translate
+// from its original position when scrolling, never from the previous frame.
+struct SheetPaths {
+    paper: Paper,
+    origin: Point<Pixels>,
+    face: Face,
+    rim: Option<Path>,
+    fill: Option<Path>,
+    heading: Option<Path>,
+    lines: Option<Path>,
+}
+
+thread_local! {
+    static SHEETS: RefCell<HashMap<u64, SheetPaths>> = RefCell::default();
+}
+
 impl Paper {
     /// A point on the paper, from its own top-left corner.
     fn at(&self, x: f32, y: f32) -> (f32, f32) {
@@ -210,16 +242,33 @@ impl Paper {
     pub(crate) fn paint(&self, o: Point<Pixels>, face: Face, window: &mut Window) {
         let b = Bounds::new(o + point(px(self.cx - self.w / 2.), px(self.cy - self.h / 2.)), size(px(self.w), px(self.h)));
         window.paint_drop_shadows(b, Corners::all(px(10.)), &[BoxShadow { color: theme::rgbaf(0, 0, 0, if theme::dark() { 0.3 } else { 0.07 }), offset: point(px(0.), px(3.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }]);
-        if let Some(p) = rounded(o, (self.cx, self.cy), self.w + 1., self.h + 1., 10.5, self.rot) { window.paint_path(p, ca(craft::N1000, 0.08)); }
-        if let Some(p) = rounded(o, (self.cx, self.cy), self.w, self.h, 10., self.rot) { window.paint_path(p, theme::raised(Theme::bg_body())); }
+        SHEETS.with_borrow_mut(|cache| {
+            if cache.len() >= 128 && !cache.contains_key(&self.seed) { cache.clear(); }
+            let paths = cache.entry(self.seed).or_insert_with(|| self.paths(o, face));
+            if paths.paper != *self || paths.face != face { *paths = self.paths(o, face); }
+            let at = |p: &Path| if paths.origin == o { p.clone() } else { p.transformed(1., o - paths.origin) };
+            if let Some(p) = &paths.rim { window.paint_path(at(p), ca(craft::N1000, 0.08)); }
+            if let Some(p) = &paths.fill { window.paint_path(at(p), theme::raised(Theme::bg_body())); }
+            if let Some(p) = &paths.heading { window.paint_path(at(p), ca(craft::N900, 0.55)); }
+            if let Some(p) = &paths.lines { window.paint_path(at(p), ca(craft::N1000, 0.10)); }
+        });
+    }
+
+    fn paths(&self, o: Point<Pixels>, face: Face) -> SheetPaths {
+        let mut paths = SheetPaths {
+            paper: *self, origin: o, face,
+            rim: rounded(o, (self.cx, self.cy), self.w + 1., self.h + 1., 10.5, self.rot),
+            fill: rounded(o, (self.cx, self.cy), self.w, self.h, 10., self.rot),
+            heading: None, lines: None,
+        };
+        if face == Face::Content { return paths; }
         let mut rng = self.seed;
         let mut next = || { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; (rng % 1000) as f32 / 1000. };
-        if face == Face::Content { return; }
         let pad = 12.;
         let mut y = if face == Face::Titled { 36. } else {
             // An untitled paper still carries a heading.
             let len = (self.w - 2. * pad) * (0.42 + 0.3 * next());
-            if let Some(p) = rounded(o, self.at(pad + len / 2., 16.), len, 4., 2., self.rot) { window.paint_path(p, ca(craft::N900, 0.55)); }
+            paths.heading = rounded(o, self.at(pad + len / 2., 16.), len, 4., 2., self.rot);
             30.
         };
         let mut pb = PathBuilder::fill();
@@ -231,7 +280,8 @@ impl Paper {
             has_lines = true;
             y += 8.5;
         }
-        if has_lines && let Ok(p) = pb.build() { window.paint_path(p, ca(craft::N1000, 0.10)); }
+        if has_lines { paths.lines = pb.build().ok(); }
+        paths
     }
 }
 
@@ -443,7 +493,7 @@ mod file_drop;
 
 #[cfg(test)]
 mod tests {
-    use super::{CardDrag, Spring, aim_reorder, drag_order};
+    use super::{CardDrag, FolderFx, Spring, aim_reorder, drag_order, hover_motion_with};
     use gpui::{Bounds, point, px, size};
 
     /// Four cards in a row, 100 wide with 20 between; C is a folder; A is carried.
@@ -454,6 +504,26 @@ mod tests {
             rect: Spring::new([0.; 4]), over: None, returning: false, last: None, slots, target, chip: false, list: false, touch: false, excluded: Default::default(), dwell: None, into: None, up: None }
     }
     fn aim(d: &CardDrag, x: f32) -> (Option<String>, Option<usize>) { aim_reorder(d, point(px(x), px(60.)), &|k| k == "C") }
+
+    /// 0.2.14 put the papers straight at their place unless 动效 was 丰富 (83553f55): at the
+    /// default the hover lost its rise. At 克制, 80 ms in, the papers are on their way, not there.
+    #[test]
+    fn a_hovered_folder_card_rises_at_the_default_motion() {
+        assert!(!crate::prefs::motion_high(), "the default 动效 is 克制");
+        assert!(hover_motion_with(false), "folder cards move at the default 动效");
+        assert!(!hover_motion_with(true), "Reduce Motion puts them in place");
+        let mut fx = FolderFx::new();
+        fx.open.to = 1.;
+        for p in &mut fx.papers { p.to = 1.; }
+        let mut moving = false;
+        for _ in 0..10 { moving = fx.settle(1. / 120., hover_motion_with(false)); }
+        assert!(moving, "still rising after 10 frames");
+        for (i, p) in fx.papers.iter().enumerate() { assert!(p.p > 0.05 && p.p < 0.95, "paper {i} at {} after 83 ms: midway, not jumped", p.p); }
+        assert!(fx.open.p > 0.05 && fx.open.p < 0.95);
+        let mut still = FolderFx::new();
+        still.open.to = 1.;
+        assert!(!still.settle(1. / 120., hover_motion_with(true)) && still.open.p == 1., "Reduce Motion: there at once");
+    }
 
     #[test]
     fn the_half_of_a_card_says_before_or_after_it() {

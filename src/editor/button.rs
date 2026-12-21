@@ -247,6 +247,9 @@ impl Editor {
         if let Some(r) = self.core.reminder_at(at_) {
             return self.reminder_card(at_, &r, window, cx);
         }
+        if self.core.doc_link_at(at_).is_some() && !self.markdown && !self.read_only {
+            return self.mention_card(at_, cx);
+        }
         self.core.button_at(at_)?;
         let r = self.probed(Probe::Button(at_))?;
         let w = 4. + 28. + 4.;

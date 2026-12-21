@@ -11,7 +11,7 @@ use std::ops::Range;
 pub type Span = (Range<usize>, Hsla, bool);
 
 /// The theme's `.token.*` colours (the light code palette by default).
-fn color(t: Tok) -> Hsla {
+pub(crate) fn color(t: Tok) -> Hsla {
     crate::editor_theme::style().color(t.theme_key()).unwrap_or_else(|| c(0x8d9096))
 }
 

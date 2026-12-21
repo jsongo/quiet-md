@@ -46,7 +46,7 @@ pub fn init(cx: &mut App) {
     let again = cx.has_global::<Shortcuts>();
     let base = match cx.try_global::<Shortcuts>() { Some(s) => s.base.clone(), None => cx.key_bindings().borrow().bindings().cloned().collect::<Vec<_>>() };
     #[cfg(not(target_os = "macos"))]
-    let base = if mac() || again { base } else { base.into_iter().filter_map(pc_binding).collect() };
+    let base = if mac() || again { base } else { for_pc(base) };
     let mut custom = fdl_core::vfs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // Older builds' 快速新建笔记 switch, left off: its key cleared instead, once.
     let mut p = crate::prefs::prefs();
@@ -72,6 +72,27 @@ fn yield_to_custom(base: &[KeyBinding], mut custom: BTreeMap<String, String>) ->
     custom
 }
 
+/// Keys bound for the platform already, not written for the Mac (GPUI Kit's, `design::kit::init`:
+/// Ctrl on a PC by its `cfg`s): a PC keeps them as they are, where mapping them as Quiet's would
+/// drop Ctrl+A and Ctrl+⌫ as Cocoa's line keys.
+pub fn bound_for_the_platform(bindings: &[KeyBinding]) { NATIVE.with(|n| n.borrow_mut().extend(bindings.iter().map(ident))) }
+
+fn ident(b: &KeyBinding) -> (String, String, String) {
+    (b.action().name().to_string(), format!("{:?}", b.keystrokes()), b.predicate().map(|p| p.to_string()).unwrap_or_default())
+}
+
+thread_local! {
+    /// The bindings `bound_for_the_platform` was given.
+    static NATIVE: std::cell::RefCell<std::collections::HashSet<(String, String, String)>> = Default::default();
+}
+
+/// The bound keys as a PC has them: Quiet's, written for the Mac, mapped (`pc_binding`); those bound
+/// for the platform already as they are (`bound_for_the_platform`).
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) fn for_pc(base: Vec<KeyBinding>) -> Vec<KeyBinding> {
+    base.into_iter().filter_map(|b| if NATIVE.with(|n| n.borrow().contains(&ident(&b))) { Some(b) } else { pc_binding(b) }).collect()
+}
+
 #[cfg(any(test, not(target_os = "macos")))]
 fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     // Vim's Ctrl keys (and its Ctrl+[ Esc) are Vim's on every platform; 我的配色's are the editor's, moved below.
@@ -92,17 +113,25 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     if binding.action().name().starts_with("board::") { return load(&keys.replace("cmd-", "ctrl-"), &binding); }
     // 我的配色's ⌃⌥ with a number: Alt+Shift there (Ctrl+Alt is AltGr, Ctrl+Shift+7 / 8 are lists).
     if binding.action().name().contains("::ApplyColorPreset") && keys.starts_with("ctrl-alt-") { return load(&keys.replacen("ctrl-alt-", "alt-shift-", 1), &binding); }
-    let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
+    // 复制格式 / 粘贴格式 (⌃⌘⇧C / V): Ctrl+Alt+Shift+C / V, as Ctrl+Shift+C / V are 行内代码 and 粘贴为纯文本 there
+    let keys = if let Some(k) = keys.strip_prefix("cmd-ctrl-shift-").filter(|_| binding.action().name().ends_with("Format")) { format!("ctrl-alt-shift-{k}") }
+        else if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
         // 复制路径 / 复制相对路径: Shift+Alt+C / R, VS Code's Windows Copy Path, not Ctrl+Alt (AltGr)
-        else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(|key| match key {
+        else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(pc_key).collect::<Vec<String>>().join(" ") };
+    load(&keys, &binding)
+}
+
+/// A Mac stroke as a PC writes it: ⌘← Home, ⌥← Ctrl+← (a word), ⌘ Ctrl.
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) fn pc_key(key: &str) -> String {
+    match key {
         "cmd-left" => "home".into(), "cmd-right" => "end".into(),
         "cmd-shift-left" => "shift-home".into(), "cmd-shift-right" => "shift-end".into(),
         "cmd-up" => "ctrl-home".into(), "cmd-down" => "ctrl-end".into(),
         "cmd-shift-up" => "ctrl-shift-home".into(), "cmd-shift-down" => "ctrl-shift-end".into(),
         "alt-left" | "alt-right" | "alt-shift-left" | "alt-shift-right" | "alt-backspace" | "alt-delete" => key.replacen("alt-", "ctrl-", 1),
         _ => key.replace("cmd-", "ctrl-"),
-    }).collect::<Vec<String>>().join(" ") };
-    load(&keys, &binding)
+    }
 }
 
 /// `keys` for `like`'s action and context, parsed as written: no keyboard
@@ -469,6 +498,8 @@ pub(crate) fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Strike" => (3, "删除线", "Strikethrough"),
         "InlineCode" => (3, "行内代码", "Inline code"),
         "ApplyLastColor" => (3, "应用上次的文字色和背景色", "Apply last colors"),
+        "CopyFormat" => (3, "复制格式", "Copy format"),
+        "PasteFormat" => (3, "粘贴格式", "Paste format"),
         "ApplyColorPreset1" => (3, "我的配色 1", "My colors 1"),
         "ApplyColorPreset2" => (3, "我的配色 2", "My colors 2"),
         "ApplyColorPreset3" => (3, "我的配色 3", "My colors 3"),

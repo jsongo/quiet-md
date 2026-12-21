@@ -157,16 +157,16 @@ impl Workspace {
         self.tabs.doc_drop = None;
         if self.sidebar.read(cx).drag.pins.active.is_some() { return self.end_pin_drag(cancel, cx); }
         let rows = self.drag_rows(cx);
-        // 自动排序 decides the order among siblings: a drop that only reorders them springs back.
-        let sorted = self.folder_page.read(cx).order().field != crate::folder_page::PageSort::Manual;
         let Some((id, parent, index, at, started)) = self.sidebar.read(cx).drag.active.as_ref().map(|d| (d.id.clone(), d.parent.clone(), d.index, d.at, d.started)) else { return };
         let held = self.entries.iter().find(|e| e.id == id).map(|e| e.meta.parent.clone());
         if !started { self.sidebar.update(cx, |s, _| s.drag.active = None); cx.notify(); return; }
         let b = self.sidebar.read(cx).list_scroll.bounds();
         let cancel = cancel || at.x < b.left() || at.x > b.right() || at.y < b.top() || at.y > b.bottom();
         let top = crate::shared_store::top_of_row(&id).map(str::to_string);
-        // 自动排序 decides the order of the top-level folders' rows as well as of siblings.
-        let reorder = !cancel && sorted && held.as_ref() == Some(&parent);
+        // 自动排序 (the global one, or the folder's own) decides the order among siblings, the
+        // top-level folders' rows too: a drop that only reorders them springs back, saying why.
+        let reorder = !cancel && held.as_ref() == Some(&parent) && self.level_order(parent.as_deref(), cx).field != crate::folder_page::PageSort::Manual;
+        let level = parent.clone();
         let before = rows.get(index).filter(|r| r.entry.meta.parent == parent).map(|r| r.entry.id.clone());
         // A top-level folder: the order of the headings, written to folders.json under 手动排序
         // (`reorder` cancels it first); the same order again means nothing to write.
@@ -201,8 +201,7 @@ impl Workspace {
             self.queue_tree_write(TreeWrite::Move(movement), cx);
             self.sync_sub_pages(cx);
         }
-        if reorder { self.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::l10n::tr("当前按自动顺序排列", "Pages are sorted automatically"))
-            .description(crate::l10n::tr("在文件夹页的「显示」里选「手动排序」后可以拖动", "Choose Manual order in a folder's View menu to drag them")), cx); }
+        if reorder { self.placed_by_hand(level.as_deref(), cx); }
         cx.notify();
     }
 

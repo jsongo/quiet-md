@@ -15,7 +15,7 @@ pub fn is_rtl(c: char) -> bool {
 }
 
 pub fn has_rtl(text: &str) -> bool {
-    text.chars().any(is_rtl)
+    !text.is_ascii() && text.chars().any(is_rtl)
 }
 
 /// The line reads right to left: its first letter belongs to such a script

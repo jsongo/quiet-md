@@ -411,6 +411,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
         }
         BlockKind::File(f) => return node.p(px(12. * s)).rounded(px(bs::RADIUS * s)).border(px(s)).border_color(Theme::line_border()).bg(bs::code_surface()).flex_row().items_center().gap(px(12. * s))
             .child(icon("file-text", 30. * s, Theme::icon())).child(div().flex_1().min_w_0().text_size(px(15. * s)).font_weight(FontWeight::MEDIUM).child(f.name.clone())).into_any_element(),
+        BlockKind::Html(_) => return node.child(icon("code", 18. * s, Theme::icon())).into_any_element(),
         BlockKind::Countdown(c) => {
             let left = c.remaining(crate::time::now_ms());
             let color = u32::from_str_radix(c.color.trim_start_matches('#'), 16).map(theme::c).unwrap_or(Theme::primary_500());
@@ -764,7 +765,8 @@ impl FolderPage {
 
     /// The order the rows under `parent` show in: the nearest folder that set its own
     /// sort (`parent` itself or an ancestor of it) wins, else the global order. Under
-    /// 手动排序 there are no overrides: every folder keeps the order it was arranged in.
+    /// 手动排序 too: a folder sorted on its own (审核 by 最近修改时间) sorts so, the rest keep
+    /// the order they were arranged in.
     pub(crate) fn effective_order(&self, parent: Option<&str>, entries: &[Entry]) -> Order {
         let base = self.order();
         match self.sort_owner(parent, entries).and_then(|id| self.overrides.get(id)) {
@@ -776,7 +778,7 @@ impl FolderPage {
     /// The folder whose own sort the rows under `parent` show (`parent` itself or the nearest
     /// ancestor set on its own); None: they follow the global order.
     pub(crate) fn sort_owner<'a>(&self, parent: Option<&'a str>, entries: &'a [Entry]) -> Option<&'a str> {
-        if self.sort == PageSort::Manual || self.overrides.is_empty() { return None }
+        if self.overrides.is_empty() { return None }
         let mut cur = parent;
         // A parent chain with a cycle ends at the cap; it is not a folder's sort anyway.
         for _ in 0..4096 {
@@ -1160,12 +1162,19 @@ mod sort_tests {
     }
 
     #[test]
-    fn manual_sort_uses_no_folder_sorts() {
+    fn folder_sorts_hold_under_manual_order() {
         let (entries, mut fp) = tree_fixture();
         fp.sort = PageSort::Manual;
-        for parent in [None, Some("a"), Some("b"), Some("c")] {
-            assert_eq!(fp.effective_order(parent, &entries).field, PageSort::Manual, "overrides wait while 手动排序 is global");
+        // A folder sorted on its own keeps its sort while 手动排序 is global; the rest keep the hand order.
+        assert_eq!(fp.effective_order(Some("a"), &entries).field, PageSort::Created);
+        assert_eq!(fp.effective_order(Some("c"), &entries).field, PageSort::Kind, "c, below b, sorts as b");
+        for parent in [None, Some("d")] {
+            assert_eq!(fp.effective_order(parent, &entries).field, PageSort::Manual, "a folder following the global order is arranged by hand");
         }
+        assert_eq!(fp.sort_owner(Some("c"), &entries), Some("b"));
+        // 跟随全局 again: the hand order, as it was arranged (nothing was written while it sorted)
+        fp.set_override("a", None);
+        assert_eq!(fp.effective_order(Some("a"), &entries).field, PageSort::Manual);
     }
 
     #[test]

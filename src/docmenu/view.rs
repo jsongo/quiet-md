@@ -41,7 +41,7 @@ pub(crate) enum Act {
     /// open this submenu (none: back to the menu)
     Sub(Option<DocSub>),
     Read(bool), FocusSwitch, Refs(bool), Mark, OnTop(bool), Find, Move(String), Pin(String), Lock(String),
-    Child(String), Window(String), Copy(String), Template(String), CopyMd, CopyPath { id: String, rel: bool },
+    Child(String), Window(String), Copy(String), Template(String), UploadPictures, CopyMd, CopyPath { id: String, rel: bool },
     Print(String), Pdf(String), ExportMd(String), BoardFiles(bool), IndentAll, Info, History, PageComment,
     Comments, Delete(String), Shortcuts, Settings, Width(PageWidth),
 }
@@ -65,7 +65,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
     let sub_bounds = m.sub_bounds.clone();
     let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && m.takes_children;
     let read_only_file = m.read_only_file;
-    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && matches!(i, Item::History))).collect();
+    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && (matches!(i, Item::History) || matches!(page, Page::Doc) && matches!(i, Item::View))) && !((read_only_file || reading) && matches!(i, Item::UploadPictures))).collect();
     // → opens a row's submenu from the keyboard, as the pointer resting on it does
     let open_sub = |s: DocSub| { let to = to.clone(); move |window: &mut Window, cx: &mut App| to(Act::Sub(Some(s)), window, cx) };
     let mut menu = Popover::new("doc-menu")
@@ -155,6 +155,9 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
             Item::Template => menu_item("dm-template", "template", crate::l10n::tr("存为模板", "Save as Template"), false, false)
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::Template(tpl_id))).into_any_element(),
+            Item::UploadPictures => menu_item("dm-picgo", "export", crate::l10n::tr("上传本文全部本地图片", "Upload All Local Images"), false, false)
+                .on_hover(hover_sub(stay))
+                .on_click(ask(to, Act::UploadPictures)).into_any_element(),
             Item::CopyMd => menu_item("dm-copy-md", "doc-md", crate::l10n::text("复制为 Markdown"), false, false)
                 .shortcut(k("editor::CopyMarkdown", "⌘ + ⇧ + C"))
                 .on_hover(hover_sub(stay))
@@ -321,6 +324,10 @@ pub(crate) fn sheet(m: &Shown, to: &OnAct) -> AnyElement {
         make.push(row("ds-copy-md", "doc-md", t("复制为 Markdown").into(), false)
             .on_click(ask(to, Act::CopyMd)).into_any_element());
     }
+    if !cfg!(any(mobile, target_family = "wasm")) && !board && !m.read_only_file && !reading {
+        make.push(row("ds-picgo", "export", crate::l10n::tr("上传本文全部本地图片", "Upload All Local Images").into(), false)
+            .on_click(ask(to, Act::UploadPictures)).into_any_element());
+    }
     make.push(row("ds-export-md", "export", crate::l10n::tr("导出 Markdown", "Export Markdown").into(), false)
         .on_click(shut(Act::ExportMd(md_id))).into_any_element());
     // Phones and tablets: the document's file to the share sheet (AirDrop, Messages, another app).
@@ -334,7 +341,7 @@ pub(crate) fn sheet(m: &Shown, to: &OnAct) -> AnyElement {
         row("ds-history", "restore", crate::l10n::tr("版本历史", "Version history").into(), false)
             .on_click(ask(to, Act::History)).into_any_element(),
     ];
-    let switches = (!board_file).then(|| vec![
+    let switches = (!board_file && !(m.read_only_file && matches!(m.page, Page::Doc))).then(|| vec![
         row("ds-read", "eye-open", t("阅读模式").into(), false).child(crate::design::Switch::new("ds-read-switch", reading))
             .on_click({ let shut = shut(Act::Read(!reading)); move |e, window, cx| { crate::platform::haptic(crate::platform::Haptic::Selection); shut(e, window, cx) } }).into_any_element(),
         row("ds-refs", "list", t("显示引用列表").into(), false).child(crate::design::Switch::new("ds-refs-switch", refs_shown))

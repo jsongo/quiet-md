@@ -93,7 +93,7 @@ pub fn parse_iso(s: &str) -> Option<u64> {
 /// text a mark could go on. A code block's text takes no marks.
 pub fn whole_block(kind: &BlockKind) -> bool {
     matches!(kind, BlockKind::Code { .. } | BlockKind::Image { .. } | BlockKind::File(_) | BlockKind::Board(_)
-        | BlockKind::DataTable(_) | BlockKind::Table(_) | BlockKind::Divider | BlockKind::Countdown(_))
+        | BlockKind::DataTable(_) | BlockKind::Table(_) | BlockKind::Divider | BlockKind::Html(_) | BlockKind::Countdown(_))
 }
 
 /// After a block changed kind: anchors `ids` (what it had, as marks or on the
@@ -213,6 +213,7 @@ pub fn block_label(b: &Block) -> String {
         BlockKind::DataTable(_) => "数据表".into(),
         BlockKind::Table(_) => "表格".into(),
         BlockKind::Divider => "分割线".into(),
+        BlockKind::Html(_) => "HTML".into(),
         BlockKind::Countdown(_) => "倒计时".into(),
         _ => short(&b.text.plain_text()),
     }
@@ -333,6 +334,7 @@ fn fingerprint(b: &Block) -> String {
         BlockKind::DataTable(_) => "datatable",
         BlockKind::Table(_) => "table",
         BlockKind::Divider => "divider",
+        BlockKind::Html(_) => "html",
         BlockKind::Countdown(_) => "countdown",
         _ => "block",
     };

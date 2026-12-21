@@ -4,13 +4,14 @@ Measures shipped (release) builds of every version the same way, without devtool
 
 | File | What it does |
 |---|---|
-| `qperf.m` | The injected library. Logs, in ms since the process's exec (the kernel's start time): the first window ordered in, every frame handed to the GPU, when the GPU finished it, the display link's target time for it and Metal's `presentedTime` when it gives one. Optionally reads each frame back (downscaled 4×) and sends scroll or key events to the window at set times. |
+| `qperf.m` | The injected library. Logs, in ms since the process's exec (the kernel's start time): the first window ordered in, every frame handed to the GPU with the main thread's work on it (since it woke or since the frame before), when the GPU finished it, the display link's target time for it and Metal's `presentedTime` when it gives one, and every display-link callback with its length. Optionally reads each frame back (downscaled 4×) and sends scroll, key, scrollbar-drag or hover events to the window at set times. |
 | `winguard.m` | Reads the window server's own bounds for the app's windows every 2 ms. Records when the first window shows. Kills the app if any window is anywhere but against the outer edge of the leftmost or rightmost display, or parked past it with at most 40 pt showing. |
 | `thumbdiff.c` | Compares frame read-backs: the share of pixels that differ from a reference and from the previous frame. |
 | `mkbundle.sh` | Makes the test copy of a bundle: its own bundle id (`com.s1dashu.quietmd.perf-<tag>`), an ad-hoc signature without the hardened runtime (which would refuse the injected library), optionally another tag's binary in it. The code is unchanged. |
 | `fixtures.py` | Library templates: empty, 1k and 10k notes in nested folders, one folder of 10k notes, a 3,000-word note, a 100 MB Markdown file. |
 | `run.py` | Runs scenarios on one or more builds, writes `runs.jsonl`. |
 | `summarize.py` | Tables (median, min–max) from `runs.jsonl`. |
+| `../suite.py` | The performance gate's scenarios, medians and comparison with the baseline: [docs/performance/gate.md](../../../docs/performance/gate.md). |
 
 ## Running it
 
@@ -52,6 +53,7 @@ A dist binary of another tag: `git archive <tag> | tar -x -C <dir>`, then in it 
 | `launch-flat-10k` | one folder of 10,000 notes | An ordinary launch; the sidebar lists the folder. |
 | `open-normal` | a 3,000-word note named on the command line | Opening a document. |
 | `open-100mb` | a 100 MB Markdown file named on the command line | Until the text shows. |
+| `launch-blank`, `launch-library`, `launch-15k`, `typeable-note`, `mem-*`, `idle-*`, `type-long`, `scroll-long`, `drag-long`, `hover-gallery` | | The gate's: [docs/performance/gate.md](../../../docs/performance/gate.md). |
 | `respond-100mb` | the same | A scroll every 250 ms from launch: when one first reaches the display within 100 ms. |
 | `type-normal` | the 3,000-word note | 40 keystrokes 120 ms apart: key to display. |
 | `scroll-normal` | the 3,000-word note | 4 s of wheel events at 250 Hz: frames shown against the display's refreshes. |
@@ -71,6 +73,7 @@ A dist binary of another tag: `git archive <tag> | tar -x -C <dir>`, then in it 
   - *Frames shown* are frames with a `presentedTime` in that time.
   - *Refreshes missed* add up the gaps between shown frames, counted in refreshes, minus one per gap.
   - *Rendered, never shown* are frames the app drew that never reached the display.
+- **Launch marks**: every run sets `QUIET_PERF_MARKS`; a build that has them (`fdl_core::perf`) writes where its start-up went, and the results carry them as `marks` and `spans` (ms since exec).
 - **Footprint** is the macOS physical footprint at the end of the run (`proc_pid_rusage`); **peak** is the lifetime maximum. **Idle CPU** is CPU time over the run's last 3 s, divided by wall time (100% = one core).
 - **A covered window draws nothing.** Behind a lock screen (the Mac locks itself at night), macOS counts every window as covered, and GPUI then draws no frames. Such a run still has window, CPU, memory and `meta_written` numbers, but no frame timings: run.py marks it `occluded` and warns. Frame timings need an unlocked screen.
 - `meta_written`: the time of the run's last metadata write, from the files' times. A first open ends by writing every note's shard.

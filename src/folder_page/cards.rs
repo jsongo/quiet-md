@@ -16,7 +16,6 @@ use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use web_time::Instant;
 
 /// What a card or a list row asks; the window does it.
 #[derive(Clone)]
@@ -346,7 +345,7 @@ impl FolderPage {
             .into_any_element()
     }
 
-    fn folder_papers(&self, entries: &Entries, id: &str, front: Option<&String>) -> (Vec<Entry>, usize) {
+    fn folder_papers(&self, entries: &Entries, id: &str, front: Option<&String>) -> (Rc<[Entry]>, usize) {
         let key = entries.generation();
         let mut p = self.folders.papers.borrow_mut();
         if p.key != Some(key) {
@@ -364,13 +363,17 @@ impl FolderPage {
         // folder usually holds folders for a while before a document appears,
         // and its documents usually sit deeper, so look all the way down and
         // paint the newest ones (#123).
-        let mut kids: Vec<&Entry> = vec![];
-        documents_below(entries, &p.children, id, &mut kids, 0);
-        kids.sort_by(|a, b| {
-            let lead = |e: &Entry| front.is_some_and(|f| *f == e.id);
-            lead(b).cmp(&lead(a)).then(b.meta.opened.max(b.meta.modified).cmp(&a.meta.opened.max(a.meta.modified)))
-        });
-        let card = (kids.into_iter().take(PAPERS).cloned().collect(), n);
+        // Keep the same stable order on ties without sorting or retaining a whole subtree.
+        let mut kids: Vec<&Entry> = Vec::with_capacity(PAPERS);
+        let rank = |e: &Entry| (front == Some(&e.id), e.meta.opened.max(e.meta.modified));
+        documents_below(entries, &p.children, id, &mut |e| {
+            let at = kids.partition_point(|k| rank(k) >= rank(e));
+            if at < PAPERS {
+                if kids.len() == PAPERS { kids.pop(); }
+                kids.insert(at, e);
+            }
+        }, 0);
+        let card = (Rc::<[Entry]>::from_iter(kids.into_iter().cloned()), n);
         p.cards.insert((id.to_string(), front.cloned()), card.clone());
         card
     }
@@ -401,13 +404,14 @@ impl FolderPage {
 
         // ---- Springs.
         let mut fx = self.folders.fx.remove(&id).unwrap_or_else(FolderFx::new);
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         let dt = fx.last.replace(now).map_or(1. / 120., |t| now.duration_since(t).as_secs_f32().min(0.032));
         fx.open.to = if hot || over { 1. } else { 0. };
         fx.mouth.to = if over { 1. } else { 0. };
         for p in &mut fx.papers { p.to = fx.open.to + 0.35 * fx.mouth.to; }
-        let mut moving = fx.open.step(dt) | fx.mouth.step(dt) | fx.dip.step(dt);
-        for p in &mut fx.papers { moving |= p.step(dt); }
+        // Reduce Motion keeps the hover and drop cues, without a trail of settling springs.
+        let animate = crate::folder_card::hover_motion();
+        let mut moving = fx.settle(dt, animate);
         let (o, m, dip) = (fx.open.p, fx.mouth.p, fx.dip.p);
         let lift = -5. * o - 2. * m + 3. * dip;
         let pose_of = |i: usize, r: f32| -> Paper {
@@ -425,6 +429,7 @@ impl FolderPage {
         };
         let mut papers: Vec<Paper> = if photos.is_empty() { kids.iter().enumerate().map(|(i, k)| Paper { seed: seed(&k.id), ..pose_of(i, fx.papers[i].p) }).collect() }
             else { photos.iter().enumerate().map(|(i, p)| Paper { seed: seed(&p.to_string_lossy()), ..pose_of(i, fx.papers[i].p) }).collect() };
+        if !animate { fx.arrival = None; }
         if let Some((aid, s)) = &mut fx.arrival {
             let t = pose_of(0, fx.papers[0].p);
             s.target = [t.cx - t.w / 2., t.cy - t.h / 2., t.w, t.h];
@@ -518,7 +523,7 @@ impl FolderPage {
 }
 
 /// Every document anywhere under `id`, newest first once sorted by the caller.
-fn documents_below<'a>(entries: &'a [Entry], children: &HashMap<String, Vec<usize>>, id: &str, out: &mut Vec<&'a Entry>, depth: usize) {
+fn documents_below<'a>(entries: &'a [Entry], children: &HashMap<String, Vec<usize>>, id: &str, out: &mut impl FnMut(&'a Entry), depth: usize) {
     // A folder that contains itself would otherwise recurse forever.
     if depth > 32 {
         return;
@@ -528,7 +533,7 @@ fn documents_below<'a>(entries: &'a [Entry], children: &HashMap<String, Vec<usiz
         if e.meta.folder.is_some() {
             documents_below(entries, children, &e.id, out, depth + 1);
         } else {
-            out.push(e);
+            out(e);
         }
     }
 }

@@ -283,6 +283,13 @@ pub(crate) fn tilde(p: &std::path::Path) -> String {
 /// Breadcrumb, text-sm.
 pub const CRUMB_SIZE: f32 = 14.;
 
+pub(crate) fn document_crumb(id: &'static str, title: String) -> crate::design::focus::Focusable {
+    use crate::design::Pointer;
+    crate::design::focus::focusable(div().id(id).no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_control()
+        .text_color(crumb_ink()).hover(|s| s.text_color(crumb_page()))
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title).optical())), 4.)
+}
+
 /// shadcn's Breadcrumb (the user's call, 2026-11-25): the crumbs before the page, their separators
 /// and the "…" in `muted-foreground` (BreadcrumbLink), `foreground` under the pointer; the current
 /// page in `foreground` (BreadcrumbPage), the same weight.

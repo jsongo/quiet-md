@@ -433,7 +433,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     };
     // columns making room slide on springs (the rows'), each cell of theirs `col_dx` off its place
     let mut fx = v.slide.borrow_mut();
-    let now = web_time::Instant::now();
+    let now = crate::design::motion::now();
     let dt = fx.last.replace(now).map_or(1. / 120., |l| now.duration_since(l).as_secs_f32().min(0.032));
     let mut sliding = false;
     let mut col_dx = vec![0f32; cols.ids.len()];
@@ -921,7 +921,7 @@ fn group_row(v: &TableView, t: &Table, g: &query::Group, top: f32, frozen_w: f32
         (Value::Select(ids), Some(f)) if !ids.is_empty() => div().flex().items_center().gap(px(4.))
             .children(ids.iter().filter_map(|id| f.option(*id)).map(|o| if f.ty == FieldType::Person { person(&o.name, o.color).into_any_element() } else { tag(&o.name, o.color).into_any_element() })).into_any_element(),
         _ if g.label.is_empty() => div().text_color(Theme::text_placeholder()).child(crate::l10n::label("空")).into_any_element(),
-        _ => div().text_color(Theme::text()).child(ui_text(g.label.clone())).into_any_element(),
+        _ => div().text_color(Theme::text()).child(ui_text(cell::one_line(&g.label))).into_any_element(),
     };
     let group = g.clone();
     let _ = v;

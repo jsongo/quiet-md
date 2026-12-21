@@ -307,7 +307,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &CloseWindow, cx| {
-        if let Some(handle) = cx.active_window().and_then(|w| w.downcast::<Workspace>()) {
+        if let Some(handle) = cx.active_window().and_then(|w| crate::app::Win::of(w, cx)) {
             // Key dispatch already borrows this window; close after it returns.
             cx.defer(move |cx| {
                 if let Err(e) = handle.update(cx, |ws, window, cx| ws.close_window(window, cx)) { eprintln!("无法关闭笔记窗口：{e}"); }
@@ -319,7 +319,7 @@ pub fn bind_keys(cx: &mut App) {
     // the look is the system's, so this is the opposite of the system's. After the
     // key's dispatch, which borrows the window.
     cx.on_action(|_: &ToggleDarkMode, cx| cx.defer(|cx| {
-        let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()) else { return };
+        let Some(h) = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)) else { return };
         let to = if crate::theme::dark() { "light" } else { "dark" };
         let _ = h.update(cx, |ws, _, cx| ws.set_pref(|p| p.appearance = to.into(), cx));
     }));
@@ -340,7 +340,7 @@ pub fn quit(cx: &mut App) {
     let ready = cx
         .windows()
         .into_iter()
-        .filter_map(|w| w.downcast::<Workspace>())
+        .filter_map(|w| crate::app::Win::of(w, cx)).collect::<Vec<_>>().into_iter()
         .map(|w| w.update(cx, |ws, _, cx| { ws.save_tabs(); ws.save_before(cx, |_, _, cx| cx.defer(quit)) }).unwrap_or(false))
         .fold(true, |ready, saved| ready & saved);
     if ready {
@@ -409,7 +409,7 @@ pub enum Confirm {
     /// 设置 › 版本历史's 清除本机历史版本: how many versions and bytes go.
     ClearHistory(usize, u64),
     /// The web's 新建文件夹 (its 添加文件夹…): the name typed.
-    NewFolder(Entity<crate::input::TextField>),
+    NewFolder(Entity<crate::design::Input>),
     /// 设置 › 更新日志's 回滚到此版本: the version.
     Rollback(String),
     /// First launch couldn't make the library in Documents (#660: Windows' 受控文件夹访问 or an antivirus
@@ -441,6 +441,50 @@ pub struct Layer<T> { pub view: Entity<T>, _sub: Subscription }
 pub(crate) fn hook(cx: &Context<Workspace>, f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> Rc<dyn Fn(&mut Window, &mut App)> {
     let ws = cx.entity().downgrade();
     Rc::new(move |window, cx| { let _ = ws.update(cx, |w, cx| f(w, window, cx)); })
+}
+
+/// A window that shows a `Workspace`, under GPUI Kit's root (`design::kit::open`): what a
+/// `crate::app::Win` was before the root was GPUI Kit's, with the same `update` / `read` /
+/// `entity`.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Win(AnyWindowHandle);
+
+impl Win {
+    /// `handle` if it shows a `Workspace`.
+    pub fn of(handle: AnyWindowHandle, _: &App) -> Option<Win> { crate::design::kit::shows::<Workspace>(handle).then_some(Win(handle)) }
+    pub fn update<C: AppContext, R>(&self, cx: &mut C, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R) -> anyhow::Result<R> {
+        self.0.update(cx, move |root, window, cx| {
+            let ws = ws_in(&root, cx).map_err(|_| anyhow::anyhow!("no workspace in the window"))?;
+            Ok(ws.update(cx, |w, cx| f(w, window, cx)))
+        })?
+    }
+    pub fn read<'a>(&self, cx: &'a App) -> anyhow::Result<&'a Workspace> { Ok(self.entity(cx)?.read(cx)) }
+    pub fn read_with<C: AppContext, R>(&self, cx: &C, f: impl FnOnce(&Workspace, &App) -> R) -> anyhow::Result<R> {
+        let h = self.0;
+        self.0.read(cx, move |_: Entity<crate::design::kit::Root>, cx| {
+            let ws = crate::design::kit::content::<Workspace>(h, cx).ok_or_else(|| anyhow::anyhow!("no workspace in the window"))?;
+            Ok(f(ws.read(cx), cx))
+        })?
+    }
+    pub fn entity(&self, cx: &App) -> anyhow::Result<Entity<Workspace>> { crate::design::kit::content::<Workspace>(self.0, cx).ok_or_else(|| anyhow::anyhow!("no workspace in the window")) }
+    pub fn is_active(&self, cx: &mut App) -> Option<bool> { self.0.downcast::<crate::design::kit::Root>()?.is_active(cx) }
+    pub fn handle(&self) -> AnyWindowHandle { self.0 }
+}
+
+
+/// The windows that show a `Workspace`, in the app's order.
+pub fn workspaces(cx: &App) -> Vec<Win> { cx.windows().into_iter().filter_map(|w| Win::of(w, cx)).collect() }
+
+/// The `Workspace` under a window's root view (the `AnyView` a window's `update` hands over).
+pub fn ws_in(root: &AnyView, cx: &App) -> Result<Entity<Workspace>, ()> { crate::design::kit::inner::<Workspace>(root, cx).ok_or(()) }
+
+/// Opens a window showing the `Workspace` `build` makes, under GPUI Kit's root.
+pub fn open_workspace(options: WindowOptions, build: impl FnOnce(&mut Window, &mut App) -> Entity<Workspace> + 'static, cx: &mut App) -> Task<anyhow::Result<Win>> {
+    let open = crate::design::kit::open(options, build, cx);
+    cx.spawn(async move |cx| {
+        let h: AnyWindowHandle = open.await.map(Into::into)?;
+        cx.update(|cx| Win::of(h, cx)).ok_or_else(|| anyhow::anyhow!("no workspace in the window"))
+    })
 }
 
 pub struct Workspace {
@@ -641,7 +685,7 @@ impl Workspace {
     /// only when that write touched it.
     pub(crate) fn sync_peers(&self, cx: &mut Context<Self>, entries: &crate::shared_store::Rows, trash: Option<&[crate::store::TrashEntry]>) {
         let me = cx.entity_id();
-        for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) {
+        for handle in crate::app::workspaces(cx).into_iter() {
             if !handle.is_active(cx).is_some_and(|yes| yes) || handle.entity(cx).is_ok_and(|e| e.entity_id() == me) { continue }
             let (entries, trash) = (entries.clone(), trash.map(<[_]>::to_vec));
             let _ = handle.update(cx, |ws, _, cx| {
@@ -656,7 +700,7 @@ impl Workspace {
     }
 
     pub fn new_window(quick: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build_window(quick, None, None, window, cx)
+        fdl_core::perf::timed("workspace", || Self::build_window(quick, None, None, window, cx))
     }
 
     /// A window of its own for `document` (`None`: a new quick note); its sidebar as `opener`'s.
@@ -676,7 +720,7 @@ impl Workspace {
         if !cx.has_global::<SharedStore>() { cx.set_global(SharedStore::open()); }
         let mut store = cx.global::<SharedStore>().clone();
         // A big library's first listing goes on in the background (`loading`).
-        let listed = crate::app::loading::begin(&mut store, cx);
+        let listed = fdl_core::perf::timed("listing", || crate::app::loading::begin(&mut store, cx));
         let start_later = listed.is_none();
         let entries = listed.unwrap_or_default();
         let search = cx.new(|cx| {
@@ -1217,10 +1261,10 @@ impl Workspace {
         }
         self.opening = None;
         // The baseline is the library's, by id: a twin through a nested top-level folder (another library) sets its own.
-        let shared = cx.windows().into_iter().filter(|w| w.window_id() != window.window_handle().window_id()).filter_map(|w| w.downcast::<Workspace>())
+        let shared = cx.windows().into_iter().filter(|w| w.window_id() != window.window_handle().window_id()).filter_map(|w| crate::app::Win::of(w, cx)).collect::<Vec<_>>().into_iter()
             .any(|w| w.update(cx, |ws, _, _| ws.current.as_deref() == Some(id) || !ws.parked_editors(id).is_empty()).unwrap_or(false))
             || !self.parked_editors(id).is_empty()
-            || !crate::table::note_editors(id, None).is_empty();
+            || !crate::editor::linked::editors(id, None).is_empty();
         let loaded = match preloaded { Some(r) => r.and_then(|read| self.store.finish_markdown_load(id, read, shared)), None => self.store.load_for_edit(id, shared) };
         let doc = match loaded {
             Ok(d) => d,
@@ -1247,6 +1291,7 @@ impl Workspace {
             // an Obsidian `.base` is a table of its folder's pages, over the pane as a 数据表 file is
             e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::doc_kind::DocKind::Table || m.obsidian_base());
             e.html_file = html_path;
+            if e.html_file.is_some() { e.html_source = self.store.loaded_html(id); }
             if let Some(m) = &meta {
                 e.created = m.created;
                 e.info = m.info;
@@ -1459,7 +1504,7 @@ impl Workspace {
         let inner: Vec<String> = self.store.tops_within(&dirs).into_iter().map(|(k, _)| k).collect();
         let going = |ws: &Workspace, id: &String| all.contains(id) || ws.store.top_of(id).is_some_and(|k| inner.contains(&k)) || all.iter().any(|a| ws.store.same_file(a, id));
         for handle in cx.windows().into_iter().filter(|w| w.window_id() != window.window_handle().window_id()) {
-            if let Some(handle) = handle.downcast::<Workspace>()
+            if let Some(handle) = crate::app::Win::of(handle, cx)
                 && handle.update(cx, |ws, _, _| ws.current.as_ref().is_some_and(|id| going(ws, id))).unwrap_or(false)
             {
                 self.show_toast_kind(ToastKind::Error, crate::l10n::text("请先关闭正在编辑这些文档的其他窗口，再删除"), cx);
@@ -1718,7 +1763,7 @@ impl Workspace {
 
     pub(crate) fn document_peers(&self, id: &str, window: &Window, cx: &mut Context<Self>) -> Vec<Entity<Editor>> {
         cx.windows().into_iter().filter(|w| w.window_id() != window.window_handle().window_id())
-            .filter_map(|w| w.downcast::<Workspace>())
+            .filter_map(|w| crate::app::Win::of(w, cx)).collect::<Vec<_>>().into_iter()
             .filter_map(|w| w.update(cx, |ws, _, cx| {
                 // The same file listed through two nested top-level folders is one document (workspaces.md 2.6).
                 let front = ws.current.as_deref().is_some_and(|c| !ws.previewing(cx) && ws.store.same_file(c, id)).then(|| ws.editor.clone()).flatten();
@@ -1727,29 +1772,29 @@ impl Workspace {
             .flatten()
             // this window's tabs behind, and its other panes (tabs.rs)
             .chain(self.parked_editors(id))
-            // A 数据库's 记录详情 showing it as a note is one document with this page too (#488).
-            .chain(crate::table::note_editors(id, None)).collect()
+            // A 数据库's 记录详情 or a 嵌入 showing it is one document with this page too (#488).
+            .chain(crate::editor::linked::editors(id, None)).collect()
     }
 
     /// The windows (but one being updated now) whose page is `id`'s file, with their editors: a note
     /// open in a 数据库's 记录详情 is one document with them, as two windows on one page are (#488).
-    /// What the views ask of the windows they are in (`editor::HOST`, `table::notes::HOST`).
+    /// What the views ask of the windows they are in (`editor::HOST`, `editor::linked::HOST`).
     pub(crate) fn host_views() {
         let _ = crate::editor::HOST.set(crate::editor::Host {
             open_link: |handle, url, cx| {
-                let Some(h) = handle.downcast::<Workspace>() else { return };
+                let Some(h) = crate::app::Win::of(handle, cx) else { return };
                 let _ = h.update(cx, |ws, window, cx| if url.to_ascii_lowercase().starts_with(&format!("{}:", fdl_core::app_url::SCHEME)) { ws.open_link(&url, window, cx) } else { ws.open_relative(&url, crate::shell::OpenIn::Here, window, cx) });
             },
-            current: |handle, cx| handle.downcast::<Workspace>()?.read(cx).ok()?.current.clone(),
+            current: |handle, cx| crate::app::Win::of(handle, cx)?.read(cx).ok()?.current.clone(),
         });
-        let _ = crate::table::notes::HOST.set(crate::table::notes::Host {
+        let _ = crate::editor::linked::HOST.set(crate::editor::linked::Host {
             showing: |id, cx| Self::showing(id, cx).into_iter().map(|(_, e)| e).collect(),
             mirror: Self::mirror_note,
         });
     }
 
     pub(crate) fn showing(id: &str, cx: &mut App) -> Vec<(Entity<Self>, Entity<Editor>)> {
-        cx.windows().into_iter().filter_map(|h| h.downcast::<Workspace>()).filter_map(|h| h.update(cx, |ws, _, cx| {
+        crate::app::workspaces(cx).into_iter().filter_map(|h| h.update(cx, |ws, _, cx| {
             let ed = ws.editor.clone().filter(|_| !ws.previewing(cx) && ws.current.as_deref().is_some_and(|c| ws.store.same_file(c, id)))?;
             Some((cx.entity(), ed))
         }).ok().flatten()).collect()
@@ -1758,7 +1803,7 @@ impl Workspace {
     /// A note edited in 记录详情: each window showing it as a page takes the edit, as from a
     /// sibling window (`sync_document`), and can save it if the note's panel closes first.
     pub(crate) fn mirror_note(id: &str, core: &fdl_core::editor::core::Core, cx: &mut App) {
-        for h in cx.windows().into_iter().filter_map(|h| h.downcast::<Workspace>()) {
+        for h in crate::app::workspaces(cx).into_iter() {
             let parked = h.update(cx, |ws, _, _| { ws.parked_unsaved(id, &[], true); ws.parked_editors(id) }).unwrap_or_default();
             for ed in parked { ed.update(cx, |e, cx| e.receive_document(core, cx)); }
         }
@@ -1812,7 +1857,7 @@ impl Workspace {
         let core = editor.read(cx).core.clone();
         let twins = self.store.twin_ids(&id);
         for peer in peers { peer.update(cx, |e, cx| e.receive_document(&core, cx)); }
-        for handle in cx.windows().into_iter().filter(|w| w.window_id() != window.window_handle().window_id()).filter_map(|w| w.downcast::<Workspace>()) {
+        for handle in cx.windows().into_iter().filter(|w| w.window_id() != window.window_handle().window_id()).filter_map(|w| crate::app::Win::of(w, cx)).collect::<Vec<_>>().into_iter() {
             let _ = handle.update(cx, |ws, _, cx| {
                 for entry in ws.entries.edit().iter_mut().filter(|e| e.id == id || twins.contains(&e.id)) {
                     entry.title = core.doc.title.text.clone();
@@ -1876,7 +1921,8 @@ impl Workspace {
                 _ => &e.reminders,
             };
             for r in rs.iter().filter(|r| r.should_notify && from < r.notify && r.notify <= to) {
-                due.push((e.id.clone(), display_title(&e.title).to_string(), r.notify, crate::editor::reminder::notification(r)));
+                let text = if r.countdown { crate::l10n::text("倒计时已结束").to_string() } else { crate::editor::reminder::notification(r) };
+                due.push((e.id.clone(), display_title(&e.title).to_string(), r.notify, text));
             }
         }
         due
@@ -1886,7 +1932,7 @@ impl Workspace {
     /// skips windows on the stack, whereas reading their top-level folder would panic.
     pub(crate) fn other_workspaces(cx: &mut Context<Self>) -> Vec<Entity<Self>> {
         let me = cx.entity_id();
-        cx.windows().into_iter().filter_map(|h| h.update(cx, |root, _, _| root.downcast::<Self>().ok()).ok().flatten())
+        cx.windows().into_iter().filter_map(|h| h.update(cx, |root, _, cx| ws_in(&root, cx).ok()).ok().flatten())
             .filter(|peer| peer.entity_id() != me).collect()
     }
 
@@ -1907,7 +1953,7 @@ impl Workspace {
         // A 画板 in the middle of a drag or a text: its file is looked at again once it ends.
         if self.editor.as_ref().is_some_and(|e| e.read(cx).board_busy(cx)) { return false }
         // A newly opened sibling can be clean while its source view still has a pending edit.
-        if cx.windows().into_iter().filter(|h| Some(h.window_id()) != on_stack).filter_map(|h| h.downcast::<Workspace>()?.entity(cx).ok())
+        if cx.windows().into_iter().filter(|h| Some(h.window_id()) != on_stack).filter_map(|h| crate::app::Win::of(h, cx)?.entity(cx).ok())
             .filter(|p| p.entity_id() != cx.entity_id())
             .any(|p| { let w = p.read(cx); w.unsaved && w.current.as_ref().is_some_and(|c| self.store.same_file(c, &id)) }) { return true }
         match self.store.with(Some(&id), |s| s.refresh_external(&id)) {
@@ -1939,10 +1985,15 @@ impl Workspace {
         #[cfg(target_family = "wasm")]
         let before = self.editor.as_ref().map(|e| e.read(cx).core.doc.clone());
         let core = fdl_core::editor::core::Core::new(doc);
+        let html = self.store.loaded_html(id);
+        let receive = |e: &mut Editor, cx: &mut Context<Editor>| {
+            if e.html_file.is_some() { e.refresh_html(html.clone(), cx); }
+            e.receive_markdown(&core, cx);
+        };
         let install = |w: &mut Self, cx: &mut Context<Self>| {
             let shown = w.versions.update(cx, |v, _| v.preview.as_mut().map(|p| p.core = core.clone()).is_some());
             // a version on screen: the live text it goes back to is what changed
-            if !shown && let Some(ed) = &w.editor { ed.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
+            if !shown && let Some(ed) = &w.editor { ed.update(cx, receive); }
             w.save_task = None;
             w.unsaved = false;
             w.dirty_since = None;
@@ -1967,8 +2018,8 @@ impl Workspace {
         let mut parked = self.parked_editors(id);
         self.parked_unsaved(id, &[], false);
         for peer in Self::other_workspaces(cx) { parked.extend(peer.read(cx).parked_editors(id)); peer.update(cx, |w, _| w.parked_unsaved(id, &[], false)); }
-        for ed in parked { ed.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
-        for ed in crate::table::note_editors(id, None) { ed.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
+        for ed in parked { ed.update(cx, receive); }
+        for ed in crate::editor::linked::editors(id, None) { ed.update(cx, receive); }
         #[cfg(target_family = "wasm")]
         if let Some(before) = before { self.offer_undo_external(id, before, cx); }
     }
@@ -2407,9 +2458,7 @@ impl Workspace {
         }
         if board_block {
             crumbs.push(
-                crate::design::focus::focusable(div().id("crumb-board-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_control()
-                    .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()).optical())), 4.)
+                crate::ui::document_crumb("crumb-board-doc", title.clone())
                     .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.close_open_board(window, cx)) }))
                     .into_any_element(),
             );
@@ -2418,9 +2467,7 @@ impl Workspace {
         }
         if table_block {
             crumbs.push(
-                crate::design::focus::focusable(div().id("crumb-table-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_control()
-                    .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()).optical())), 4.)
+                crate::ui::document_crumb("crumb-table-doc", title.clone())
                     .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.close_open_table(window, cx)) }))
                     .into_any_element(),
             );
@@ -2433,7 +2480,12 @@ impl Workspace {
         // The sidebar's update button (a downloaded update), by its button while it is hidden.
         let pill = if !self.tabs.corner.get() { None } else { crate::app::settings::update_pill(cx) };
         let left = if !self.tabs.corner.get() { 18. } else { theme::traffic_lights_w() + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { HEADER_ACTIONS_GAP + HEADER_ACTIONS_H } else { 0. } };
-        let room = pane_w - left - crate::ui::header_right_inset() - 4. * HEADER_ACTIONS_H - 8. - 16.;
+        let html = self.editor.as_ref().and_then(|ed| {
+            let e = ed.read(cx);
+            (!e.preview).then(|| e.html_file.clone().map(|p| (p, e.html_source.is_some(), e.html_code.is_some()))).flatten()
+        });
+        let extra = if html.is_some() { 2. * (HEADER_ACTIONS_H + HEADER_ACTIONS_GAP) } else { 0. };
+        let room = pane_w - left - crate::ui::header_right_inset() - 4. * HEADER_ACTIONS_H - 8. - 16. - extra;
         if room < 360. && !crumbs.is_empty() {
             let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
                 .chain(chain.iter().map(|c| (c.1.clone(), Some(c.0.clone())))).collect();
@@ -2533,6 +2585,15 @@ impl Workspace {
                     .h(px(HEADER_ACTIONS_H)).flex_none()
                     .flex()
                     .items_center()
+                    .when_some(html, |d, (path, available, code)| d
+                        .child(seg("html-browser", "globe").tip(crate::l10n::tr("在浏览器中打开", "Open in Browser"), None)
+                            .on_click(move |_, _, cx| cx.open_with_system(&path)))
+                        .when(available, |d| d.child(seg("html-source", "code").selected(code)
+                            .tip(if code { crate::l10n::tr("返回预览", "Back to preview") } else { crate::l10n::tr("查看源码", "View source") }, None)
+                            .on_click(cx.listener(|w, _, window, cx| {
+                                if let Some(ed) = &w.editor { ed.update(cx, |e, cx| e.toggle_source(window, cx)); }
+                                cx.notify();
+                            })))))
                     // A phone: the outline opens from here (the page has no margin for its button).
                     .when_some(compact.then(|| self.editor.as_ref().and_then(|e| e.read(cx).outline())).flatten(), |d, open| d.child(
                         seg("doc-outline", "catalogue-tree").selected(open)
@@ -2799,6 +2860,7 @@ impl Render for Workspace {
 impl Workspace {
     fn render_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         crate::devtools::frame_begin();
+        fdl_core::perf::first("render.first");
         self.watch_versions(cx);
         // iOS, signed out: the sign-in page is the whole window (`cloud::ui::mobile`).
         if let Some(gate) = crate::cloud::ui::mobile::sign_in_gate(cx) && (gate || !crate::cloud::Cloud::ready(cx)) {
@@ -2851,6 +2913,10 @@ impl Workspace {
         if let (Some(id), Some(ed)) = (&self.current, &self.editor) && ed.read(cx).table_file && let Some(p) = self.store.file_path(id) { ed.update(cx, |e, cx| e.table_file_at(&p, cx)); }
         // Full screen: the sidebar is solid (`Theme::window`) and the native glass stays hidden.
         crate::theme::set_fullscreen(window.is_fullscreen());
+        if self.view == View::Doc && let Some(ed) = &self.editor && ed.read(cx).html_full.is_some() {
+            self.native_sidebar.sync(0., window);
+            return div().size_full().bg(crate::design::color::background()).child(ed.clone()).into_any_element()
+        }
         // sliding (`sidebar_slide`): how much of it shows
         let slide = self.slide_out(window);
         self.native_sidebar.sync(if (self.sidebar_open || slide.is_some()) && !crate::theme::fullscreen() { self.sidebar_w(window) * slide.unwrap_or(1.) } else { 0. }, window);
@@ -3283,7 +3349,7 @@ impl Workspace {
 /// Fault injection against real window/save code, available only in the harness build.
 #[cfg(feature = "devtools")]
 #[derive(Clone)]
-struct SaveSafetyQa(Vec<(WindowHandle<Workspace>, String)>);
+struct SaveSafetyQa(Vec<(crate::app::Win, String)>);
 #[cfg(feature = "devtools")]
 impl Global for SaveSafetyQa {}
 
@@ -3297,9 +3363,9 @@ pub(crate) async fn check_save_safety(phase: &str, cx: &mut AsyncApp) {
         for name in ["A", "B", "C"] {
             let id = store.create_from(&doc(name)).unwrap();
             let open_id = id.clone();
-            let handle = cx.update(|cx| cx.open_window(crate::devtools::parked(WindowOptions { focus: false, ..Default::default() }, cx), |window, cx| {
+            let handle = cx.update(|cx| open_workspace(crate::devtools::parked(WindowOptions { focus: false, ..Default::default() }, cx), |window, cx| {
                 cx.new(|cx| Workspace::new_document_window(Some(open_id), None, window, cx))
-            })).await.unwrap();
+            }, cx)).await.unwrap();
             handle.update(cx, |ws, _, cx| {
                 ws.editor.as_ref().unwrap().update(cx, |e, cx| e.receive_document(&fdl_core::editor::core::Core::new(doc(&format!("local-{name}"))), cx));
                 ws.unsaved = true;
@@ -3316,7 +3382,7 @@ pub(crate) async fn check_save_safety(phase: &str, cx: &mut AsyncApp) {
 }
 
 #[cfg(feature = "devtools")]
-fn check_save_safety_setup(windows: Vec<(WindowHandle<Workspace>, String)>, store: SharedStore, cx: &mut App) {
+fn check_save_safety_setup(windows: Vec<(crate::app::Win, String)>, store: SharedStore, cx: &mut App) {
     quit(cx);
     for (handle, _) in &windows[..2] {
         handle.update(cx, |ws, _, _| assert!(ws.unsaved && matches!(ws.confirm, Some(Confirm::SaveFailed)))).unwrap();

@@ -309,7 +309,7 @@ pub(crate) fn is_block_tag(name: &str) -> bool {
         "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" | "h9" | "ul" | "ol" | "li"
             | "checkbox" | "blockquote" | "hr" | "pre" | "img" | "table" | "grid" | "column"
             | "callout" | "whiteboard" | "source" | "figure" | "sheet" | "task" | "chat_card"
-            | "bookmark" | "html5-block" | "okr" | "sub-page-list" | "countdown" | "datatable"
+            | "bookmark" | "html" | "html5-block" | "okr" | "sub-page-list" | "countdown" | "datatable"
     )
 }
 
@@ -478,6 +478,13 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
             };
             Block::new(BlockKind::Countdown(cd), RichText::default())
         }
+        // An unresolved external reference must round-trip as Raw.
+        "html" | "html5-block" if e.name == "html" || (e.attr("data-ref").is_none() && e.attr("path").is_none()
+            && e.children.iter().any(|n| matches!(n, Node::Text(s) if !s.trim().is_empty()))) => Block::new(BlockKind::Html(HtmlBlock {
+            source: code_text(&e.children).into(), name: e.attr("name").unwrap_or_default().to_owned(),
+            view: match e.attr("view") { Some("link" | "text") => HtmlView::Link, Some("card") => HtmlView::Card,
+                Some("interactive") => HtmlView::Interactive, None if e.name == "html5-block" => HtmlView::Interactive, _ => HtmlView::Preview },
+        }), RichText::default()),
         "pre" => {
             let code_el = e.children.iter().find_map(|n| match n {
                 Node::El(c) if c.name == "code" => Some(c),
@@ -549,6 +556,12 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
         }
         "table" => Block::new(BlockKind::Table(parse_table(e)), RichText::default()),
         "source" => Block::new(BlockKind::File(file_of(e, FileView::Card)), RichText::default()),
+        // 嵌入 (#831): an @文档 mention shown as a card or a preview
+        "figure" if figure_cite(e).is_some() => {
+            let view = if e.attr("view-type").is_some_and(|v| v.eq_ignore_ascii_case("preview")) { FileView::Preview } else { FileView::Card };
+            let height = e.attr("height").and_then(|h| h.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.);
+            Block::new(BlockKind::Embed { view, height }, inline_text(std::slice::from_ref(&Node::El(figure_cite(e).unwrap_or(e).clone()))))
+        }
         "figure" if figure_source(e).is_some() => {
             let view = if e.attr("view-type").is_some_and(|v| v.eq_ignore_ascii_case("preview")) { FileView::Preview } else { FileView::Card };
             Block::new(BlockKind::File(file_of(figure_source(e).unwrap_or(e), view)), RichText::default())
@@ -783,6 +796,21 @@ fn parse_table(e: &Element) -> Table {
     t
 }
 
+/// A 嵌入 (#831) of the page `link` mentions.
+pub fn embed_block(link: InlineDocLink, view: FileView) -> Block {
+    let mut t = RichText::default();
+    t.push(crate::model::EQUATION, Marks { inline: Some(to_inline(InlineKind::DocLink(link))), ..Default::default() });
+    Block::new(BlockKind::Embed { view, height: None }, t)
+}
+
+/// The `<cite type="doc">` of a `<figure>` (嵌入).
+fn figure_cite(e: &Element) -> Option<&Element> {
+    e.children.iter().find_map(|n| match n {
+        Node::El(c) if c.name == "cite" && c.attr("type") == Some("doc") => Some(c),
+        _ => None,
+    })
+}
+
 /// The `<source>` of a `<figure>`.
 fn figure_source(e: &Element) -> Option<&Element> {
     e.children.iter().find_map(|n| match n {
@@ -899,7 +927,7 @@ fn reminder_of(e: &Element) -> Option<InlineReminder> {
             (h, mi) == (23, 59)
         }
     };
-    Some(InlineReminder { expire, notify, should_notify: e.attr("should-notify") != Some("false"), whole_day })
+    Some(InlineReminder { expire, notify, should_notify: e.attr("should-notify") != Some("false"), whole_day, countdown: false })
 }
 
 /// What an export can show for an element we keep verbatim: its text
@@ -1209,6 +1237,11 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
         }
         BlockKind::Divider => s.push_str(&format!("<hr{}/>\n", cm_attr(b))),
         BlockKind::SubPageList => s.push_str(&format!("<sub-page-list{}/>\n", cm_attr(b))),
+        BlockKind::Html(html) => {
+            let name = if html.name.is_empty() { String::new() } else { format!(" name=\"{}\"", esc_attr(&html.name)) };
+            let view = match html.view { HtmlView::Link => " view=\"link\"", HtmlView::Card => " view=\"card\"", HtmlView::Preview => "", HtmlView::Interactive => " view=\"interactive\"" };
+            s.push_str(&format!("<html{name}{view}{}>{}</html>\n", cm_attr(b), esc(&html.source)));
+        }
         BlockKind::Countdown(c) => {
             s.push_str(&format!(
                 "<countdown duration=\"{}\" start-time=\"{}\" notify=\"{}\" color=\"{}\" timing=\"{}\"",
@@ -1227,6 +1260,13 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             }
             s.push_str(&cm_attr(b));
             s.push_str("/>\n");
+        }
+        // a 嵌入 whose mention went (nothing points it anywhere): the paragraph it reads back as
+        BlockKind::Embed { .. } if b.embed_target().is_none() => s.push_str(&format!("<p{al}>{}</p>\n", inline_xml(&b.text))),
+        BlockKind::Embed { view, height } => {
+            let view = if *view == FileView::Preview { "Preview" } else { "Card" };
+            let h = height.map(|h| format!(" height=\"{}\"", fmt_num(h))).unwrap_or_default();
+            s.push_str(&format!("<figure view-type=\"{view}\"{h}{al}>{}</figure>\n", inline_xml(&b.text)));
         }
         BlockKind::File(f) => {
             let view = if f.view == FileView::Preview { "Preview" } else { "Card" };
@@ -1833,6 +1873,21 @@ mod tests {
         let unknown = parse("<title>T</title><p align=\"middle\">两端对齐</p>").unwrap();
         assert_eq!(unknown.blocks[0].align, Align::Left);
         assert!(!serialize(&unknown).contains("middle"));
+    }
+
+    #[test]
+    fn html_views_preserve_source_and_leave_code_and_external_references_alone() {
+        let source = "<p>one &amp; two</p>\n<script>if (a < b) f()</script>";
+        for view in [HtmlView::Preview, HtmlView::Link, HtmlView::Card, HtmlView::Interactive] {
+            let html = HtmlBlock { name: "a&b.html".into(), source: source.into(), view };
+            let doc = Document { blocks: vec![Block::new(BlockKind::Html(html.clone()), RichText::default())], ..Default::default() };
+            let reopened = parse(&serialize(&doc)).unwrap();
+            assert_eq!(reopened.blocks[0].kind, BlockKind::Html(html));
+        }
+        let doc = parse(r#"<pre lang="html"><code>&lt;p&gt;</code></pre><html5-block data-ref="ref"/><html5-block><![CDATA[<b>ok</b>]]></html5-block>"#).unwrap();
+        assert!(matches!(doc.blocks[0].kind, BlockKind::Code { .. }));
+        assert!(matches!(doc.blocks[1].kind, BlockKind::Raw { .. }));
+        assert!(matches!(&doc.blocks[2].kind, BlockKind::Html(a) if a.view == HtmlView::Interactive && &*a.source == "<b>ok</b>"));
     }
 
     /// Every block kind, in the canonical saved form: loading and saving it changes nothing.

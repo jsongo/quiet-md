@@ -15,6 +15,8 @@ use crate::design::Pointer;
 
 /// PAGE_MAIN_PADDING: the page's minimum side margin.
 const PAD: f32 = 66.;
+/// The side margins of a page shown in a 嵌入's preview.
+const EMBED_PAD: f32 = 28.;
 /// Kept between an outline in the margin and the text: foldable headings' handles (-62) fit in it,
 /// and `start = w + GAP - PAD = w` centres the text column in the room beside the outline (#677).
 const GAP: f32 = PAD;
@@ -474,11 +476,13 @@ impl Editor {
         let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
         let p = crate::prefs::prefs();
-        let shown = !p.hide_outline && !self.focus_mode && !self.cat_entries.is_empty();
+        let shown = !p.hide_outline && !self.focus_mode && !self.embedded && !self.cat_entries.is_empty();
         let pinned = if crate::theme::compact(o) { self.cat_float } else { self.cat_pinned };
         self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right && column == 0.);
         self.layout.mr += column;
         self.layout.column = column;
+        // a 嵌入's preview: the text near the frame's sides, as a card's
+        if self.embedded { let m = EMBED_PAD + column; self.layout = PageLayout { ml: EMBED_PAD, mr: m, content: (o + column - EMBED_PAD - m).max(0.), ..self.layout } }
     }
 
     /// The outline's width with every row whole (semibold, as the current row

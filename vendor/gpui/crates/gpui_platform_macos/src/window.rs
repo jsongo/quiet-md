@@ -2343,8 +2343,11 @@ impl PlatformWindow for MacWindow {
         let mut this = self.0.lock();
         let was = this.renderer.presents_with_transaction();
         this.renderer.set_presents_with_transaction(true);
-        this.renderer.draw(scene);
-        this.renderer.set_presents_with_transaction(was);
+        // A sidebar transition moves embedded views too. Use the normal placement,
+        // clipping and focus path while presenting the Metal layer in the transaction.
+        drop(this);
+        self.draw(scene);
+        self.0.lock().renderer.set_presents_with_transaction(was);
     }
 
     // GPUI calls this without waking the frame waker when a window only needs

@@ -63,29 +63,14 @@ pub fn bind_keys(cx: &mut App) {
         // the field's own typing, as any native field (飞书's cell editor too); `undo`
         KeyBinding::new("cmd-z", Undo, c),
         KeyBinding::new("cmd-shift-z", Redo, c),
+        // a PC's Ctrl+Y as well, as GPUI Kit's fields have it
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-y", Redo, c),
     ]);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextFieldEvent {
-    Changed,
-    Submit,
-    /// Shift+Enter (查找: previous match).
-    ShiftSubmit,
-    /// ⌘Enter (Ctrl+Enter): 搜索 opens the result in a new tab.
-    SecondarySubmit,
-    Cancel,
-    Up,
-    Down,
-    /// Backspace with nothing to delete (an image caption selects its block).
-    BackspaceEmpty,
-    /// Left with a caret at the start / Right with a caret at the end.
-    LeftEdge,
-    RightEdge,
-    /// Tab / Shift+Tab when `tab_events` is set (moving between fields).
-    Tab,
-    ShiftTab,
-}
+/// What a field tells its form (`design::input`, where it lives: the inputs share it).
+pub use crate::design::input::TextFieldEvent;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(u64::MAX - 1_000_000);
 
@@ -241,8 +226,6 @@ impl TextField {
             bounds: Rc::new(Cell::new(None)),
         }
     }
-
-    pub fn placeholder(&self) -> &SharedString { &self.placeholder }
 
     pub fn set_placeholder(&mut self, s: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = s.into();
@@ -703,18 +686,7 @@ impl TextField {
 // window. Every offset from outside is clamped first: a slice past the end panics inside the window
 // procedure, which can't unwind, and the app is gone (#505).
 
-pub(crate) fn to16(s: &str, o: usize) -> usize { s[..s.floor_char_boundary(o)].encode_utf16().count() }
-
-pub(crate) fn from16(s: &str, o16: usize) -> usize {
-    let mut n = 0;
-    for (i, ch) in s.char_indices() {
-        if n >= o16 {
-            return i;
-        }
-        n += ch.len_utf16();
-    }
-    s.len()
-}
+pub(crate) use crate::design::input::{from16, to16};
 
 fn range8(s: &str, r: &Range<usize>) -> Range<usize> {
     let e = from16(s, r.end);
@@ -747,8 +719,8 @@ fn compose(text: &mut String, sel: &Range<usize>, marked: Option<Range<usize>>, 
 
 impl EntityInputHandler for TextField {
     // a digits-only field (a sign-in code) asks a phone for its number keyboard, an email field for its email one
-    fn text_input_configuration(&mut self, _: &mut Window, _: &mut Context<Self>) -> TextInputConfiguration {
-        TextInputConfiguration { numeric: self.digits, email: self.email, ..Default::default() }
+    fn keyboard_kind(&mut self, _: &mut Window, _: &mut Context<Self>) -> gpui::KeyboardKind {
+        if self.digits { gpui::KeyboardKind::Number } else if self.email { gpui::KeyboardKind::Email } else { gpui::KeyboardKind::Text }
     }
 
     fn text_for_range(

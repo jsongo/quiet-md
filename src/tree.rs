@@ -28,8 +28,8 @@ impl<'a> Tree<'a> {
 
     /// `with_order`, with 文件夹级排序: what is under a folder that set its own sort —
     /// or under a folder inside one that did — sorts by that nearest folder's field and
-    /// direction. The top level and folders following the global setting sort by
-    /// `order` (and `None`: the hand order, under which overrides are not used).
+    /// direction, 手动排序 global or not. The top level and folders following the global
+    /// setting sort by `order` (`None`: the hand order, under which overrides are not used).
     pub fn with_overrides(entries: &'a [Entry], order: Option<crate::page_order::Order>, overrides: Option<&crate::page_order::FolderSorts>) -> Self {
         // Only folders take children. Every step over all entries is one lookup in
         // this small table, not a set of every id: the tree is rebuilt each frame
@@ -73,7 +73,7 @@ impl<'a> Tree<'a> {
         // Each folder's order: its nearest folder that set one (the parent chain goes
         // through documents too, so a folder deep inside a set folder still follows it).
         let resolved: Option<Vec<Option<crate::page_order::Order>>> = order
-            .filter(|o| o.field != crate::page_order::PageSort::Manual && overrides.is_some_and(|ov| !ov.is_empty()))
+            .filter(|_| overrides.is_some_and(|ov| !ov.is_empty()))
             .map(|base| {
                 let up: HashMap<&str, &str> = entries.iter().filter_map(|e| Some((e.id.as_str(), e.meta.parent.as_deref()?))).collect();
                 fids.iter().map(|id| {
@@ -366,6 +366,34 @@ mod tests {
                 }
             } } }
             crate::page_order::release_visits(None);
+        }
+    }
+
+    /// 手动排序 global, one folder sorted on its own (审核 by 最近修改时间, newest first): its pages
+    /// (and its folders' pages) sort so in the sidebar as on its page; the others keep the hand order.
+    #[test]
+    fn a_folder_sorts_on_its_own_under_manual_order() {
+        use crate::page_order::SortSpec;
+        let e = |id: &str, folder: bool, parent: Option<&str>, place: u64, modified: u64| {
+            let mut e = entry(id.into(), folder, parent.map(str::to_string), place);
+            (e.meta.top_order, e.meta.order, e.meta.modified) = (Some(place + 1), place + 1, modified);
+            e
+        };
+        // r/{r1, r2, s/{s1, s2}}, h/{h1, h2}: placed by hand oldest first
+        let entries = vec![e("r", true, None, 0, 0), e("r1", false, Some("r"), 0, 10), e("r2", false, Some("r"), 1, 30), e("s", true, Some("r"), 2, 20),
+            e("s1", false, Some("s"), 0, 5), e("s2", false, Some("s"), 1, 9), e("h", true, None, 1, 0), e("h1", false, Some("h"), 0, 50), e("h2", false, Some("h"), 1, 1)];
+        let mut fp = crate::folder_page::FolderPage::default();
+        (fp.sort, fp.folders_first) = (PageSort::Manual, false);
+        fp.set_override("r", Some(SortSpec { field: PageSort::Modified, dir: SortDir::Desc }));
+        let tree = Tree::with_overrides(&entries, Some(fp.order()), Some(fp.overrides()));
+        let ids = |l: Option<&str>| tree.children(l).iter().map(|e| e.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids(Some("r")), ["r2", "s", "r1"], "审核 by its own sort");
+        assert_eq!(ids(Some("s")), ["s2", "s1"], "a folder inside follows it");
+        assert_eq!(ids(Some("h")), ["h1", "h2"], "the others by hand");
+        assert_eq!(ids(None), ["r", "h"]);
+        for level in [None, Some("r"), Some("s"), Some("h")] {
+            let page: Vec<String> = crate::folder_page::level_of(&entries, level, fp.effective_order(level, &entries)).into_iter().map(|e| e.id).collect();
+            assert_eq!(ids(level), page, "the page lists {level:?} as the sidebar does");
         }
     }
 

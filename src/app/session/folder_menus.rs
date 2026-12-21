@@ -46,7 +46,8 @@ impl Workspace {
                 fp.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
             SortAct::FoldersFirst => {
-                if self.folder_page.read(cx).manual() { return }
+                // the hand order has no groups; a folder sorted on its own under 手动排序 does
+                if self.level_order(self.folder_current.as_deref(), cx).field == crate::folder_page::PageSort::Manual { return }
                 self.folder_page.update(cx, |p, _| p.folders_first = !p.folders_first);
                 self.save_page_view(cx);
             }

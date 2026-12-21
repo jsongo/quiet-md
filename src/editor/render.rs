@@ -295,6 +295,8 @@ pub(super) fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, Stri
         }
         BlockKind::Column { ratio } => ratio.to_bits().hash(h),
         BlockKind::File(f) => (&f.src, &f.name, f.view).hash(h),
+        BlockKind::Embed { view, height } => (view, height.map(f32::to_bits)).hash(h),
+        BlockKind::Html(s) => (s.source.len(), &s.name, s.view).hash(h),
         BlockKind::Board(bd) => bd.height.to_bits().hash(h),
         BlockKind::DataTable(t) => (&t.src, t.height.to_bits()).hash(h),
         BlockKind::Table(t) => {
@@ -684,10 +686,12 @@ impl R<'_> {
             BlockKind::Divider => divider(20., Theme::separator_dots()),
             BlockKind::Image { .. } => self.image(b, env, cx),
             BlockKind::SubPageList => self.sub_page_list(b, cx),
+            BlockKind::Html(source) => self.html_widget(b, source, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
+            BlockKind::Embed { view, height } => self.embed_block(b, *view, *height, env, cx),
             BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, env.width, cx),
             BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
@@ -712,7 +716,7 @@ impl R<'_> {
         let atomic_caret = !self.ghost
             && !b.kind.has_text()
             && !b.kind.is_container()
-            && !matches!(b.kind, BlockKind::Table(_) | BlockKind::Image { .. } | BlockKind::File(_))
+            && !matches!(b.kind, BlockKind::Table(_) | BlockKind::Image { .. } | BlockKind::File(_) | BlockKind::Html(_) | BlockKind::Embed { .. })
             && self.ed.core.sel.is_collapsed()
             && self.ed.core.sel.head.block == b.id
             && !self.ed.core.in_block_mode();
@@ -762,7 +766,7 @@ impl R<'_> {
                 )
             })
             // A table draws its own selection (tinted bars and cells).
-            .when(selected && !matches!(b.kind, BlockKind::Table(_) | BlockKind::File(_)), |d| {
+            .when(selected && !matches!(b.kind, BlockKind::Table(_) | BlockKind::File(_) | BlockKind::Html(_) | BlockKind::Embed { .. }), |d| {
                 // Rows of a flattened subtree continue the highlight below.
                 let (tint, r) = self.ed.block_tint();
                 let hl = div().absolute().top_0().left(px(-2.)).right(px(-2.)).bottom_0().bg(tint);
@@ -996,7 +1000,7 @@ impl R<'_> {
     }
 
     fn code_block(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
-        if crate::prefs::feishu() { return self.code_block_feishu(b, lang, wrap, cx); }
+        if self.ed.source_index.is_none() && crate::prefs::feishu() { return self.code_block_feishu(b, lang, wrap, cx); }
 
         let id = b.id;
         let g = SharedString::from(format!("code-{}", id.0));
@@ -1037,8 +1041,19 @@ impl R<'_> {
             }
             v
         };
-        let text = b.text.text.clone();
         let mut el = self.text_el(id, &b.text, spec, Align::Left, None);
+        if let Some(src) = &self.ed.source_index {
+            let part = src.page(&self.ed.core, id);
+            let spans = src.colors(part.start, b.text.text.len());
+            el.highlight = Some(Box::new(move |_| spans.clone()));
+            let width = 22. + 8. * src.lines.to_string().len() as f32;
+            return div().flex().w_full().pr(px(18.)).child(div().flex_none().w(px(width)).mr(px(16.))
+                .flex().flex_col().items_end().font_family(theme::MONO_FONT).text_size(px(12.))
+                .line_height(px(code_line)).text_color(Theme::code_line_number())
+                .children(rows_per_line.iter().enumerate().map(|(i, n)| div().h(px(code_line * *n as f32)).child(if i == 0 && part.continued { String::new() } else { (part.line + i).to_string() }))))
+                .child(self.code_column(id, true, el, 0.)).into_any_element();
+        }
+        let text = b.text.text.clone();
         if lang != "Plain Text" {
             let lang = lang.to_string();
             el.highlight = Some(Box::new(move |t| crate::highlight::spans(&lang, t)));
@@ -1462,6 +1477,12 @@ impl Editor {
         let links = self.links_key() ^ (self.below_h.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.page_comments_key().rotate_left(17);
         // Rows whose look depends on editor state, not the document.
         let mut nonces = self.grid_overrides();
+        // Snapshot before rendering any row: the list lends its state mutably during layout.
+        self.html_viewport = (f32::from(self.list.viewport_bounds().size.height) - 64.).clamp(240., 4096.);
+        nonces.extend(self.html_heights.iter().map(|(&id, &height)| {
+            let h = if height == 0 { self.html_viewport.to_bits() } else { height };
+            (id, u64::from(h).rotate_left(29))
+        }));
         nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()).chain(self.diagram_nonce(focused)).chain(self.toc_nonces(focused)));
         // Cloud sync's conflict bars ride on the rows they sit over (the title's on the header).
         let bars = self.place_cloud_bars();
@@ -1577,7 +1598,7 @@ impl Editor {
                 self.rendered_top.set(Some(r));
             }
             let found = b.map(super::caption::captions_in).unwrap_or_default();
-            if !found.is_empty() {
+            if self.source_index.is_none() && !found.is_empty() {
                 self.ensure_captions(found, window, cx);
             }
         }
@@ -1593,8 +1614,16 @@ impl Editor {
             bounds: self.block_bounds.clone(),
             ghost: false,
         };
+        if self.source_index.is_some() {
+            return match item {
+                Item::Block { path, .. } => r.code_block(&self.core.doc.blocks[path[0]], "HTML", true, cx),
+                _ => div().h(px(14.)).into_any_element(),
+            }
+        }
         let mut cover = None;
         let content = match item {
+            // a 嵌入's preview: its frame's header has the title
+            Item::Header if self.embedded => div().h(px(12.)).into_any_element(),
             Item::Header => {
                 // The page title above the document body.
                 let mut spec = TextSpec::body();
@@ -1629,7 +1658,6 @@ impl Editor {
                                 .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::l10n::text("请输入标题").into())))),
                         )
                         .children(self.info_row_el(cx))
-                        .children(self.html_bar_el(cx))
                         .children(self.props_el(cx))
                         .into_any_element()
                 }
@@ -1716,7 +1744,7 @@ impl Editor {
                 .id("below")
                 .w_full()
                 .children(self.page_comments(window, cx))
-                .children(self.refs_list(window, cx))
+                .children(self.refs_list(window, cx).filter(|_| !self.embedded))
                 .child(div().h(px(self.below_h)).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
@@ -1922,6 +1950,8 @@ impl Editor {
     /// cards reach further down (`CommentUi::room`). Read before the list
     /// draws (its state is borrowed while it does) and kept in `below_h`.
     fn below_height(&self) -> f32 {
+        // a 嵌入's preview ends a line or so after its text
+        if self.embedded { return 40f32.max(self.cm.room) }
         let half = f32::from(self.list.viewport_bounds().size.height) * TYPEWRITER_LINE;
         if crate::prefs::typewriter() && !self.read_only { 200f32.max((half / 8.).ceil() * 8.) } else { 200. }.max(self.cm.room)
     }
@@ -2068,6 +2098,7 @@ impl Editor {
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
         self.sync_tables(window, cx);
+        self.sync_embeds(window, cx);
         let probes = std::mem::take(&mut *self.probes.borrow_mut());
         let origin0 = self.content_origin.get();
         let zoom_badge = self.zoom_badge_el(window);
@@ -2093,8 +2124,7 @@ impl Editor {
         // The handle floats above everything (deferred), so the page viewport
         // doesn't clip it: hide it once its block's top scrolls out of view.
         let viewport = self.list.viewport_bounds();
-        self.hover_clipped = self
-            .hover
+        self.hover_clipped = self.html_hover.or(self.hover)
             .and_then(|id| self.block_bounds.borrow().get(&id).copied())
             .is_some_and(|b| {
                 // under the floating outline: the handle would be drawn over the panel
@@ -2374,7 +2404,7 @@ impl Editor {
             .on_key_down(cx.listener(|ed, ev: &KeyDownEvent, window, cx| {
                 if ed.read_only {
                     if ed.focus.is_focused(window) { ed.read_only_key(ev, cx); }
-                } else {
+                } else if ed.html_focus.is_none() {
                     ed.handle_vim_key(ev, window, cx);
                 }
             }))
@@ -2398,6 +2428,7 @@ impl Editor {
                     ed.button_release(ev.position, cx);
                     ed.gap_release(ev.position, window, cx);
                     ed.end_drag(Some(ev.position), cx);
+                    ed.brush_release(window, cx);
                     ed.touch_up(ev, window, cx)
                 }),
             );
@@ -2465,6 +2496,8 @@ impl Editor {
     fn render_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.core.extra.is_empty() && !self.multi_allowed() { self.core.extra.clear(); }
         let t0 = web_time::Instant::now();
+        if self.html_focus.as_ref().is_some_and(|f| !f.is_focused(window)) { self.html_focus = None; }
+        if let Some(page) = self.html_page(window, cx) { return page }
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).
@@ -2492,6 +2525,8 @@ impl Editor {
             if editing == Some(o) { self.tables.caption_open = Some((o, true)) } else if seen { self.tables.caption_open = None }
         }
         let el = self.render_editor(window, cx).into_any_element();
+        // tools/perf: the first document drawn, and the first with the caret in it (ready to type)
+        if fdl_core::perf::on() { fdl_core::perf::first("editor.drawn"); if self.focus.is_focused(window) { fdl_core::perf::first("editor.typeable") } }
         crate::devtools::RENDER_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         el
     }
@@ -2683,10 +2718,12 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::Divider => divider(25., theme::style().color("hr.color").unwrap_or_else(Theme::line_divider)),
             BlockKind::Image { .. } => self.image(b, env, cx),
             BlockKind::SubPageList => self.sub_page_list(b, cx),
+            BlockKind::Html(source) => self.html_widget(b, source, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
+            BlockKind::Embed { view, height } => self.embed_block(b, *view, *height, env, cx),
             BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, env.width, cx),
             BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
@@ -2711,7 +2748,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
         let atomic_caret = !self.ghost
             && !b.kind.has_text()
             && !b.kind.is_container()
-            && !matches!(b.kind, BlockKind::Table(_) | BlockKind::Image { .. } | BlockKind::File(_))
+            && !matches!(b.kind, BlockKind::Table(_) | BlockKind::Image { .. } | BlockKind::File(_) | BlockKind::Html(_) | BlockKind::Embed { .. })
             && self.ed.core.sel.is_collapsed()
             && self.ed.core.sel.head.block == b.id
             && !self.ed.core.in_block_mode();
@@ -2759,7 +2796,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                 )
             })
             // A table draws its own selection (tinted bars and cells).
-            .when(selected && !matches!(b.kind, BlockKind::Table(_) | BlockKind::File(_)), |d| {
+            .when(selected && !matches!(b.kind, BlockKind::Table(_) | BlockKind::File(_) | BlockKind::Html(_) | BlockKind::Embed { .. }), |d| {
                 // Rows of a flattened subtree continue the highlight below.
                 let (tint, r) = self.ed.block_tint();
                 let hl = div().absolute().top_0().left(px(-2.)).right(px(-2.)).bottom_0().bg(tint);

@@ -3,11 +3,16 @@
 //! choice. Controlled: the owner keeps whether it is open and which row is lit, and hears what the
 //! pointer and the keys ask (`SelectEvent`).
 //!
-//! The keys are the trigger's (design/FOCUS.md): Tab reaches it, ↩ / space open it; open, the
-//! focus stays on it, ↑ ↓ light the row before and after (the ends stay put), ↩ / space pick the
-//! lit row and Esc closes, the focus still on the trigger, and the same key's release doesn't click
-//! it open again (`focus::eat_key_up`). Opened by the pointer the list takes the keys (no ring
-//! anywhere), and closed the focus goes back to where it was.
+//! The keys are Base UI's (design/FOCUS.md): Tab reaches the trigger, ↩ / space / ↑ ↓ open it and
+//! the keyboard moves into the list (the trigger's ring goes with it); there ↑ ↓ light the row
+//! before and after (the ends stay put), ↩ / space pick the lit row and Esc closes, the focus back
+//! on the trigger, and the same key's release doesn't click it open again (`focus::eat_key_up`).
+//! Opened by the pointer the list takes the keys too (no ring anywhere), and closed the focus goes
+//! back to where it was.
+//!
+//! Under the trigger is GPUI Kit's select root (`gpui_base::Select`): a combobox to a screen reader,
+//! expanded or not, with its value, opened and closed by the reader's actions; it holds the
+//! trigger's focus, the `Field` showing its ring, and its keys open, pick and close.
 //!
 //! ```ignore
 //! Select::new("browser", "Safari", on).items(rows).picked(Some(1)).open(w.menu.is_some()).lit(w.menu)
@@ -106,13 +111,16 @@ impl RenderOnce for Select {
         let anchor = window.use_keyed_state((ElementId::from(self.id.clone()), "anchor"), cx, |_, _| Rc::new(Cell::new(None::<Bounds<Pixels>>))).read(cx).clone();
         let key = |k: &'static str| (ElementId::from(self.id.clone()), k);
         let focus = window.use_keyed_state(key("focus"), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+        let key_focus = focus.clone();
         // opened by the pointer: the list's keys, and where the focus was before
         let (list_focus, before) = (window.use_keyed_state(key("list-focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone(),
             window.use_keyed_state(key("before"), cx, |_, _| Rc::new(RefCell::new(None::<FocusHandle>))).read(cx).clone());
-        if !self.open && list_focus.is_focused(window) {
+        // the list's focus goes back where it came from: the trigger opened by keys, else where it was
+        let restore = { let before = before.clone(); move |window: &mut Window, cx: &mut App| {
             let back = before.borrow_mut().take();
             window.defer(cx, move |window, cx| match back { Some(h) => window.focus(&h, cx), None => window.blur(cx) });
-        }
+        } };
+        if !self.open && list_focus.is_focused(window) { restore(window, cx) }
         let (open, lit, n) = (self.open, self.lit.unwrap_or(0), self.items.len());
         let keys = move |on: On| move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
             if ev.keystroke.modifiers.modified() { return }
@@ -123,25 +131,47 @@ impl RenderOnce for Select {
             on(e, window, cx);
         };
         let list = (self.open && !self.sheet).then(|| self.list_el(anchor.clone(), &list_focus, keys(self.on.clone())));
-        let (on, toggle, lf) = (self.on.clone(), self.on.clone(), list_focus.clone());
+        let (on, toggle, lf, opened, confirm) = (self.on.clone(), self.on.clone(), list_focus.clone(), self.on.clone(), self.on.clone());
+        let (kf, klf, kbefore) = (focus.clone(), list_focus.clone(), before.clone());
         let a = anchor.clone();
+        let full = self.full;
         let trigger = Field::select(self.id.clone()).sized(FieldSize::Sm).max_w(px(220.)).open(open).focus(focus.clone());
         // a phone's row: the trigger across it (`Field`'s own `RowControl::fill`)
-        let trigger = if self.full { trigger.w_full().max_w_full() } else { trigger };
-        trigger
+        let trigger = if full { trigger.w_full().max_w_full() } else { trigger };
+        let trigger = trigger
             .child(div().min_w_0().truncate().child(super::ui_text::ui_text(self.value.clone())))
             .child(canvas(move |b, _, _| a.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
             .relative()
-            .on_click(move |ev, window, cx| {
-                // opened by the pointer (↩ / space click it too: those keep the focus on it)
-                if !open && !ev.is_keyboard() && !focus.is_focused(window) {
+            .on_click(move |_, window, cx| {
+                // opened by the pointer, which leaves the focus where it was: the list takes the keys
+                if !open && !focus.is_focused(window) {
                     *before.borrow_mut() = window.focused(cx);
                     window.focus(&lf, cx);
                 }
                 toggle(if open { SelectEvent::Close } else { SelectEvent::Open }, window, cx)
             })
-            .when(open, |d| d.on_key_down(keys(on)))
-            .children(list)
+            .children(list);
+        // GPUI Kit's select root: the combobox to a screen reader (expanded, its value, opened and
+        // closed by its actions), holding the trigger's focus. Its keys: ↩ / space / ↑ ↓ open a shut
+        // one and move the keyboard into the list, ↩ / space pick, Esc closes; ↑ ↓ in an open one go
+        // on to ours, which light the rows
+        let kit = gpui_base::Select::new(ElementId::from((ElementId::from(self.id.clone()), "kit")))
+            .open(open).focus_handle(&key_focus)
+            .when(!self.sheet, |k| k.content_focus_handle(&list_focus))
+            .accessibility_value(self.value.clone())
+            .on_open_change(move |b, window, cx| {
+                // opened from the trigger: closing gives the focus back to it
+                if b && kf.is_focused(window) { *kbefore.borrow_mut() = Some(kf.clone()) }
+                if !b && klf.is_focused(window) { restore(window, cx) }
+                opened(if b { SelectEvent::Open } else { SelectEvent::Close }, window, cx)
+            })
+            // ↩ / space picked: their release doesn't click the trigger open again
+            .on_confirm(move |window, cx| { super::focus::eat_key_up(); confirm(SelectEvent::Pick(lit), window, cx) })
+            .flex().when(full, |k| k.w_full())
+            .child(trigger);
+        div().flex().when(full, |d| d.w_full())
+            .on_key_down(move |ev: &KeyDownEvent, window, cx| if open && !ev.keystroke.modifiers.modified() { keys(on.clone())(ev, window, cx) })
+            .child(kit)
     }
 }
 
