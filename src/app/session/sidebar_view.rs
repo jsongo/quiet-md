@@ -34,7 +34,8 @@ impl Workspace {
             crate::ui::header_icon("browse-toggle", "view-list").selected(browsing).tip(tip, None)
                 .on_click(cx.listener(|w, _, window, cx| {
                     w.browse_open = !w.browse_open;
-                    if w.browse_open { w.browse.show_tree(); }
+                    // The tabs and this toggle are two ways into the lists: the browse list shows over the folders.
+                    if w.browse_open { w.sidebar_tab = crate::app::SidebarTab::Folders; w.browse.show_tree(); }
                     window.focus(&w.focus, cx);
                     cx.notify();
                 }))
@@ -60,6 +61,8 @@ impl Workspace {
                 .child(crate::l10n::text(zh))
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.sidebar_tab = which;
+                    // The tabs and the browse toggle are two ways into the same two lists: one picked, the other lets go.
+                    w.browse_open = false;
                     cx.notify();
                 }))
         };
@@ -195,28 +198,33 @@ impl Workspace {
         if let Some(sel) = self.selected_tag.clone() {
             let prefix = format!("{sel}/");
             let matched: Vec<&(String, String, Vec<String>)> = doc_tags.iter().filter(|(_, _, tags)| tags.iter().any(|t| t == &sel || t.starts_with(&prefix))).collect();
-            list = list.child(
-                div().mt(px(10.)).pt(px(8.)).border_t_1().border_color(Theme::line_border()).px(px(6.)).pb(px(4.)).text_size(px(11.)).text_color(Theme::text_caption())
-                    .child(crate::localized_format!("#{}（{} 篇）", "#{} ({})", sel, matched.len())),
-            );
-            for (id, title, _) in matched {
-                let doc_id = id.clone();
+            // The tag may have gone from every page since: let go of it rather than list nothing under it.
+            if matched.is_empty() {
+                self.selected_tag = None;
+            } else {
                 list = list.child(
-                    div()
-                        .id(ElementId::Name(format!("tag-doc-{doc_id}").into()))
-                        .h(px(ROW_H))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(ROW_R))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::sidebar_hover()))
-                        .text_size(px(theme::ui_font()))
-                        .text_color(Theme::text())
-                        .truncate()
-                        .child(title.clone())
-                        .on_click(cx.listener(move |w, _, window, cx| w.open(&doc_id, window, cx))),
+                    div().mt(px(10.)).pt(px(8.)).border_t_1().border_color(Theme::line_border()).px(px(6.)).pb(px(4.)).text_size(px(11.)).text_color(Theme::text_caption())
+                        .child(crate::localized_format!("#{}（{} 篇）", "#{} ({})", sel, matched.len())),
                 );
+                for (id, title, _) in matched {
+                    let doc_id = id.clone();
+                    list = list.child(
+                        div()
+                            .id(ElementId::Name(format!("tag-doc-{doc_id}").into()))
+                            .h(px(ROW_H))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(ROW_R))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::sidebar_hover()))
+                            .text_size(px(theme::ui_font()))
+                            .text_color(Theme::text())
+                            .truncate()
+                            .child(title.clone())
+                            .on_click(cx.listener(move |w, _, window, cx| w.open(&doc_id, window, cx))),
+                    );
+                }
             }
         }
         list.into_any_element()
