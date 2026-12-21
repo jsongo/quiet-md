@@ -713,22 +713,19 @@ fn public_key() -> Option<minisign_verify::PublicKey> {
 
 /// `a` is a later version than `b` (dotted numbers; a missing part is 0; a
 /// `-rc.1` suffix comes before the release it leads up to, and two candidates
-/// of the same release do not replace each other; a fork build's `-fork.N`
-/// comes after its base release, with N compared numerically).
+/// of the same release do not replace each other; a fork build is its upstream
+/// version with one more number: `0.2.15.1` comes after `0.2.15`).
 pub(crate) fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Option<(Vec<u64>, u8, u64)> {
+    let parts = |v: &str| -> Option<(Vec<u64>, u8)> {
         let (numbers, suffix) = v.split_once('-').unwrap_or((v, ""));
         let numbers = numbers.split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u64>>>()?;
-        let (rank, n) = if suffix.is_empty() { (1, 0) }
-            else if let Some(n) = suffix.strip_prefix("fork.") { (2, n.parse().ok()?) }
-            else { (0, 0) };
-        Some((numbers, rank, n))
+        Some((numbers, if suffix.is_empty() { 1 } else { 0 }))
     };
-    let (Some((mut a, a_rank, a_n)), Some((mut b, b_rank, b_n))) = (parts(a), parts(b)) else { return false };
+    let (Some((mut a, a_rank)), Some((mut b, b_rank))) = (parts(a), parts(b)) else { return false };
     let n = a.len().max(b.len());
     a.resize(n, 0);
     b.resize(n, 0);
-    (a, a_rank, a_n) > (b, b_rank, b_n)
+    (a, a_rank) > (b, b_rank)
 }
 
 /// This copy can replace itself: an installed, release-signed build. On macOS
@@ -782,7 +779,9 @@ fn validate_with(m: &Manifest, platform: &str, testing: bool, fork: bool) -> Res
     let name = package_name(&m.version, platform);
     let bad = |what: &str| Err(format!("{}: {what}", crate::l10n::tr("更新信息无效", "Invalid update information")));
     let (numbers, suffix) = m.version.split_once('-').unwrap_or((&m.version, ""));
-    let suffix_ok = if suffix.is_empty() { !fork || testing }
+    // A fork build is its upstream version plus one more number (0.2.15.1).
+    let fork_numbers = numbers.split('.').count() == 4;
+    let suffix_ok = if suffix.is_empty() { !fork || testing || fork_numbers }
         else if fork { suffix.strip_prefix("fork.").is_some_and(|n| n.parse::<u64>().is_ok()) }
         else { false };
     if numbers.split('.').any(|p| p.parse::<u64>().is_err()) || !suffix_ok { return bad("version") }
@@ -1512,13 +1511,15 @@ mod tests {
         assert!(!newer("0.1.15-rc.2", "0.1.15-rc.1"));
         assert!(newer("0.1.15", "0.1.15-rc.1"));
         assert!(!newer("0.1.15-rc.1", "0.1.15"));
-        // A fork build comes after its base release, and fork numbers count in order.
-        assert!(newer("0.2.13-fork.1", "0.2.13"));
-        assert!(!newer("0.2.13", "0.2.13-fork.1"));
-        assert!(newer("0.2.13-fork.10", "0.2.13-fork.2"));
-        assert!(!newer("0.2.13-fork.2", "0.2.13-fork.2"));
-        assert!(newer("0.2.14", "0.2.13-fork.99"));
-        assert!(!newer("0.2.13-fork.99", "0.2.14"));
+        // A fork build has one more number than its upstream release and counts in order.
+        assert!(newer("0.2.15.1", "0.2.15"));
+        assert!(!newer("0.2.15", "0.2.15.1"));
+        assert!(newer("0.2.15.10", "0.2.15.2"));
+        assert!(!newer("0.2.15.2", "0.2.15.2"));
+        assert!(newer("0.2.16", "0.2.15.99"));
+        assert!(!newer("0.2.15.99", "0.2.16"));
+        // A fork build with the old `-fork.N` suffix still sorts before a newer release.
+        assert!(newer("0.2.15.1", "0.2.13-fork.14"));
     }
 
     // A throwaway key (not the release key) and its signature of b"quiet.md" as quiet-md-0.2.0-macos-arm64.zip.
@@ -1767,14 +1768,14 @@ pbCA33eviKLj4swhs0FLaCDe5E8sisWYn2Iq96eYE/icEdb/Z44aiCT/nDYyrvxN2ERGz1Z9qvLU2OjQ
 
     #[test]
     fn fork_manifests_use_the_fork_release_and_fork_versions() {
-        let name = "quiet-md-0.2.13-fork.4-macos-arm64.zip";
+        let name = "quiet-md-0.2.15.1-macos-arm64.zip";
         let url = format!("https://github.com/jsongo/quiet-md/releases/download/fork-latest/{name}");
-        let ok = manifest("0.2.13-fork.4", &url, name);
+        let ok = manifest("0.2.15.1", &url, name);
         assert_eq!(validate_with(&ok, "macos-arm64", false, true), Ok(()));
-        // The upstream host, or a version without the fork suffix, is not accepted in fork builds.
-        let upstream = manifest("0.2.13-fork.4", "https://download.quiet.md/v0.2.13-fork.4/quiet-md-0.2.13-fork.4-macos-arm64.zip", name);
+        // An upstream release is not a fork version: one more number is required.
+        let upstream = manifest("0.2.15.1", "https://download.quiet.md/v0.2.15.1/quiet-md-0.2.15.1-macos-arm64.zip", name);
         assert!(validate_with(&upstream, "macos-arm64", false, true).is_err());
-        let plain = manifest("0.2.13", &url.replace("0.2.13-fork.4", "0.2.13"), "quiet-md-0.2.13-macos-arm64.zip");
+        let plain = manifest("0.2.15", &url.replace("0.2.15.1", "0.2.15"), "quiet-md-0.2.15-macos-arm64.zip");
         assert!(validate_with(&plain, "macos-arm64", false, true).is_err());
         assert_eq!(validate_with(&plain, "macos-arm64", true, true), Ok(()));
         // An upstream build refuses the fork host.

@@ -4,7 +4,7 @@ name: Fork macOS build
 # signature, notarization, or upstream secrets. Pushes to main upload the zip and a
 # plain DMG to the rolling `fork-latest` GitHub release, so the newest build is always
 # one click away.
-# Each build is `-fork.<run number>` and signed with the fork minisign key (the secret
+# Each build is `<upstream version>.<run number>` (0.2.15.1, 0.2.15.2, …) and signed with the fork minisign key (the secret
 # `FORK_MINISIGN_KEY` is the base64 of ~/.minisign/quiet-md-fork.key); the app updates
 # itself from `fork-latest/update-macos-arm64.json`.
 on:
@@ -46,7 +46,7 @@ jobs:
       - name: Set fork version
         run: |
           base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          version="${base}-fork.${{ github.run_number }}"
+          version="${base}.${{ github.run_number }}"
           echo "Fork version: $version"
           BASE="$base" VERSION="$version" python3 - <<'PY'
           import os, pathlib, re

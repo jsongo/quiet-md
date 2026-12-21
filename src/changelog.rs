@@ -11,7 +11,7 @@ use gpui::{div, linear_color_stop, linear_gradient, px, relative, AnyElement, Cl
 use crate::design::{Button, ButtonSize, Card};
 use crate::theme::Theme;
 
-/// A fork build shares its base release's notes: no new card for every -fork.N run.
+/// A fork build (`0.2.15.1`) shares its upstream release's notes: no new card for every fork run.
 fn version() -> &'static str { crate::releases::notes_version(env!("CARGO_PKG_VERSION")) }
 
 static PENDING: AtomicBool = AtomicBool::new(false);
