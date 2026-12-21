@@ -25,10 +25,10 @@ RUN = HERE / 'launch' / 'run.py'
 SETS = {
     'nightly': [('launch-blank', 5), ('launch-library', 5), ('launch-15k', 5), ('typeable-note', 5), ('mermaid-open', 5),
                 ('mem-blank', 2), ('mem-library', 2), ('mem-15k', 2), ('mem-photos', 2), ('idle-15k', 1),
-                ('type-long', 3), ('scroll-long', 3), ('drag-long', 3), ('hover-gallery', 3)],
+                ('type-normal', 3), ('type-long', 3), ('scroll-long', 3), ('drag-long', 3), ('hover-gallery', 3), ('search-15k', 3)],
     'full': [('launch-blank', 7), ('launch-library', 7), ('launch-15k', 7), ('typeable-note', 7), ('mermaid-open', 7),
              ('mem-blank', 3), ('mem-library', 3), ('mem-15k', 3), ('mem-photos', 3), ('idle-library', 1), ('idle-15k', 1),
-             ('type-long', 5), ('scroll-long', 5), ('drag-long', 5), ('hover-gallery', 5)],
+             ('type-normal', 5), ('type-long', 5), ('scroll-long', 5), ('drag-long', 5), ('hover-gallery', 5), ('search-15k', 5)],
 }
 FIXTURES = ['blank', 'guides', 'flat-15k', 'photos', 'gallery', 'long', 'normal', 'mermaid']
 
@@ -62,12 +62,15 @@ def metrics(r):
     if sc.startswith(('mem-', 'idle-')):
         for k, v in (r.get('idle') or {}).items():
             if k != 'seconds': put(f'idle.{k}', v)
-    if sc.startswith(('type-', 'scroll-', 'drag-', 'hover-')):
+    if sc.startswith(('type-', 'scroll-', 'drag-', 'hover-', 'search-')):
         fw = r.get('frame_work') or {}
         for k in ('p50', 'p95', 'max', 'mean'): put(f'frame.{k}_ms', fw.get(k))
         if fw.get('frames'):
             put('frame.over_8ms_pct', round(100 * fw['over_8ms'] / fw['frames'], 1)); put('frame.over_16ms_pct', round(100 * fw['over_16ms'] / fw['frames'], 1))
             put('frame.count', fw['frames'])
+            put('frame.hitch_ms_per_s', fw.get('hitch_ms_per_s')); put('frame.hangs', fw.get('hangs'))
+        # Apple's hang, from the input's side too: an input the main thread took more than 250 ms to take up
+        put('input_wait.hangs', (r.get('input_wait') or {}).get('over_250ms'))
         put('handler.p50_ms', (r.get('handler_ms') or {}).get('p50'))
         for k in ('p50', 'p95', 'max'):
             put(f'input_to_frame.{k}_ms', (r.get('input_to_frame') or {}).get(k)); put(f'input_wait.{k}_ms', (r.get('input_wait') or {}).get(k))
@@ -101,7 +104,8 @@ TOLERANCE = [
     ('.mark.', None), ('.span.', None),           # where launch time goes: reported, the totals are gated
     ('_ms', (1.20, 25)), ('frame.', (1.25, 1.0)), ('_pct', (1.25, 3)),
     ('instructions', (1.10, 20)), ('cpu_to_first_frame_s', (1.15, 0.05)),
-    ('mem.', (1.10, 6)), ('footprint_mib', (1.10, 6)), ('peak_mib', (1.15, 10)),
+    # window drawables come 16 MiB at a time (two or three in the pool, as frames happened to queue)
+    ('surface_mib', (1.0, 17)), ('mem.', (1.10, 6)), ('footprint_mib', (1.10, 6)), ('peak_mib', (1.15, 10)),
     ('idle.cpu_pct', (1.5, 0.3)), ('idle.wakeups_per_s', (1.5, 3)), ('idle.instructions_m_per_s', (1.5, 2)),
     ('idle.frames_per_s', (1.0, 0.5)), ('idle.ticks_per_s', (1.0, 1)),
 ]

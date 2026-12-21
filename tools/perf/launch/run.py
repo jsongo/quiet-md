@@ -54,6 +54,11 @@ SCENARIOS = {
     'mem-library': dict(fixture='guides', mode='warm', seconds=40, idle=30, capture=0, footprint=True),
     'mem-15k': dict(fixture='flat-15k', mode='warm', seconds=40, idle=30, capture=0, footprint=True),
     'mem-photos': dict(fixture='photos', mode='warm', seconds=40, idle=30, capture=0, footprint=True),
+    # Five Mermaid diagrams on show, and the same page closed (⌘W) at 5 s: what closing it gives back
+    # (a diagram's pixels go 30 s after the last frame that drew it, the sweep every 10 s).
+    'mem-mermaid': dict(fixture='mermaid', mode='warm', open='Diagrams.md', seconds=50, idle=20, capture=0, footprint=True),
+    'mem-mermaid-closed': dict(fixture='mermaid', mode='warm', open='Diagrams.md', seconds=50, idle=20, capture=0, footprint=True,
+                               probe=dict(QPERF_PROBE='keys', QPERF_PROBE_KEYS='cmd+w', QPERF_PROBE_START_MS=5000, QPERF_PROBE_COUNT=1)),
     # Idle: five minutes left alone on the guides, after a minute to settle.
     'idle-library': dict(fixture='guides', mode='warm', seconds=360, idle=300, capture=0),
     'idle-15k': dict(fixture='flat-15k', mode='warm', seconds=120, idle=90, capture=0),
@@ -72,6 +77,11 @@ SCENARIOS = {
                                      QPERF_PROBE_X=0.32, QPERF_PROBE_Y=0.25, QPERF_PROBE_X2=0.52, QPERF_PROBE_Y2=0.25)),
     # Mermaid: a note of five diagrams opened at launch, until they are all drawn and on screen.
     'mermaid-open': dict(fixture='mermaid', mode='warm', open='Diagrams.md', seconds=10, idle=3),
+    # Search (⌘J) on 15,000 notes: the dialog opened, then a query typed a key at a time, each
+    # key's frame carrying its results (the search runs as the dialog draws).
+    'search-15k': dict(fixture='flat-15k', mode='warm', seconds=14, capture=0,
+                       probe=dict(QPERF_PROBE='keys', QPERF_PROBE_KEYS='cmd+j,w,o,r,k,space,l,o,n,g,delete,delete,delete,delete,delete,m,e,n',
+                                  QPERF_PROBE_START_MS=5000, QPERF_PROBE_INTERVAL_MS=300, QPERF_PROBE_COUNT=18)),
     'respond-100mb': dict(fixture='md-100mb', mode='warm', open='Big.md', seconds=40,
                           probe=dict(QPERF_PROBE='scroll', QPERF_PROBE_START_MS=500, QPERF_PROBE_INTERVAL_MS=250, QPERF_PROBE_COUNT=140,
                                      QPERF_PROBE_DELTA=-40, QPERF_PROBE_ALTERNATE=1)),
@@ -248,8 +258,13 @@ def frame_work(ev, t0, t1):
     if not drew:
         return dict(frames=0, idle_ticks=idle, commits=len(commits))
     q = lambda p: round(sorted(drew)[min(len(drew) - 1, int(len(drew) * p))], 2)
+    # Apple's hitch rate (ms of pause per second, docs/performance/industry-metrics.md) as the frames'
+    # work past one 120 Hz frame each, per second of the stretch; a hang, Apple's too: a frame's work
+    # over 250 ms (the main thread unresponsive that long; a stall that draws no frame isn't counted).
+    secs = max((t1 - t0) / 1e3, 1e-3)
     return dict(frames=len(drew), commits=len(commits), idle_ticks=idle, p50=q(.5), p95=q(.95), max=round(max(drew), 2),
-                mean=round(statistics.mean(drew), 2), over_8ms=sum(1 for x in drew if x > 8.33), over_16ms=sum(1 for x in drew if x > 16.67))
+                mean=round(statistics.mean(drew), 2), over_8ms=sum(1 for x in drew if x > 8.33), over_16ms=sum(1 for x in drew if x > 16.67),
+                hitch_ms_per_s=round(sum(max(0., x - 8.33) for x in drew) / secs, 2), hangs=sum(1 for x in drew if x > 250))
 
 
 def marks(path, start):
@@ -320,6 +335,9 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     env.update({k: str(v) for k, v in sc.get('probe', {}).items()})
     if args.allocs:
         env['QPERF_ALLOCS'] = '1'
+    if args.profile:  # the main thread's stacks from exec (qperf), for profile.py; written when it ends, so within the run
+        env.update(QPERF_PROFILE=str(min(args.profile, int(sc['seconds'] * 1000) - 300)), QPERF_PROFILE_OUT=str(work / 'profile.txt'), QPERF_PROFILE_US=str(args.profile_us))
+        if args.profile_all: env['QPERF_PROFILE_ALL'] = '1'
     if args.malloc_stacks:
         env['MallocStackLogging'] = '1'
     # Other work on the machine moves every number: wait (up to --quiet-wait s) for the load to drop.
@@ -449,7 +467,7 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
             if c is not None and c - p['done'] < 1000: lat.append(c - p['queued'])
         pct = lambda xs, q: round(sorted(xs)[min(len(xs) - 1, int(len(xs) * q))], 2)
         if lat: res['input_to_frame'] = dict(p50=pct(lat, .5), p95=pct(lat, .95), max=round(max(lat), 2), n=len(lat))
-        res['input_wait'] = dict(p50=pct(wait, .5), p95=pct(wait, .95), max=round(max(wait), 2), over_100ms=sum(w > 100 for w in wait))
+        res['input_wait'] = dict(p50=pct(wait, .5), p95=pct(wait, .95), max=round(max(wait), 2), over_100ms=sum(w > 100 for w in wait), over_250ms=sum(w > 250 for w in wait))
     fp = work / 'footprint.txt'
     if fp.exists() and fp.stat().st_size:
         res['memory'] = footprint_categories(fp.read_text(errors='replace'))
@@ -471,6 +489,9 @@ def main():
     ap.add_argument('--idle-seconds', type=float, default=3, help='CPU is averaged over the last seconds of each run')
     ap.add_argument('--pause', type=float, default=1.5, help='seconds between runs')
     ap.add_argument('--park', choices=['edge', 'sliver'], default='sliver', help='sliver (default): past the outer edge, 24 pt showing; edge: the whole window against it')
+    ap.add_argument('--profile', type=int, default=0, help='ms of the main thread sampled from exec by qperf, to <run>/profile.txt (profile.py)')
+    ap.add_argument('--profile-us', type=int, default=500, help='--profile: µs between samples')
+    ap.add_argument('--profile-all', action='store_true', help='--profile: every running thread, not only the main one')
     ap.add_argument('--sample', type=int, default=0, help='seconds of `sample` profile, to <run>/sample.txt')
     ap.add_argument('--sample-at', type=float, default=0, help='start the profile this many seconds after launch')
     ap.add_argument('--seconds', type=float, default=0, help='run each scenario this long instead of its own time')

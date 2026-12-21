@@ -11,7 +11,10 @@
 //! with the rest of the page's CJK text (gpui_platform_web's canvas fallback). A diagram
 //! that runs across turns to run down when the text column is too narrow for
 //! it. Nothing goes over the network but that module; every platform draws.
-//! Results are kept in memory by source, look and width.
+//! Results are kept in memory by source, look and width: the SVG, small; its
+//! pixels (GPUI's asset cache and each window's atlas) only while a window
+//! draws it, let go 30 seconds after the last frame that did (`sweep`), as
+//! `pictures` does, and drawn from the SVG again if it comes back.
 
 use gpui::*;
 use rustc_hash::FxHashMap;
@@ -29,6 +32,10 @@ pub const LANG: &str = "Mermaid";
 const VERSION: &str = "pele-rs 0.6.0 06674734";
 /// Cached diagrams before the oldest half is dropped.
 const MEMORY: usize = 256;
+/// How long a diagram's pixels stay after no window draws it.
+const UNSEEN_MS: u64 = 30_000;
+/// The sweep's turn while any diagram's pixels are held.
+const SWEEP: std::time::Duration = std::time::Duration::from_secs(10);
 /// The text column's width is rounded down to this step before it reaches
 /// the layout, so a window being resized doesn't draw at every pixel.
 const WIDTH_STEP: f32 = 40.;
@@ -178,6 +185,11 @@ struct State {
     /// The key each block is drawing now: typing asks again per keystroke,
     /// a newer source only starts once the one in flight is back.
     drawing: FxHashMap<u64, u64>,
+    /// Diagrams handed to a block to draw, by image id: the image and when
+    /// (`pictures::ms`) a block last showed it. Their pixels are held.
+    shown: FxHashMap<u64, (Diagram, u64)>,
+    /// The sweep runs.
+    sweeping: bool,
 }
 
 thread_local! {
@@ -192,19 +204,23 @@ impl State {
     fn remember(&mut self, block: u64, diagram: &Diagram, cx: &mut App) {
         if self.last.get(&block).is_some_and(|old| Arc::ptr_eq(&old.image, &diagram.image)) { return; }
         let Some(old) = self.last.insert(block, diagram.clone()) else { return };
+        self.shown.remove(&old.image.id());
         // Keep the SVG for undo. GPUI caches its decoded pixels independently and
         // the atlas owns another copy. Release both after this frame, unless shared.
         cx.defer(move |cx| {
             if STATE.with_borrow(|s| s.last.values().any(|d| d.image.id() == old.image.id())) { return; }
-            #[cfg(target_family = "wasm")]
-            if let Some(im) = old.raster { cx.drop_image(im, None); return; }
-            if let Some(w) = cx.windows().first()
-                && let Ok(Some(im)) = w.update(cx, |_, window, cx| old.image.clone().get_render_image(window, cx))
-            {
-                cx.drop_image(im, None);
-            }
-            old.image.remove_asset(cx);
+            release(old, cx);
         });
+    }
+
+    /// `d` is on its way to the screen: its pixels are held, and the sweep runs.
+    fn showing(&mut self, d: &Diagram, cx: &mut App) {
+        self.shown.insert(d.image.id(), (d.clone(), crate::pictures::ms()));
+        if std::mem::replace(&mut self.sweeping, true) { return; }
+        cx.spawn(async move |cx| loop {
+            cx.background_executor().timer(SWEEP).await;
+            if !cx.update(sweep) { break }
+        }).detach();
     }
 
     fn insert(&mut self, key: u64, d: Done) {
@@ -219,6 +235,38 @@ impl State {
     }
 }
 
+/// Lets go of the pixels of diagrams no window has drawn for `UNSEEN_MS`; the
+/// SVG stays. Returns whether any are still held.
+fn sweep(cx: &mut App) -> bool {
+    let now = crate::pictures::ms();
+    // Each live window's last frame: a diagram shown since one of them is on screen.
+    let frames: Vec<u64> = { let live = cx.windows(); crate::pictures::FRAME_MS.lock().unwrap().iter().filter(|(w, _)| live.iter().any(|l| l.window_id() == *w)).map(|(_, t)| *t).collect() };
+    let gone: Vec<Diagram> = STATE.with_borrow_mut(|s| {
+        let cold: Vec<u64> = s.shown.iter().filter(|(_, (_, seen))| cold(*seen, &frames, now)).map(|(id, _)| *id).collect();
+        let gone = cold.iter().filter_map(|id| s.shown.remove(id)).map(|(d, _)| d).collect();
+        s.sweeping = !s.shown.is_empty();
+        gone
+    });
+    for d in gone { release(d, cx); }
+    STATE.with_borrow(|s| s.sweeping)
+}
+
+/// A diagram last shown at `seen` goes: no window's last frame (`frames`) drew it, and that
+/// was `UNSEEN_MS` ago.
+fn cold(seen: u64, frames: &[u64], now: u64) -> bool { !frames.iter().any(|f| seen >= *f) && now.saturating_sub(seen) >= UNSEEN_MS }
+
+/// Frees `d`'s pixels: GPUI's decoded copy and every window's atlas texture.
+fn release(d: Diagram, cx: &mut App) {
+    #[cfg(target_family = "wasm")]
+    if let Some(im) = d.raster { cx.drop_image(im, None); return; }
+    if let Some(w) = cx.windows().first()
+        && let Ok(Some(im)) = w.update(cx, |_, window, cx| d.image.clone().get_render_image(window, cx))
+    {
+        cx.drop_image(im, None);
+    }
+    d.image.remove_asset(cx);
+}
+
 /// What block `block` (its id) shows for `source` in the current theme and
 /// a text column `width` points wide; starts drawing it in the background
 /// when nothing is known yet.
@@ -229,10 +277,12 @@ pub fn look(block: u64, source: &str, width: f32, cx: &mut App) -> Look {
     let start = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let last = s.last.get(&block).cloned();
+        if let Some(d) = &last { s.showing(d, cx); }
         match s.done.get(&key) {
             Some(Done::Ready(d)) => {
                 let d = d.clone();
                 s.remember(block, &d, cx);
+                s.showing(&d, cx);
                 return Err(Look::Ready(d));
             }
             Some(Done::Failed(m)) => return Err(Look::Failed(m.clone(), last)),
@@ -388,7 +438,19 @@ fn plain_syntax(m: &str, snippet: &str, column: u32) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in gpui's own `test` attribute.
-    use super::{Frame, key, pixel_scale, sized};
+    use super::{Frame, cold, key, pixel_scale, sized};
+
+    #[test]
+    fn pixels_go_once_no_window_has_drawn_them_for_a_while() {
+        // shown in a window's last frame: kept, however long that window has been still
+        assert!(!cold(1_000, &[900, 50_000], 200_000));
+        assert!(!cold(1_000, &[1_000], 200_000), "drawn in the frame that began the same millisecond");
+        // no window drew it since: kept for 30 s, then let go
+        assert!(!cold(1_000, &[5_000], 30_999));
+        assert!(cold(1_000, &[5_000], 31_000));
+        // its window closed: no frames left to show it
+        assert!(cold(1_000, &[], 31_000));
+    }
 
     fn renderer() -> gpui::SvgRenderer { gpui::SvgRenderer::new(std::sync::Arc::new(crate::assets::Assets)) }
     fn frame() -> Frame { Frame { width: 680., today: 1_780_000_000_000. } }

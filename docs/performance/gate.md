@@ -3,7 +3,8 @@
 Every night the macOS package that CI built from main is measured on a Mac kept for UI runs, and
 compared with [tools/perf/baseline.json](../../tools/perf/baseline.json). The result is posted on the
 commit as the `perf/nightly` status: red when a metric got worse than its tolerance allows. The same
-suite compares any builds by hand, shipped releases included.
+suite compares any builds by hand, shipped releases included. The gate keeps what has been reached;
+where to go is [goals.md](goals.md).
 
 | Piece | What it does |
 |---|---|
@@ -22,9 +23,11 @@ All on shipped (`dist` profile) builds, without devtools. Times are ms since the
 | `typeable-note` | a 3,000-word note named on the command line | an `x` every 25 ms from 100 ms after exec: when the first that lands in the note reaches the display, and how many were lost |
 | `mem-blank`, `mem-library`, `mem-15k`, `mem-photos` | as above; 8 notes with a 4032×3024 photo each | after 40 s: `footprint -p` by category (pixels, small allocations, GPU, surfaces, CG images, code), peak; idle over the last 30 s |
 | `idle-library` (full set), `idle-15k` | | left alone (5 min, 90 s): CPU %, wakeups per second, instructions per second, frames and display-link ticks per second |
-| `type-long`, `scroll-long`, `drag-long` | a 3 MB note | typing (an `x` every 60 ms), wheel scrolling (12 pt every 8 ms), dragging the scrollbar's thumb 2 pt every 16 ms down and back: each frame's main-thread work, P50, P95, worst, share over 8.3 ms (one frame at 120 Hz) and over 16.7 ms |
+| `type-normal` | a 3,000-word note | typing (an `x` every 120 ms): as below |
+| `type-long`, `scroll-long`, `drag-long` | a 3 MB note | typing (an `x` every 60 ms), wheel scrolling (12 pt every 8 ms), dragging the scrollbar's thumb 2 pt every 16 ms down and back: each frame's main-thread work, P50, P95, worst, share over 8.3 ms (one frame at 120 Hz) and over 16.7 ms, hitch rate (work past 8.3 ms per frame, ms a second) and hangs (frames over 250 ms) |
 | `hover-gallery` | 24 albums of photo notes | the pointer between two folder cards every 400 ms: frame work as above |
 | `mermaid-open` | `Diagrams.md`, five diagrams (flowcharts of 10, 50 and 200 nodes, sequences of 10 and 60 messages) | opening to each diagram landing: first and last `mermaid.landed`, total `mermaid.layout` time |
+| `search-15k` | 15,000 notes | ⌘J, then a query typed a key every 300 ms: each key's frame, as the frame scenarios |
 
 - **A frame's work** is the main thread's time from when it woke (a run-loop observer), or from the frame before if it never slept, to the frame handed to the GPU. It covers the input's handling, layout, paint and encoding, whatever drew the frame (display link or a key press).
 - **Idle ticks** are display-link callbacks that drew nothing: the link left running while nothing changes.

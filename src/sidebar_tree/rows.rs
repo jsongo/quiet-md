@@ -233,7 +233,7 @@ impl Sidebar {
     /// The frame's time step, and a row carried near the list's top or bottom on a touch screen
     /// scrolling it, as a carried card does its page: whether it scrolled.
     pub(crate) fn begin_frame(&mut self) -> (f32, bool) {
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         let dt = self.drag.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
         if crate::design::touch() && let Some(at) = self.drag.active.as_ref().filter(|d| d.started).map(|d| d.at) {
             let (v, off, max) = (self.list_scroll.bounds(), self.list_scroll.offset(), self.list_scroll.max_offset());

@@ -433,7 +433,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     };
     // columns making room slide on springs (the rows'), each cell of theirs `col_dx` off its place
     let mut fx = v.slide.borrow_mut();
-    let now = web_time::Instant::now();
+    let now = crate::design::motion::now();
     let dt = fx.last.replace(now).map_or(1. / 120., |l| now.duration_since(l).as_secs_f32().min(0.032));
     let mut sliding = false;
     let mut col_dx = vec![0f32; cols.ids.len()];

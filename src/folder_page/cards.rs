@@ -16,7 +16,6 @@ use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use web_time::Instant;
 
 /// What a card or a list row asks; the window does it.
 #[derive(Clone)]
@@ -405,7 +404,7 @@ impl FolderPage {
 
         // ---- Springs.
         let mut fx = self.folders.fx.remove(&id).unwrap_or_else(FolderFx::new);
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         let dt = fx.last.replace(now).map_or(1. / 120., |t| now.duration_since(t).as_secs_f32().min(0.032));
         fx.open.to = if hot || over { 1. } else { 0. };
         fx.mouth.to = if over { 1. } else { 0. };

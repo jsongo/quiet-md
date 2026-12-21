@@ -321,13 +321,15 @@ pub struct Store {
     /// Library images and attachments copied beside each 本机文件 this
     /// session, so autosaves reuse the copy instead of making another.
     copied: std::cell::RefCell<HashMap<String, HashMap<PathBuf, String>>>,
+    /// What big Markdown pages opened read as (`ReadsAs`), filled in on other threads.
+    reads_as: std::sync::Arc<std::sync::Mutex<HashMap<String, ReadsAs>>>,
     /// 评论 of each Markdown page as last read from every device's sidecar
     /// (`comment_sidecar::Sidecar`), what this device's next file is stamped against.
     comment_seen: std::cell::RefCell<HashMap<String, crate::comment_sidecar::Sidecar>>,
     /// What `list` parsed from each file, kept while its mtime and size stay
     /// the same: re-reading every document on each window activation stalled
     /// the main thread for seconds on big or iCloud-evicted libraries.
-    parsed: HashMap<String, (web_time::SystemTime, u64, Parsed)>,
+    parsed: Deferred<ParsedMap>,
     /// `.xml` and `.sqlite` files looked inside (`shown::ours`) this session, by path:
     /// ours (`None`), or not as the file was then (its time and size).
     checked: HashMap<String, Option<(web_time::SystemTime, u64)>>,
@@ -470,6 +472,52 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// Windows).
 const PARSED_CACHE: u32 = 14;
 
+/// What `list` parsed, by id: (the file's modified time and length then, what it said).
+type ParsedMap = HashMap<String, (web_time::SystemTime, u64, Parsed)>;
+
+/// A value made on another thread: the first look at it waits for it. `Store::parsed`, the parse
+/// cache: read at launch while the window opens (tens of ms for a big library), wanted first by
+/// the listing, which runs in the background, so the library's thread doesn't wait for it.
+struct Deferred<T> { cell: std::sync::OnceLock<T>, pending: std::sync::Mutex<Option<Box<dyn FnOnce() -> T + Send>>> }
+
+impl<T: Default + Send + 'static> Deferred<T> {
+    /// `make` on a thread of its own (the web: here, now).
+    fn spawn(make: impl FnOnce() -> T + Send + 'static) -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        if let Ok(h) = std::thread::Builder::new().name("parse-cache".into()).spawn(make) {
+            return Deferred { cell: std::sync::OnceLock::new(), pending: std::sync::Mutex::new(Some(Box::new(move || h.join().unwrap_or_default()))) }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        return Deferred::default();
+        #[cfg(target_family = "wasm")]
+        Deferred::from(make())
+    }
+}
+
+impl<T: Default> Default for Deferred<T> { fn default() -> Self { Deferred::from(T::default()) } }
+impl<T> From<T> for Deferred<T> {
+    fn from(v: T) -> Self { let cell = std::sync::OnceLock::new(); let _ = cell.set(v); Deferred { cell, pending: std::sync::Mutex::new(None) } }
+}
+impl<T: Default> std::ops::Deref for Deferred<T> {
+    type Target = T;
+    fn deref(&self) -> &T { self.cell.get_or_init(|| self.pending.lock().ok().and_then(|mut p| p.take()).map_or_else(T::default, |f| f())) }
+}
+impl<T: Default> std::ops::DerefMut for Deferred<T> {
+    fn deref_mut(&mut self) -> &mut T { let _ = &**self; self.cell.get_mut().expect("made on the first look") }
+}
+impl<T: Default + Clone> Clone for Deferred<T> { fn clone(&self) -> Self { Deferred::from((**self).clone()) } }
+impl<T: Default + Clone> Deferred<T> {
+    /// A copy for another handle (`tree_writer`): still being made, the making goes along with it
+    /// unwaited, and this one is left empty (the writer's comes back with `adopt`).
+    fn hand_over(&self) -> Self {
+        if let Some(v) = self.cell.get() { return Deferred::from(v.clone()) }
+        match self.pending.lock().ok().and_then(|mut p| p.take()) {
+            Some(f) => { let _ = self.cell.set(T::default()); Deferred { cell: std::sync::OnceLock::new(), pending: std::sync::Mutex::new(Some(f)) } }
+            None => self.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct ParsedCache { version: String, docs: HashMap<PathBuf, CachedDoc> }
 
@@ -576,6 +624,17 @@ impl MarkdownLoad {
         Ok(ReadMarkdown { path: self.path, text, doc })
     }
 }
+
+/// A Markdown page as this library writes it (`markdown_text` of the page as it opened, against
+/// the text it was read from), worked out on another thread when a big page opens
+/// (`finish_markdown_load`). Whether a save changes the file at all is then a comparison, on the
+/// window's thread and a job's alike (`save_job`), where it was a parse and a serialization of
+/// the file on the window's: about half a second for a 3 MB page, its first save after opening.
+/// It holds while the file is the text it was read from, its mentions lead where they did and
+/// its copies are as they were (`Store::reads_as_same`).
+pub(super) struct ReadsAs { disk: u64, text: std::sync::Arc<String>, links: Vec<String>, mentions: HashMap<String, String>, copied: Option<HashMap<PathBuf, String>> }
+
+fn text_hash(t: &str) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); t.hash(&mut h); h.finish() }
 
 /// `load` of a document still in iCloud.
 pub const NOT_DOWNLOADED: &str = "这篇文档还在从 iCloud 下载，请稍后再打开";
@@ -980,7 +1039,8 @@ impl Store {
     pub fn look_at(root: &Path) -> FolderLook {
         let internal = if crate::library_paths::flat_at(root) { root.to_path_buf() } else { root.join(INTERNAL) };
         if Self::format_at(root) >= 5 {
-            let o = meta::load(root, &device().id, &mut vec![]).root_object("look.");
+            // the root folder's item alone: its shard, not the library's every one (twice at launch)
+            let o = meta::load_item(root, &device().id, meta::FOLDER_ITEM, &mut vec![]).root_object("look.");
             if o.as_object().is_some_and(|o| !o.is_empty()) { return serde_json::from_value(o).unwrap_or_default(); }
         }
         #[derive(Deserialize, Default)]
@@ -1546,7 +1606,7 @@ impl Store {
         let trash = checked_trash(load_json(&base.join("trash").join("index.json"), "回收站索引", &mut warnings));
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
-        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
+        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
             v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
@@ -2299,9 +2359,55 @@ impl Store {
     pub fn finish_markdown_load(&self, id: &str, read: ReadMarkdown, shared: bool) -> Result<Document> {
         anyhow::ensure!(self.index.contains_key(id) && self.path(id) == read.path, "文档在读取时被移动或删除了");
         let doc = self.markdown_after_parse(id, &read.text, read.doc);
-        if !shared { self.loaded.borrow_mut().insert(id.to_string(), read.text); self.written.borrow_mut().remove(id); }
+        if !shared {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(job) = self.reads_as_job(id, &read.text, &doc) { let _ = std::thread::Builder::new().name("reads-as".into()).spawn(job); }
+            self.loaded.borrow_mut().insert(id.to_string(), read.text); self.written.borrow_mut().remove(id);
+        }
         Ok(doc)
     }
+
+    /// Where the pages `links` names are, as `id`'s Markdown file writes its mentions: relative to
+    /// its folder, a folder's with a closing `/` (`serialize_with_copies`).
+    pub(super) fn mention_paths<'a>(&self, id: &str, links: impl IntoIterator<Item = &'a String>) -> HashMap<String, String> {
+        let from = self.doc_dir(id);
+        links.into_iter().filter_map(|to| self.index.get(to).filter(|m| !m.local() && !m.rel.is_empty())
+            .map(|m| (to.clone(), format!("{}{}", crate::paths::relative(&from, &m.rel), if m.folder.is_some() { "/" } else { "" })))).collect()
+    }
+
+    /// `ReadsAs` of Markdown page `id`, read as `disk` and opened as `doc`, for another thread to
+    /// work out; None where its file is written otherwise (outside the library, a flat library).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(crate) fn reads_as_job(&self, id: &str, disk: &str, doc: &Document) -> Option<impl FnOnce() + Send + 'static> {
+        let m = self.index.get(id)?;
+        if !self.is_markdown(id) || self.flat || m.local() || self.base(id).is_some() { return None }
+        let mut links = HashSet::new();
+        layout::each_inline_ref(doc, &mut |i| if let Some(l) = i.doc_link() { links.insert(l.id.clone()); });
+        let links: Vec<String> = links.into_iter().collect();
+        let mentions = self.mention_paths(id, &links);
+        let copied = self.copied.borrow().get(id).cloned();
+        let (doc, disk, top, file, slot, id) = (doc.clone(), disk.to_string(), self.top_dir.clone(), self.path(id), self.reads_as.clone(), id.to_string());
+        Some(move || {
+            let mention = |to: &str| mentions.get(to).cloned();
+            let (text, files) = markdown_text(&doc, Some(&disk), &MdWrite { top: &top, file: &file, base: None, name: None, copied: copied.as_ref(), mentions: Some(&mention) });
+            // (pictures to copy beside it: the window's save does that)
+            if !files.is_empty() { return }
+            let r = ReadsAs { disk: text_hash(&disk), text: std::sync::Arc::new(text), links, mentions, copied };
+            if let Ok(mut s) = slot.lock() { s.insert(id, r); }
+        })
+    }
+
+    /// What `id`'s file, read as `disk`, is as this library writes it, while that still holds (`ReadsAs`).
+    pub(super) fn reads_as(&self, id: &str, disk: &str) -> Option<std::sync::Arc<String>> {
+        let mut s = self.reads_as.lock().ok()?;
+        let r = s.get(id)?;
+        if r.disk == text_hash(disk) && r.copied.as_ref() == self.copied.borrow().get(id) && r.mentions == self.mention_paths(id, &r.links) { return Some(r.text.clone()) }
+        s.remove(id);
+        None
+    }
+
+    /// The file is written: what it read as no longer is.
+    pub(super) fn reads_as_gone(&self, id: &str) { if let Ok(mut s) = self.reads_as.lock() { s.remove(id); } }
 
     /// The libraries page `id` names its pictures from, innermost first: this one's top and every
     /// folder above the page holding a library of its own (`.quiet/`). One top-level folder nested
@@ -2394,6 +2500,52 @@ fn portable_sources_in(tops: &[PathBuf], doc: &Document) -> Option<Document> {
     Some(out)
 }
 
+/// What a Markdown page's editor holds that its text can't: column widths, cells kept on one line,
+/// merged cells, folded headings, code set to wrap and code blocks' names. They go in its `Meta`.
+pub(super) struct MarkdownMeta { widths: Vec<Vec<f32>>, nowrap: Vec<Vec<bool>>, merges: (Vec<Vec<[u32; 4]>>, Vec<u32>), folds: Vec<String>, wraps: (Vec<String>, Vec<String>), captions: Vec<(String, String)> }
+
+impl MarkdownMeta {
+    pub(super) fn of(blocks: &[crate::model::Block]) -> Self {
+        use crate::markdown as md;
+        MarkdownMeta { widths: md::table_widths(blocks), nowrap: md::table_nowrap(blocks), merges: md::table_merges(blocks), folds: md::folds(blocks), wraps: md::wrap_marks(blocks), captions: md::code_captions(blocks) }
+    }
+    /// A column resized, a heading folded or code set to wrap in a Markdown file leaves its text as it was: they go here.
+    pub(super) fn put(self, m: &mut Meta) {
+        m.table_widths = self.widths; m.table_nowrap = self.nowrap; (m.table_merges, m.table_merge_keys) = self.merges; m.folds = self.folds; (m.wraps, m.unwraps) = self.wraps; m.code_captions = self.captions;
+    }
+}
+
+/// What writing a Markdown page takes from the library (`Store::serialize_with_copies`, and a
+/// `SaveJob` on another thread): its file, the folder of a 本机文件 and its name, the copies
+/// already made beside it, and where the pages it mentions are.
+pub(super) struct MdWrite<'a> {
+    pub top: &'a Path,
+    pub file: &'a Path,
+    pub base: Option<&'a Path>,
+    pub name: Option<&'a str>,
+    pub copied: Option<&'a HashMap<PathBuf, String>>,
+    pub mentions: Option<&'a dyn Fn(&str) -> Option<String>>,
+}
+
+/// `doc` as its Markdown file's text (front matter from `disk` unless `doc.props` says otherwise,
+/// unchanged blocks as `disk` has them), and the library files to copy beside it.
+pub(super) fn markdown_text(doc: &Document, disk: Option<&str>, w: &MdWrite) -> (String, Vec<(PathBuf, String)>) {
+    let disk_front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
+    // The page's 属性 when it says what they are; the file's own otherwise.
+    let front = match &doc.props { Some(yaml) => crate::markdown::framed_front(yaml, disk_front), None => disk_front.to_string() };
+    let wiki = disk.filter(|d| d.contains("![[")).and_then(|_| Some((w.file.parent()?.to_path_buf(), crate::markdown::wiki_vault(w.file, Some(w.top), &[]))));
+    // A library file's pictures are written relative to its folder too, never as absolute paths.
+    let dir = w.file.parent().filter(|_| w.base.is_none());
+    // A file in an Obsidian vault (in this library) puts new attachments where the vault does (#513).
+    let attach = dir.and_then(|d| d.ancestors().find(|v| v.starts_with(w.top) && v.join(".obsidian").fs_is_dir())).map(crate::markdown::Attach::of);
+    let out = crate::markdown::write_file_with(doc, &front, &crate::markdown::Options {
+        library_dir: Some(w.top), base: w.base, name: w.name, copied: w.copied, original: disk,
+        wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions: w.mentions, attach: attach.as_ref(), tables: Some(crate::table::block_markdown), ..Default::default()
+    });
+    let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
+    (format!("{bom}{}", out.text), out.files)
+}
+
 impl Store {
     /// `doc` as `id`'s file contents; a Markdown file keeps the front matter it has on disk
     /// unless `doc.props` says otherwise.
@@ -2416,32 +2568,17 @@ impl Store {
             }
             return (docxml::serialize(portable.as_ref().unwrap_or(doc)), vec![]);
         }
-        let disk_front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
-        // The page's 属性 when it says what they are; the file's own otherwise.
-        let front = match &doc.props { Some(yaml) => crate::markdown::framed_front(yaml, disk_front), None => disk_front.to_string() };
-        let front = front.as_str();
         let base = self.base(id);
         let name = base.is_some().then(|| self.markdown_title(id));
         let copied = self.copied.borrow();
-        let wiki = disk.filter(|d| d.contains("![[")).and_then(|_| self.wiki_dirs(id));
-        // A library file's pictures are written relative to its folder too, never as absolute paths.
-        let file = self.path(id);
-        let dir = file.parent().filter(|_| base.is_none());
         // Mentions as links relative to the file (a folder's with a closing `/`), as a DocxXML page writes them (#471).
         let from = self.doc_dir(id);
         let mention = |to: &str| self.index.get(to).filter(|m| !m.local() && !m.rel.is_empty())
             .map(|m| format!("{}{}", crate::paths::relative(&from, &m.rel), if m.folder.is_some() { "/" } else { "" }));
         let mentions: Option<&dyn Fn(&str) -> Option<String>> = (base.is_none() && !self.flat).then_some(&mention);
-        // A file in an Obsidian vault (in this library) puts new attachments where the vault does (#513).
-        let attach = dir.and_then(|d| d.ancestors().find(|v| v.starts_with(&self.top_dir) && v.join(".obsidian").fs_is_dir())).map(crate::markdown::Attach::of);
-        let out = crate::markdown::write_file_with(doc, front, &crate::markdown::Options {
-            library_dir: Some(&self.top_dir), base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), original: disk,
-            wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions, attach: attach.as_ref(), tables: Some(crate::table::block_markdown), ..Default::default()
-        });
-        let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
-        (format!("{bom}{}", out.text), out.files)
+        let file = self.path(id);
+        markdown_text(doc, disk, &MdWrite { top: &self.top_dir, file: &file, base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), mentions })
     }
-
     /// Take the library's write lock and adopt what other copies wrote since
     /// this one last looked. Every change is written through, so memory holds
     /// nothing the disk does not. A lock failure must never allow an unguarded write.
@@ -3052,7 +3189,7 @@ impl Store {
     /// `list` last read them): a folder whose pictures are all among them holds attachments.
     pub fn pictures_used(&self) -> HashSet<String> {
         let mut used = HashSet::new();
-        for (id, (_, _, p)) in &self.parsed {
+        for (id, (_, _, p)) in self.parsed.iter() {
             let Some(m) = self.index.get(id) else { continue };
             let dir = layout::parent_rel(&m.rel);
             used.extend(p.files.iter().filter_map(|f| layout::link_path(dir, f)).filter(|r| crate::shown::is_picture(r)));
@@ -3359,18 +3496,24 @@ impl Store {
         true
     }
 
-    /// What `list` parsed last launch, for the files still where they were.
+    /// What `list` parsed last launch, for the files still where they were: read and taken apart
+    /// on a thread of its own (`Deferred`), the first look at `parsed` waiting for it.
     fn load_parsed(&mut self) {
-        let Some(c) = crate::vfs::read(parsed_cache_path(&self.top_dir, &self.key)).ok().and_then(|b| serde_json::from_slice::<ParsedCache>(&b).ok()) else { return };
-        if c.version != parsed_cache_version() { return }
-        let mut docs = c.docs;
-        let ids: Vec<String> = self.index.iter().filter(|(_, m)| m.folder.is_none()).map(|(k, _)| k.clone()).collect();
-        for id in ids {
-            let Some(d) = docs.remove(&self.path(&id)) else { continue };
-            let reminders = d.reminders.into_iter().map(|(expire, notify, should_notify, whole_day, countdown)| crate::model::InlineReminder { expire, notify, should_notify, whole_day, countdown }).collect();
-            let links = d.links.into_iter().map(|(target, block, line)| crate::model::DocLink { target, block, line }).collect();
-            self.parsed.insert(id, (d.modified, d.len, Parsed { title: d.title, icon: d.icon, body: d.body.into(), props: d.props.map(Into::into), reminders, links, files: d.files, comments: d.comments, tags: d.tags, aliases: d.aliases }));
-        }
+        let path = parsed_cache_path(&self.top_dir, &self.key);
+        let wanted: Vec<(String, PathBuf)> = self.index.iter().filter(|(_, m)| m.folder.is_none()).map(|(k, _)| (k.clone(), self.path(k))).collect();
+        self.parsed = Deferred::spawn(move || {
+            let mut out = ParsedMap::new();
+            let Some(c) = crate::vfs::read(&path).ok().and_then(|b| serde_json::from_slice::<ParsedCache>(&b).ok()) else { return out };
+            if c.version != parsed_cache_version() { return out }
+            let mut docs = c.docs;
+            for (id, at) in wanted {
+                let Some(d) = docs.remove(&at) else { continue };
+                let reminders = d.reminders.into_iter().map(|(expire, notify, should_notify, whole_day, countdown)| crate::model::InlineReminder { expire, notify, should_notify, whole_day, countdown }).collect();
+                let links = d.links.into_iter().map(|(target, block, line)| crate::model::DocLink { target, block, line }).collect();
+                out.insert(id, (d.modified, d.len, Parsed { title: d.title, icon: d.icon, body: d.body.into(), props: d.props.map(Into::into), reminders, links, files: d.files, comments: d.comments, tags: d.tags, aliases: d.aliases }));
+            }
+            out
+        });
     }
 
     fn save_parsed(&self) -> Result<()> {
@@ -3674,6 +3817,11 @@ impl Store {
         self.write_doc_against(id, doc, disk, false)
     }
 
+    /// Whether `disk` is `id`'s file as this library last wrote it (not read from elsewhere since).
+    fn wrote_last(&self, id: &str, disk: &str) -> bool {
+        self.written.borrow().get(id) == Some(&true) && self.loaded.borrow().get(id).is_some_and(|l| l == disk)
+    }
+
     fn write_doc_against(&mut self, id: &str, doc: &Document, disk: Option<String>, overwrite: bool) -> Result<Meta> {
         anyhow::ensure!(!self.is_read_only_file(id), "{}只能阅读，不能修改", if self.is_html(id) { "HTML 文件" } else { "这个文件" });
         // 评论 say what their anchors cover now (`comments::refresh_quotes`).
@@ -3687,8 +3835,14 @@ impl Store {
             anyhow::ensure!(disk == previous || disk == xml, "{message}");
         }
         // A Markdown file whose content did not change is left alone: its
-        // formatting is the user's.
-        let same = self.is_markdown(id) && disk.as_deref().is_some_and(|d| d == xml || self.parse_doc(id, d).is_ok_and(|was| self.serialize_doc(id, &was, Some(d)) == xml));
+        // formatting is the user's. What this library wrote itself is already as it writes it (read
+        // again, it serializes to itself): the same only if the text is (a 3 MB page: a parse and a
+        // serialization less, about half the save, each save while typing).
+        // A big page read and not yet written: what it reads as, worked out when it opened (`ReadsAs`).
+        let same = self.is_markdown(id) && disk.as_deref().is_some_and(|d| d == xml || (!self.wrote_last(id, d) && match self.reads_as(id, d) {
+            Some(t) => *t == xml,
+            None => self.parse_doc(id, d).is_ok_and(|was| self.serialize_doc(id, &was, Some(d)) == xml),
+        }));
         // Updating a database reference's id or fallback path on save is not an edit to the page.
         let table_refs_only = !self.is_markdown(id) && disk.as_deref().is_some_and(|d| d != xml && d.contains("<datatable")
             && docxml::parse(d).is_ok_and(|mut was| self.update_table_refs(&mut was) && docxml::serialize(&was) == xml));
@@ -3738,15 +3892,14 @@ impl Store {
             else if let Err(e) = self.follow_title(id, &title, renamed) { self.warnings.push(format!("未能按标题重命名文件：{e}")); }
         }
         let t = now();
-        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::table_nowrap(&doc.blocks), crate::markdown::table_merges(&doc.blocks), crate::markdown::folds(&doc.blocks), crate::markdown::wrap_marks(&doc.blocks), crate::markdown::code_captions(&doc.blocks)));
+        let widths = self.is_markdown(id).then(|| MarkdownMeta::of(&doc.blocks));
         let m = self.index.get_mut(id).ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
         m.modified = t;
-        // A column resized, a heading folded or code set to wrap in a Markdown file leaves its text as it was: they go here.
-        if let Some((w, n, merges, f, c, names)) = widths { m.table_widths = w; m.table_nowrap = n; (m.table_merges, m.table_merge_keys) = merges; m.folds = f; (m.wraps, m.unwraps) = c; m.code_captions = names; }
+        if let Some(w) = widths { w.put(m) }
         let m = m.clone();
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
-        if !same { self.parsed.remove(id); self.note_file(id); }
+        if !same { self.parsed.remove(id); self.note_file(id); self.reads_as_gone(id); }
         self.loaded.borrow_mut().insert(id.to_string(), if same { disk.unwrap_or(xml) } else { xml });
         if same { self.written.borrow_mut().remove(id); }
         else if !table_refs_only { self.written.borrow_mut().insert(id.to_string(), true); }
@@ -4938,6 +5091,31 @@ mod tests {
     }
 
     /// A library in a fresh temporary folder, removed on drop.
+    /// Where an editor's save of a big Markdown page goes (the window's thread: `save_editor_since`):
+    /// `FDL_MD_SAVE=<a .md file> cargo test --profile quick -p fdl_core markdown_save_timings -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn markdown_save_timings() {
+        let Some(src) = std::env::var_os("FDL_MD_SAVE") else { return };
+        let lib = Lib::new("md-save-timings");
+        crate::vfs::copy(Path::new(&src), lib.0.join("Long.md")).unwrap();
+        let mut s = lib.open();
+        let id = s.list().into_iter().find(|e| s.is_markdown(&e.id)).unwrap().id;
+        let mut doc = s.load_for_edit(&id, false).unwrap();
+        let ms = |t: web_time::Instant| format!("{:.1}", t.elapsed().as_secs_f64() * 1e3);
+        println!("recording {} blocks {}", s.recording(), doc.blocks.len());
+        for round in 0..6 {
+            let at = doc.blocks.len() / 2;
+            doc.blocks[at].text.push("x", Default::default());
+            let disk = s.read_doc_text(&id).unwrap();
+            let t = web_time::Instant::now(); let (xml, _) = s.serialize_with_copies(&id, &doc, Some(&disk)); let ser = ms(t);
+            let t = web_time::Instant::now(); let was = s.parse_doc(&id, &disk).unwrap(); let parse = ms(t);
+            let t = web_time::Instant::now(); let again = s.serialize_doc(&id, &was, Some(&disk)); let ser2 = ms(t);
+            let t = web_time::Instant::now(); s.save_editor_since(&id, &doc, None).unwrap(); let total = ms(t);
+            println!("round {round}: save_editor_since {total} ms; in it: serialize {ser}, parse disk {parse}, serialize that again {ser2} (same as disk: {}, as new: {})", again == disk, again == xml);
+        }
+    }
+
     struct Lib(crate::vfs::TestDir);
 
     impl Lib {
@@ -8462,6 +8640,39 @@ mod tests {
         assert_eq!((look.theme.as_deref(), look.doc_family.as_deref()), (Some("纸"), Some("黑体")));
     }
 
+    /// The parse cache read on its own thread: the first look waits for it; handed to a writer
+    /// still being read, the reading goes with the writer and this handle is empty.
+    #[test]
+    fn the_parse_cache_is_read_on_its_own_thread() {
+        let d: Deferred<Vec<u32>> = Deferred::spawn(|| { std::thread::sleep(std::time::Duration::from_millis(30)); vec![1, 2] });
+        assert_eq!(*d, vec![1, 2]);
+        let mut w = d.hand_over();
+        w.push(3);
+        assert_eq!((&*d, &*w), (&vec![1, 2], &vec![1, 2, 3]));
+        let d: Deferred<Vec<u32>> = Deferred::spawn(|| vec![7]);
+        let w = d.hand_over();
+        assert_eq!((&*d, &*w), (&vec![], &vec![7]));
+    }
+
+    /// The look is read from the root item's shard alone (twice at launch, without the library's
+    /// every shard): what it merges to is what the whole read says, other items in every shard,
+    /// from two devices, one of them a single older file.
+    #[test]
+    fn the_look_reads_the_root_items_shard_alone() {
+        let lib = Lib::new("look-shard");
+        lib.open();
+        let items: Vec<(String, String, serde_json::Value)> = (0..200).map(|n| (format!("页-{n}"), "title".into(), format!("第 {n} 篇").into())).collect();
+        meta::commit(&lib.0, &dev("other"), &Default::default(), items, &mut vec![]).unwrap();
+        Store::save_look_at(&lib.0, &FolderLook { theme: Some("纸".into()), ..Default::default() }).unwrap();
+        meta::commit(&lib.0, &dev("other"), &Default::default(), vec![(meta::FOLDER_ITEM.into(), "look.doc_family".into(), "宋体".into())], &mut vec![]).unwrap();
+        let whole = meta::load(&lib.0, &device().id, &mut vec![]);
+        let alone = meta::load_item(&lib.0, &device().id, meta::FOLDER_ITEM, &mut vec![]);
+        assert_eq!(alone.root_object("look."), whole.root_object("look."));
+        assert!(alone.items.len() < whole.items.len(), "only the root item's shard is read");
+        let look = Store::look_at(&lib.0);
+        assert_eq!((look.theme.as_deref(), look.doc_family.as_deref()), (Some("纸"), Some("宋体")));
+    }
+
     /// The first look saved where the old preferences.json already says the same
     /// (it is the settings file the app just wrote, under QUIET_MD_HOME) keeps
     /// every field: the next launch reads only the saved look.
@@ -8990,7 +9201,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }
