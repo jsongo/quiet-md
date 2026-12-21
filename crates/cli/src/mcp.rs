@@ -84,7 +84,7 @@ fn handle(msg: &Value, library: &[String], panel: Option<&Panel>) -> Option<Valu
             let mut caps = json!({ "tools": {} });
             // The composer's @-mentions search the library (openai/mcp-extensions: `extensions`, older hosts `experimental`).
             if panel.is_some() { let m = json!({ "openai/mentions": { "searchTool": "search_notes" } }); caps["resources"] = json!({}); caps["extensions"] = m.clone(); caps["experimental"] = m; }
-            answer(&id, json!({ "protocolVersion": version, "capabilities": caps, "serverInfo": { "name": "quiet", "title": "Quiet", "version": fdl_core::APP_VERSION }, "instructions": INSTRUCTIONS }))
+            answer(&id, json!({ "protocolVersion": version, "capabilities": caps, "serverInfo": { "name": "quiet", "title": "Quiet", "version": fdl_core::api::util::APP_VERSION }, "instructions": INSTRUCTIONS }))
         }
         "ping" => answer(&id, json!({})),
         "tools/list" => { let mut t = tools(); if let (Some(p), Some(a)) = (panel, t.as_array_mut()) { a.extend(p.tools()); } answer(&id, json!({ "tools": t })) }

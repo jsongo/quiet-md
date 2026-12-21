@@ -354,6 +354,14 @@ pub fn quit(cx: &mut App) {
 
 
 
+/// Which of the sidebar's two lists is in front: the folders, or the tags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SidebarTab {
+    #[default]
+    Folders,
+    Tags,
+}
+
 /// A confirmation dialog and the pages it is about.
 #[derive(Clone, Debug)]
 pub enum Confirm {
@@ -612,6 +620,12 @@ pub struct Workspace {
     pub folder_page: Entity<crate::folder_page::FolderPage>,
     /// The sidebar's tree (`sidebar_tree::Sidebar`).
     pub(crate) sidebar: Entity<crate::sidebar_tree::Sidebar>,
+    /// Which of the sidebar's two lists is in front.
+    pub(crate) sidebar_tab: SidebarTab,
+    /// Tag-tree nodes folded open, by full path (`work/team`).
+    pub(crate) expanded_tags: std::collections::HashSet<String>,
+    /// The tag whose pages the sidebar lists under its tree; `None`: none picked.
+    pub(crate) selected_tag: Option<String>,
     /// 回收站 rows, refreshed when the page opens or changes.
     pub trash: Vec<crate::store::TrashEntry>,
     /// 回收站's page, its menus with it.
@@ -904,6 +918,9 @@ impl Workspace {
             view: View::Doc,
             folder_page,
             sidebar,
+            sidebar_tab: SidebarTab::default(),
+            expanded_tags: Default::default(),
+            selected_tag: None,
             tabs: Default::default(),
             tab_pending: None,
             trash: vec![],

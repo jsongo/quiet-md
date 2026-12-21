@@ -26,9 +26,8 @@ pub(crate) const VERSION: &str = fdl_core::APP_VERSION;
 /// notes of its upstream release (`0.2.15`), the last number dropped; the
 /// shorter `-fork.N` builds before that read theirs the same way.
 pub(crate) fn notes_version(v: &str) -> &str {
-    if let Some((base, suffix)) = v.split_once('-') {
-        if !suffix.is_empty() { return base }
-    }
+    if let Some((base, suffix)) = v.split_once('-')
+        && !suffix.is_empty() { return base }
     if v.split('.').count() == 4 { v.rsplit_once('.').map_or(v, |(base, _)| base) } else { v }
 }
 

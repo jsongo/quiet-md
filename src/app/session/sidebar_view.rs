@@ -34,7 +34,8 @@ impl Workspace {
             crate::ui::header_icon("browse-toggle", "view-list").selected(browsing).tip(tip, None)
                 .on_click(cx.listener(|w, _, window, cx| {
                     w.browse_open = !w.browse_open;
-                    if w.browse_open { w.browse.show_tree(); }
+                    // The tabs and this toggle are two ways into the lists: the browse list shows over the folders.
+                    if w.browse_open { w.sidebar_tab = crate::app::SidebarTab::Folders; w.browse.show_tree(); }
                     window.focus(&w.focus, cx);
                     cx.notify();
                 }))
@@ -42,7 +43,39 @@ impl Workspace {
         let actions = add.map(|add| div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).child(add).children(browse));
         let header = self.sidebar_header(actions, cx);
 
-        let nav = div().flex_none();
+        // The two lists the sidebar can show, 文件夹 and 标签: a segmented row under the header.
+        let tab = |id: &'static str, which: crate::app::SidebarTab, zh: &'static str, _en: &'static str| {
+            let on = self.sidebar_tab == which;
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .when(on, |s| s.bg(Theme::sidebar_selected()).text_color(Theme::text()).font_weight(FontWeight::MEDIUM))
+                .when(!on, |s| s.text_color(Theme::text_caption()).hover(|h| h.bg(Theme::sidebar_hover())))
+                .child(crate::l10n::text(zh))
+                .on_click(cx.listener(move |w, _, _, cx| {
+                    w.sidebar_tab = which;
+                    // The tabs and the browse toggle are two ways into the same two lists: one picked, the other lets go.
+                    w.browse_open = false;
+                    cx.notify();
+                }))
+        };
+        let nav = div()
+            .flex_none()
+            .px(px(SB_X))
+            .pt(px(4.))
+            .pb(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(tab("tab-folders", crate::app::SidebarTab::Folders, "文件夹", "Folders"))
+            .child(tab("tab-tags", crate::app::SidebarTab::Tags, "标签", "Tags"));
 
         // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the
         // maintainer, 2026-11-25): the rows scroll under it, and so does the scrollbar's track.
@@ -109,6 +142,8 @@ impl Workspace {
         else if load.moving() { list = div().relative().child(list.opacity(1. - load.cover())).child(crate::loading::sidebar_rows(load, crate::loading::t(cx)).absolute().top_0().left(px(SB_X)).right(px(SB_X))); }
         let foot = self.sidebar_foot(window, cx);
 
+        // The two lists: the folders (with 置顶 above them and the drop zone around them), or the tags.
+        let tags = self.sidebar_tab == crate::app::SidebarTab::Tags;
         div()
             .w(px(self.sidebar_w(window)))
             .flex_none()
@@ -117,8 +152,10 @@ impl Workspace {
             .flex_col()
             .child(header)
             .child(nav)
-            .when(!browsing, |d| d.child(fixed))
-            .child(if browsing {
+            .when(!tags && !browsing, |d| d.child(fixed))
+            .child(if tags {
+                self.render_tag_tree(cx)
+            } else if browsing {
                 self.render_browse(window, cx)
             } else {
                 self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sidebar.read(cx).list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.sidebar.read(cx).list_scroll, 0.)), cx).into_any_element()
@@ -127,6 +164,127 @@ impl Workspace {
             .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
             .child(foot)
             .into_any_element()
+    }
+
+    /// The sidebar's 标签 list: every tag the pages carry (`Entry::tags`, properties and
+    /// `#tag` in the text), as a tree of `a/b` paths, each with how many pages are under it;
+    /// a picked tag lists its pages beneath.
+    fn render_tag_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // (id, title, tags) of every page, not of a folder standing in for one.
+        let doc_tags: Vec<(String, String, Vec<String>)> = self
+            .entries
+            .iter()
+            .filter(|e| e.meta.folder.is_none())
+            .map(|e| {
+                let mut tags = e.tags.clone();
+                tags.sort_unstable();
+                tags.dedup();
+                (e.id.clone(), display_title(&e.title).to_string(), tags)
+            })
+            .collect();
+
+        let tree = fdl_core::tags::build_tag_tree(doc_tags.iter().map(|(_, _, t)| t.as_slice()));
+        let mut list = div().id("tag-tree-list").flex_1().min_h_0().overflow_y_scroll().px(px(SB_X)).pb(px(8.)).flex().flex_col().gap(px(ROW_GAP));
+        if tree.is_empty() {
+            return list
+                .child(div().py(px(24.)).flex().justify_center().text_size(px(12.)).text_color(Theme::text_caption()).child(crate::l10n::text("暂无标签")))
+                .into_any_element();
+        }
+        for node in &tree {
+            list = self.push_tag_node(list, node, 0, cx);
+        }
+
+        // The picked tag's pages: itself and everything under it.
+        if let Some(sel) = self.selected_tag.clone() {
+            let prefix = format!("{sel}/");
+            let matched: Vec<&(String, String, Vec<String>)> = doc_tags.iter().filter(|(_, _, tags)| tags.iter().any(|t| t == &sel || t.starts_with(&prefix))).collect();
+            // The tag may have gone from every page since: let go of it rather than list nothing under it.
+            if matched.is_empty() {
+                self.selected_tag = None;
+            } else {
+                list = list.child(
+                    div().mt(px(10.)).pt(px(8.)).border_t_1().border_color(Theme::line_border()).px(px(6.)).pb(px(4.)).text_size(px(11.)).text_color(Theme::text_caption())
+                        .child(crate::localized_format!("#{}（{} 篇）", "#{} ({})", sel, matched.len())),
+                );
+                for (id, title, _) in matched {
+                    let doc_id = id.clone();
+                    list = list.child(
+                        div()
+                            .id(ElementId::Name(format!("tag-doc-{doc_id}").into()))
+                            .h(px(ROW_H))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(ROW_R))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::sidebar_hover()))
+                            .text_size(px(theme::ui_font()))
+                            .text_color(Theme::text())
+                            .truncate()
+                            .child(title.clone())
+                            .on_click(cx.listener(move |w, _, window, cx| w.open(&doc_id, window, cx))),
+                    );
+                }
+            }
+        }
+        list.into_any_element()
+    }
+
+    /// One tag's row under its parent, and its children when it is folded open.
+    fn push_tag_node(&self, mut container: Stateful<Div>, node: &fdl_core::tags::TagNode, depth: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let has_children = !node.children.is_empty();
+        let expanded = self.expanded_tags.contains(&node.full_path);
+        let selected = self.selected_tag.as_deref() == Some(node.full_path.as_str());
+        let (path_toggle, path_select) = (node.full_path.clone(), node.full_path.clone());
+
+        // The arrow only folds; a tag without children keeps its width so names line up.
+        let arrow = if has_children {
+            div()
+                .id(ElementId::Name(format!("tag-arrow-{}", node.full_path).into()))
+                .w(px(16.))
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.))
+                .text_color(Theme::text_caption())
+                .child(if expanded { "▾" } else { "▸" })
+                .on_click(cx.listener(move |w, _, _, cx| {
+                    if !w.expanded_tags.remove(&path_toggle) { w.expanded_tags.insert(path_toggle.clone()); }
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            div().w(px(16.)).into_any_element()
+        };
+
+        container = container.child(
+            div()
+                .id(ElementId::Name(format!("tag-row-{}", node.full_path).into()))
+                .h(px(ROW_H))
+                .pl(px(6. + depth as f32 * 14.))
+                .pr(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(ROW_R))
+                .cursor_pointer()
+                .when(selected, |s| s.bg(Theme::sidebar_selected()))
+                .when(!selected, |s| s.hover(|h| h.bg(Theme::sidebar_hover())))
+                .child(arrow)
+                .child(div().flex_1().min_w_0().text_size(px(theme::ui_font())).text_color(Theme::text()).truncate().child(format!("#{}", node.name)))
+                .child(div().text_size(px(11.)).text_color(Theme::text_caption()).child(node.total_count.to_string()))
+                .on_click(cx.listener(move |w, _, _, cx| {
+                    w.selected_tag = if w.selected_tag.as_deref() == Some(path_select.as_str()) { None } else { Some(path_select.clone()) };
+                    cx.notify();
+                })),
+        );
+        if has_children && expanded {
+            for child in &node.children {
+                container = self.push_tag_node(container, child, depth + 1, cx);
+            }
+        }
+        container
     }
 
     /// The sidebar's foot (`sidebar_tree::footer::foot`), from the window's state.
