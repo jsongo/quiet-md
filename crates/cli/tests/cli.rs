@@ -537,7 +537,7 @@ fn titles_may_hold_a_hash() {
 fn the_guide_is_the_skills_reference() {
     let lib = library(&[]);
     let repo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/quiet-md/references/guide.md")).unwrap();
-    assert_eq!(ok(&lib, &["guide"]).replace("\r\n", "\n"), format!("quiet {}\n\n{}", fdl_core::APP_VERSION, repo.replace("\r\n", "\n")), "this quiet's version, then the guide");
+    assert_eq!(ok(&lib, &["guide"]).replace("\r\n", "\n"), format!("quiet {}\n\n{}", fdl_core::api::util::APP_VERSION, repo.replace("\r\n", "\n")), "this quiet's version, then the guide");
     assert!(!quiet(&lib, &["skill", "install"]).stdout.is_empty(), "quiet skill is the guide too; nothing installs");
     let skill = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/quiet-md/SKILL.md")).unwrap().replace("\r\n", "\n");
     assert!(skill.starts_with("---\nname: quiet-md\ndescription: "), "the frontmatter comes first");
@@ -652,7 +652,7 @@ fn a_newer_release_is_mentioned_on_stderr_once_a_day() {
     c.env("QUIET_NO_UPDATE_NOTICE", "1").env("QUIET_MD_HOME", &lib).env("QUIET_TELEMETRY_FILE", &usage).env("QUIET_TELEMETRY_URL", "http://127.0.0.1:9/never").env("QUIET_UPDATES_DIR", lib.with_extension("updates"));
     assert!(!err(&c.arg("ls").output().unwrap()).contains("99.1.0"));
     std::fs::remove_dir_all(lib.with_extension("updates")).unwrap();
-    std::fs::write(&usage, format!(r#"{{"noticed":true,"latest":"{}"}}"#, fdl_core::APP_VERSION)).unwrap();
+    std::fs::write(&usage, format!(r#"{{"noticed":true,"latest":"{}"}}"#, fdl_core::api::util::APP_VERSION)).unwrap();
     assert!(!err(&counted(&lib, &usage, &["ls"], None)).contains("quiet.md"));
 }
 

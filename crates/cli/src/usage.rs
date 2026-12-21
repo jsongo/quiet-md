@@ -141,7 +141,7 @@ pub fn send() -> i32 {
     let today = day(now());
     let done: Vec<Value> = days.iter().filter(|(k, _)| k.as_str() < today.as_str()).map(|(k, d)| json!({ "day": k, "runs": d["runs"], "errors": d["errors"], "commands": d["commands"] })).collect();
     if done.is_empty() { return 0; }
-    let body = json!({ "v": 1, "id": id, "version": fdl_core::APP_VERSION, "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "days": done });
+    let body = json!({ "v": 1, "id": id, "version": fdl_core::api::util::APP_VERSION, "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "days": done });
     let testing = std::env::var_os("QUIET_TELEMETRY_URL").is_some();
     let proto = if testing { "=https,http" } else { "=https" };
     let mut c = Command::new("curl");
@@ -189,7 +189,7 @@ fn updates_dir() -> Option<PathBuf> {
 
 /// The newest release later than this `quiet`: (its version, whether the app has downloaded it).
 fn newest() -> Option<(String, bool)> {
-    let me = fdl_core::APP_VERSION;
+    let me = fdl_core::api::util::APP_VERSION;
     let staged = std::fs::read_dir(updates_dir()?).into_iter().flatten().flatten()
         .filter(|e| e.path().join("manifest.json").is_file())
         .filter_map(|e| e.file_name().into_string().ok()).filter(|v| newer(v, me))
@@ -203,7 +203,7 @@ fn newest() -> Option<(String, bool)> {
 }
 
 fn says(version: &str, downloaded: bool) -> String {
-    let me = fdl_core::APP_VERSION;
+    let me = fdl_core::api::util::APP_VERSION;
     match (crate::library::app_language() == "zh", downloaded) {
         (true, true) => format!("Quiet {version} 已经下载好，重启 Quiet 完成更新（quiet 命令随之更新）。"),
         (true, false) => format!("quiet 有新版本 {version}（当前 {me}），到 https://quiet.md 下载。"),
