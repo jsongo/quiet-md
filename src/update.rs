@@ -669,7 +669,7 @@ fn fetch_required() -> Result<Required, Error> {
         Err(e) => Some(std::fs::read(policy_cache()).ok().and_then(|b| verify_policy(&b, &key)).ok_or(Error::Failed(e))?),
     };
     let Some(policy) = policy else { return Ok(Required::None) };
-    let Some(min) = required_version(&policy, platform, env!("CARGO_PKG_VERSION")) else { return Ok(Required::None) };
+    let Some(min) = required_version(&policy, platform, fdl_core::APP_VERSION) else { return Ok(Required::None) };
     let manifest = match read_manifest(platform) {
         Ok(m) if !offers(&m, &min) => {
             crate::logging::write(&format!("update policy: requires {min} but the newest package is {}; nothing forced", m.version));
@@ -756,7 +756,7 @@ fn supported() -> bool {
 fn fetch_manifest() -> Result<Option<Manifest>, Error> {
     if !supported() { return Err(Error::Unsupported) }
     let m = read_manifest(platform().unwrap()).map_err(Error::Failed)?;
-    Ok(newer(&m.version, env!("CARGO_PKG_VERSION")).then_some(m))
+    Ok(newer(&m.version, fdl_core::APP_VERSION).then_some(m))
 }
 
 /// The newest version on offer, validated, whichever it is.
@@ -941,7 +941,7 @@ fn stage_package(m: &Manifest, dir: &Path, name: &str, key: &minisign_verify::Pu
 /// download, no connection needed.
 fn staged() -> Option<(Manifest, PathBuf)> {
     let platform = platform()?;
-    let m = newest_staged(&updates_dir(), env!("CARGO_PKG_VERSION"))?;
+    let m = newest_staged(&updates_dir(), fdl_core::APP_VERSION)?;
     validate_with(&m, platform, override_url().is_some(), FORK).ok()?;
     stage(&m, false).ok().map(|path| (m, path))
 }
@@ -957,7 +957,7 @@ fn newest_staged(root: &Path, current: &str) -> Option<Manifest> {
 /// At launch: only the newest version later than this one stays; in it, and
 /// everywhere, what a copy no longer running left (partial downloads, an
 /// unpacked app) goes. A running copy's own files stay, whatever their version.
-fn tidy() { tidy_in(&updates_dir(), env!("CARGO_PKG_VERSION"), alive) }
+fn tidy() { tidy_in(&updates_dir(), fdl_core::APP_VERSION, alive) }
 
 fn tidy_in(root: &Path, current: &str, alive: impl Fn(u32) -> bool) {
     let keep = newest_staged(root, current).map(|m| m.version);

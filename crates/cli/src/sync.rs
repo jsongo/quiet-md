@@ -259,7 +259,7 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             .hint("`quiet sync server official` goes back to Quiet's service")),
         "deploy" => {
             let token = cf_token(a)?;
-            let mut o = Options::new(env!("CARGO_PKG_VERSION"));
+            let mut o = Options::new(fdl_core::APP_VERSION);
             if let Some(n) = a.get("name") { o.name = n.into() }
             o.account = a.get("account").map(String::from);
             o.region = a.get("region").map(String::from);
@@ -350,8 +350,8 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             let name = a.get("name").map(String::from).or_else(|| deploy::worker_name(&home.base)).or_else(|| home.load().worker).ok_or_else(|| fail("usage", "which Worker? the server isn't on workers.dev").hint("pass --name WORKER"))?;
             let token = cf_token(a)?;
             let cf = local::http_for(deploy::API, None);
-            deploy::upgrade(&*cf, &token, a.get("account"), &name, env!("CARGO_PKG_VERSION")).map_err(deploy_err)?;
-            *out += &format!("{name} now runs the server of Quiet {}\n", env!("CARGO_PKG_VERSION"));
+            deploy::upgrade(&*cf, &token, a.get("account"), &name, fdl_core::APP_VERSION).map_err(deploy_err)?;
+            *out += &format!("{name} now runs the server of Quiet {}\n", fdl_core::APP_VERSION);
             Ok(())
         }
         "login" if a.has("email") || a.get("email").is_some() => {

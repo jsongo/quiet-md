@@ -48,25 +48,7 @@ jobs:
           base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           version="${base}.${{ github.run_number }}"
           echo "Fork version: $version"
-          BASE="$base" VERSION="$version" python3 - <<'PY'
-          import os, pathlib, re
-          base, version = os.environ["BASE"], os.environ["VERSION"]
-          for name in ("Cargo.toml", "crates/core/Cargo.toml", "crates/cli/Cargo.toml"):
-              p = pathlib.Path(name)
-              text, n = re.subn(r'(?m)^version = "' + re.escape(base) + r'"$', f'version = "{version}"', p.read_text(), count=1)
-              if n != 1:
-                  raise SystemExit(f"{name}: package version {base} not found")
-              p.write_text(text)
-          p = pathlib.Path("Cargo.lock")
-          text = p.read_text()
-          for crate in ("fdl_core", "quiet_cli", "quiet_md"):
-              text, n = re.subn(r'(\[\[package\]\]\nname = "' + crate + r'"\nversion = ")' + re.escape(base) + r'"', r'\g<1>' + version + '"', text)
-              if n != 1:
-                  raise SystemExit(f"Cargo.lock: {crate} version {base} not found")
-          p.write_text(text)
-          PY
-          cargo metadata --locked --no-deps >/dev/null
-          grep -n '^version = ' Cargo.toml | head -1
+          echo "FORK_VERSION=$version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: fork-macos-quick
@@ -88,7 +70,7 @@ jobs:
           unset QUIET_GOOGLE_DESKTOP_SECRET NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
           unset QUIET_MD_UPDATE_PUBKEY QUIET_MD_UPDATE_URL
           rustup target add aarch64-apple-darwin
-          cargo build --profile quick --locked --target aarch64-apple-darwin -p quiet_md
+          QUIET_APP_VERSION="$FORK_VERSION" cargo build --profile quick --locked --target aarch64-apple-darwin -p quiet_md
           binary='target/aarch64-apple-darwin/quick/quiet_md'
           lipo "$binary" -verify_arch arm64
           app='dist-fork/Quiet.app'
@@ -105,7 +87,7 @@ jobs:
           done
           iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
           cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version="$FORK_VERSION"
           echo "version=$version"
           /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string quiet_md' \
             -c 'Add :CFBundleIdentifier string com.s1dashu.quietmd.quick' \
@@ -144,7 +126,7 @@ jobs:
           FORK_MINISIGN_KEY: ${{ secrets.FORK_MINISIGN_KEY }}
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version="$FORK_VERSION"
           name="quiet-md-${version}-macos-arm64.zip"
           if [ -z "${FORK_MINISIGN_KEY:-}" ]; then echo "FORK_MINISIGN_KEY secret is missing" >&2; exit 1; fi
           key="$RUNNER_TEMP/quiet-md-fork.key"
@@ -187,7 +169,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version="$FORK_VERSION"
           tag=fork-latest
           title="Quiet.md fork — latest macOS build (${version})"
           cat > dist-fork/notes.md <<NOTES

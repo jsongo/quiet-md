@@ -310,7 +310,7 @@ pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
     let storage = info.map(|i| if i.storage == "r2" { "R2" } else { "Durable Objects" });
     let region = info.map(|i| region_name(&i.region));
     let desc = [info.map(|i| crate::localized_format!("版本 {}", "Version {}", i.version)), storage.map(String::from), region].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let app = env!("CARGO_PKG_VERSION");
+    let app = fdl_core::APP_VERSION;
     #[cfg(not(target_family = "wasm"))]
     let older = info.is_some_and(|i| fdl_core::remote::cloud::deploy::older(&i.version, app));
     #[cfg(target_family = "wasm")]

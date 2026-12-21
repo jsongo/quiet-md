@@ -36,7 +36,7 @@ fn url() -> String { std::env::var("QUIET_CRASH_URL").unwrap_or_else(|_| URL.to_
 
 fn version() -> String {
     if testing() && let Ok(v) = std::env::var("QUIET_CRASH_VERSION") { return v }
-    env!("CARGO_PKG_VERSION").to_string()
+    fdl_core::APP_VERSION.to_string()
 }
 
 /// Whether records may be sent: the switch on, and a real copy in real use.

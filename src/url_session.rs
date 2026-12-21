@@ -82,7 +82,7 @@ impl fdl_core::remote::Http for NsHttp {
             let url = NSURL::URLWithString(&NSString::from_str(&req.url)).ok_or_else(|| Error::Other(format!("{}: not a URL", req.url)))?;
             let r = NSMutableURLRequest::requestWithURL(&url);
             r.setHTTPMethod(&NSString::from_str(&req.method));
-            r.setValue_forHTTPHeaderField(Some(&NSString::from_str(concat!("Quiet/", env!("CARGO_PKG_VERSION")))), &NSString::from_str("User-Agent"));
+            r.setValue_forHTTPHeaderField(Some(&NSString::from_str(&format!("Quiet/{}", fdl_core::APP_VERSION))), &NSString::from_str("User-Agent"));
             for (k, v) in &req.headers { r.setValue_forHTTPHeaderField(Some(&NSString::from_str(v)), &NSString::from_str(k)); }
             if let Some(b) = &req.body { r.setHTTPBody(Some(&NSData::with_bytes(b))); }
             let (tx, rx) = mpsc::channel::<fdl_core::remote::Result<Response>>();

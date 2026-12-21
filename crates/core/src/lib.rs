@@ -6,6 +6,13 @@
 #![cfg_attr(target_family = "wasm", deny(clippy::disallowed_methods))]
 
 pub mod app_dirs;
+/// The app's version as shown and compared: `QUIET_APP_VERSION` when the
+/// packaging sets one (`0.2.15.1` for a fork build), else the package's own.
+/// Cargo versions take three numbers, a fork build's fourth lives here.
+pub const APP_VERSION: &str = match option_env!("QUIET_APP_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 pub mod app_settings;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub mod proxy;

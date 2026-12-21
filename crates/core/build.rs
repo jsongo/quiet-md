@@ -5,6 +5,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 fn main() {
+    println!("cargo::rerun-if-env-changed=QUIET_APP_VERSION");
     // `cfg(mobile)`: a phone or tablet build (iOS, Android), for what both have in common.
     println!("cargo::rustc-check-cfg=cfg(mobile)");
     if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("ios" | "android")) { println!("cargo::rustc-cfg=mobile"); }

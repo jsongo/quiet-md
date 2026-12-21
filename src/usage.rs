@@ -115,7 +115,7 @@ fn pending() -> Option<(Value, Vec<(String, u64)>)> {
     let (id, days) = (v.get("id")?.as_str()?, v.get("days")?.as_object()?);
     let out: Vec<(String, u64)> = days.iter().filter_map(|(k, d)| { let n = d["opens"].as_u64()?; (n > sent(d)).then(|| (k.clone(), n)) }).collect();
     if out.is_empty() { return None }
-    let body = json!({ "v": 1, "id": id, "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+    let body = json!({ "v": 1, "id": id, "version": fdl_core::APP_VERSION, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
         "days": out.iter().map(|(k, n)| json!({ "day": k, "opens": n })).collect::<Vec<_>>() });
     Some((body, out))
 }

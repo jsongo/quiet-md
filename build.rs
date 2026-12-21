@@ -11,6 +11,7 @@ use std::path::Path;
 mod strings;
 
 fn main() {
+    println!("cargo::rerun-if-env-changed=QUIET_APP_VERSION");
     // `cfg(mobile)`: a phone or tablet build (iOS, Android), for what both have in common.
     println!("cargo::rustc-check-cfg=cfg(mobile)");
     if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("ios" | "android")) { println!("cargo::rustc-cfg=mobile"); }
@@ -56,7 +57,7 @@ fn windows_resources() {
     let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let icon = root.join("assets/branding/app-icon.ico").to_string_lossy().replace('\\', "/");
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let version = std::env::var("QUIET_APP_VERSION").or_else(|_| std::env::var("CARGO_PKG_VERSION")).unwrap();
     // FILEVERSION and PRODUCTVERSION take four numbers; a release candidate's
     // `-rc.2` suffix belongs in the text fields below, since rc.exe rejects it.
     let mut numbers: Vec<&str> = version.split('-').next().unwrap_or(&version).split('.').collect();

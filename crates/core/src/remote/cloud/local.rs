@@ -184,7 +184,7 @@ pub fn platform() -> &'static str {
 }
 
 /// `Quiet-App`: `<version>/<platform>` (the CLI says `cli`).
-pub fn app_header(platform: &str) -> String { format!("{}/{platform}", env!("CARGO_PKG_VERSION")) }
+pub fn app_header(platform: &str) -> String { format!("{}/{platform}", crate::APP_VERSION) }
 
 /// HTTP for `base`, through `proxy` (`http://host:port`, the system's) when given; plain `http://` only for a local `wrangler dev`.
 /// iOS brings its own (NSURLSession, which follows the system's proxy and network settings by itself).

@@ -12,7 +12,7 @@ use crate::design::{Button, ButtonSize, Card};
 use crate::theme::Theme;
 
 /// A fork build (`0.2.15.1`) shares its upstream release's notes: no new card for every fork run.
-fn version() -> &'static str { crate::releases::notes_version(env!("CARGO_PKG_VERSION")) }
+fn version() -> &'static str { crate::releases::notes_version(fdl_core::APP_VERSION) }
 
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// The library just moved to real folders: (documents, folders), until the card is closed.

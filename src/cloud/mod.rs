@@ -379,7 +379,7 @@ impl Cloud {
     pub fn sync_log(key: &str, cx: &App) -> String {
         let c = cx.global::<Cloud>();
         let f = c.status.folders.iter().find(|f| f.key == key);
-        let mut out = format!("Quiet {} · {} {} · {}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, fdl_core::time::now_ms());
+        let mut out = format!("Quiet {} · {} {} · {}\n", fdl_core::APP_VERSION, std::env::consts::OS, std::env::consts::ARCH, fdl_core::time::now_ms());
         if let Some(f) = f { out += &format!("folder: {} ({})\nstate: {:?}\n", f.name, f.key, f.state); }
         if c.fake || c.off { return out }
         out += &backend::sync_log(key, cx);

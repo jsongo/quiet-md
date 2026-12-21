@@ -173,7 +173,7 @@ fn serve_in(d: &std::path::Path, answer: impl Fn(Value) -> Value + Send + 'stati
     };
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
     let exe = std::env::current_exe().unwrap_or_default();
-    let note = json!({ "pid": pid, "exe": exe, "started": started, "version": env!("CARGO_PKG_VERSION") });
+    let note = json!({ "pid": pid, "exe": exe, "started": started, "version": crate::APP_VERSION });
     std::fs::write(d.join(format!("{pid}.json")), serde_json::to_vec(&note)?)?;
     std::thread::Builder::new().name("control".into()).spawn(move || {
         let reply = |request: std::io::Result<Value>| -> Vec<u8> {

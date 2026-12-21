@@ -286,7 +286,7 @@ impl Objects {
     }
 
     fn make(&self, tree: Sha, parent: Option<Sha>, time: u64, message: &str) -> Commit {
-        Commit { v: OBJECT_VERSION, tree, parent, device: self.device.clone(), device_name: self.device_name.clone(), time, message: message.into(), enc: "none".into(), format: crate::library_paths::FORMAT, app: format!("{}/{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS), migrated_from: vec![] }
+        Commit { v: OBJECT_VERSION, tree, parent, device: self.device.clone(), device_name: self.device_name.clone(), time, message: message.into(), enc: "none".into(), format: crate::library_paths::FORMAT, app: format!("{}/{}", crate::APP_VERSION, std::env::consts::OS), migrated_from: vec![] }
     }
 
     /// The newest head of any device (by its commit's time): where this device's first commit starts.

@@ -1128,7 +1128,7 @@ pub fn deploy(token: &str, domain: Option<String>, cx: &mut App) {
     let (http, tx) = (rt.http_to(deploy::API), rt.events.clone());
     let proxy_http = rt.http.clone();
     rt.setup = Some(Setup::Deploying { step: 0, of: Step::ALL.len() });
-    let version = env!("CARGO_PKG_VERSION").to_string();
+    let version = fdl_core::APP_VERSION.to_string();
     runtime::background("cloud-deploy", move || {
         let mut o = Options::new(&version);
         o.domain = domain.filter(|d| !d.trim().is_empty());
@@ -1204,11 +1204,11 @@ pub fn upgrade_server(cx: &mut App) {
     let Some(name) = deploy::worker_name(&home.base).or_else(|| home.load().worker.clone()) else { return };
     let (http, own, tx) = (rt.http_to(deploy::API), rt.http.clone(), rt.events.clone());
     runtime::background("cloud-upgrade", move || {
-        match deploy::upgrade(&*http, &token, None, &name, env!("CARGO_PKG_VERSION")) {
+        match deploy::upgrade(&*http, &token, None, &name, fdl_core::APP_VERSION) {
             Ok(()) => {
                 // The new version answers within a few seconds.
                 for _ in 0..20 {
-                    if let Ok(s) = home.api(own.clone(), local::platform()).status() && let Some(info) = s.server && info.version == env!("CARGO_PKG_VERSION") { let _ = tx.send(Event::Server(info)); return }
+                    if let Ok(s) = home.api(own.clone(), local::platform()).status() && let Some(info) = s.server && info.version == fdl_core::APP_VERSION { let _ = tx.send(Event::Server(info)); return }
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
             }

@@ -20,7 +20,7 @@ use crate::theme;
 use gpui::prelude::FluentBuilder;
 use std::rc::Rc;
 
-pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = fdl_core::APP_VERSION;
 
 /// The release notes this build shows: a fork build (`0.2.15.1`) reads the
 /// notes of its upstream release (`0.2.15`), the last number dropped; the
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn this_release_has_notes_in_its_own_format() {
-        let base = super::notes_version(env!("CARGO_PKG_VERSION"));
+        let base = super::notes_version(fdl_core::APP_VERSION);
         let here = all_with(false).into_iter().find(|r| r.version == base);
         let here = here.expect("assets/releases has no notes for this version (scripts/release-notes.py)");
         assert_eq!(here.format, fdl_core::library_paths::FORMAT);
