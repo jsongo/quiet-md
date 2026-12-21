@@ -337,7 +337,7 @@ fn drop_link(p: &Path, dir: &Path, roots: &[PathBuf], reference: bool) -> std::i
     Ok(Block::new(BlockKind::Text, text))
 }
 
-/// A new attachment for `p`, copied into `<assets>/files/<uuid>/<name>`.
+/// A new attachment for `p`, copied into `<assets>/files/<uuid>/<name>` (`Editor::files_dir`).
 fn file_block_from_path(assets: &Path, p: &Path) -> Option<Block> {
     let name = p.file_name()?.to_string_lossy().to_string();
     let size = fdl_core::vfs::metadata(p).ok().filter(|m| m.fs_is_file())?.len();

@@ -117,7 +117,7 @@ fn drive(dir: &Path, report: &Path) -> anyhow::Result<bool> {
         if !clean { break }
     }
     let json = serde_json::json!({
-        "app": "quiet.md", "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+        "app": "quiet.md", "version": fdl_core::APP_VERSION, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
         "exe": exe, "library": library, "ok": ok, "ms": start.elapsed().as_millis() as u64, "scenarios": all,
     });
     if let Some(p) = report.parent() { std::fs::create_dir_all(p)?; }

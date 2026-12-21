@@ -20,12 +20,16 @@ use crate::theme;
 use gpui::prelude::FluentBuilder;
 use std::rc::Rc;
 
-pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = fdl_core::APP_VERSION;
 
-/// The release notes this build shows: a fork build (`0.2.13-fork.4`) reads
-/// the notes of its base release (`0.2.13`).
+/// The release notes this build shows: a fork build (`0.2.15.1`) reads the
+/// notes of its upstream release (`0.2.15`), the last number dropped; the
+/// shorter `-fork.N` builds before that read theirs the same way.
 pub(crate) fn notes_version(v: &str) -> &str {
-    match v.split_once('-') { Some((base, suffix)) if suffix.starts_with("fork.") => base, _ => v }
+    if let Some((base, suffix)) = v.split_once('-') {
+        if !suffix.is_empty() { return base }
+    }
+    if v.split('.').count() == 4 { v.rsplit_once('.').map_or(v, |(base, _)| base) } else { v }
 }
 
 /// Versions shown initially and added per click on 「更早的版本」.
@@ -344,6 +348,15 @@ mod tests {
         assert!(previous(&rs[..1], "0.2.13").is_none());
         // a build ahead of its notes goes back to the newest released one
         assert_eq!(previous(&rs, "0.2.14").map(|r| r.version), Some("0.2.13"));
+        assert_eq!(previous(&rs, "0.2.15.1").map(|r| r.version), Some("0.2.13"));
+    }
+
+    #[test]
+    fn a_fork_build_reads_its_upstream_releases_notes() {
+        assert_eq!(super::notes_version("0.2.15.1"), "0.2.15");
+        assert_eq!(super::notes_version("0.2.15"), "0.2.15");
+        assert_eq!(super::notes_version("0.2.13-fork.4"), "0.2.13");
+        assert_eq!(super::notes_version("0.2.15-rc.1"), "0.2.15");
     }
 
     #[test]
@@ -356,7 +369,7 @@ mod tests {
 
     #[test]
     fn this_release_has_notes_in_its_own_format() {
-        let base = super::notes_version(env!("CARGO_PKG_VERSION"));
+        let base = super::notes_version(fdl_core::APP_VERSION);
         let here = all_with(false).into_iter().find(|r| r.version == base);
         let here = here.expect("assets/releases has no notes for this version (scripts/release-notes.py)");
         assert_eq!(here.format, fdl_core::library_paths::FORMAT);

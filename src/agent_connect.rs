@@ -63,7 +63,7 @@ pub fn prefetch_panel_web() {
     let has = |p: PathBuf, mark: &str| std::fs::read_to_string(p).is_ok_and(|t| t.contains(mark));
     let codex = std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
     if !has(codex.join("config.toml"), "[plugins.\"quiet@") && !has(home.join(".claude/plugins/installed_plugins.json"), "\"quiet@") { return }
-    let web = fdl_core::app_dirs::local_data_dir().join("web").join(env!("CARGO_PKG_VERSION"));
+    let web = fdl_core::app_dirs::local_data_dir().join("web").join(fdl_core::APP_VERSION);
     if web.join("quiet_md_bg.wasm").is_file() { return }
     let Some(cli) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(if cfg!(windows) { "quiet.exe" } else { "quiet" }))).filter(|p| p.is_file()) else { return };
     std::thread::spawn(move || {

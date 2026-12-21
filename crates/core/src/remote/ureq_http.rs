@@ -54,7 +54,7 @@ impl UreqHttp {
                 .timeout_per_read(Some(Duration::from_secs(60)))
                 .timeout_per_write(Some(Duration::from_secs(60)))
                 .timeout_global(Some(Duration::from_secs(3 * 3600)))
-                .user_agent(concat!("Quiet/", env!("CARGO_PKG_VERSION")))
+                .user_agent(format!("Quiet/{}", crate::APP_VERSION).as_str())
                 .build().into()
         };
         agents.insert(way.clone(), agent.clone());

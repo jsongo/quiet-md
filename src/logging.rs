@@ -75,7 +75,7 @@ pub fn init() {
         default(info);
     }));
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-    write(&format!("start Quiet {} ({exe})", env!("CARGO_PKG_VERSION")));
+    write(&format!("start Quiet {} ({exe})", fdl_core::APP_VERSION));
 }
 
 /// The panicking stack as raw return addresses and the binary's load address:
