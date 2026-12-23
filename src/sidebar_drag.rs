@@ -33,7 +33,8 @@ pub(crate) fn top_slot(rows: &[Row], g: &[f32], y: f32) -> usize {
 
 /// A row of the tree; its entry is shared with the cached rows (`RowCache`).
 #[derive(Clone)]
-pub(crate) struct Row { pub(crate) entry: Rc<Entry>, pub(crate) depth: usize }
+pub(crate) struct Row { pub(crate) entry: Rc<Entry>, pub(crate) depth: usize, /// A folder's documents under it (`Tree::notes_under`), shown at the row's end.
+    pub(crate) notes: usize }
 
 /// The tree's rows, kept while the entries (`key`: their `generation`), order, the
 /// folders' own sorts (`overrides`: a new map on every change) and
@@ -278,7 +279,7 @@ mod tests {
     fn row(kind: &str, depth: usize) -> Row {
         let meta = crate::store::Meta { folder: (kind != "doc").then(String::new), ..Default::default() };
         let note = (kind == "page").then(|| "note".to_string());
-        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), props: None, reminders: vec![], links: vec![], note, top: String::new(), tags: vec![], aliases: vec![] }.into(), depth }
+        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), props: None, reminders: vec![], links: vec![], note, top: String::new(), tags: vec![], aliases: vec![] }.into(), depth, notes: 0 }
     }
 
     /// A top-level folder's heading lands before another's heading or after the last group, never inside one.

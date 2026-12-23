@@ -285,7 +285,7 @@ impl Workspace {
         let laid = self.sidebar.update(cx, |s, _| s.step(rows, width, renaming, viewport_h, dt, batch.as_deref()));
         if laid.moving { window.request_animation_frame(); }
         let sidebar = self.sidebar.downgrade();
-        crate::sidebar_tree::rows::rows_view(laid, |r| self.doc_row(&r.entry, "doc", 0, r.entry.meta.folder.is_some(), cx).into_any_element(), sidebar)
+        crate::sidebar_tree::rows::rows_view(laid, |r| self.doc_row(&r.entry, "doc", 0, r.entry.meta.folder.is_some(), r.notes, cx).into_any_element(), sidebar)
     }
 
     /// A click on a row. A folder's row folds or unfolds it in one click, as Obsidian's do, and

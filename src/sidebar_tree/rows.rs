@@ -48,8 +48,9 @@ impl Sidebar {
         let mut c = self.drag.rows.borrow_mut();
         // 文件夹级排序 travels with the rows: a new map (`set_override`) is a new `Rc`.
         if c.key != key || c.order != Some(order) || !Rc::ptr_eq(&c.overrides, &overrides) || c.expanded != self.expanded {
-            c.rows = crate::tree::Tree::with_overrides(entries, Some(order), Some(&overrides)).rows(|id| self.expanded.contains(id)).into_iter()
-                .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth }).collect::<Vec<_>>().into();
+            let tree = crate::tree::Tree::with_overrides(entries, Some(order), Some(&overrides));
+            c.rows = tree.rows(|id| self.expanded.contains(id)).into_iter()
+                .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth, notes: tree.notes_under(&e.id) }).collect::<Vec<_>>().into();
             // A folder's 正文 is its own row, not something inside it.
             let notes: HashSet<&str> = entries.iter().filter_map(|e| e.note.as_deref()).collect();
             let parents = entries.iter().filter(|e| !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();

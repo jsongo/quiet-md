@@ -13,6 +13,9 @@ pub(crate) struct Tree<'a> {
     kids: HashMap<&'a str, Vec<&'a Entry>>,
     /// Folder → its 正文 (#357), shown as the folder's own row, not among its children.
     notes: HashMap<&'a str, &'a str>,
+    /// Folder → the documents it holds under it (`docs_inside` for one folder, worked out for
+    /// every folder in one pass): the sidebar shows it on each folder's row.
+    counts: rustc_hash::FxHashMap<&'a str, usize>,
 }
 
 impl<'a> Tree<'a> {
@@ -90,14 +93,37 @@ impl<'a> Tree<'a> {
                 }).collect()
             });
         roots.sort_by(cmp);
-        let kids = kids.into_iter().enumerate().filter(|(f, v)| seen[*f] && !v.is_empty())
+        let kids: HashMap<&'a str, Vec<&'a Entry>> = kids.into_iter().enumerate().filter(|(f, v)| seen[*f] && !v.is_empty())
             .map(|(f, mut v)| {
                 let own = resolved.as_ref().and_then(|r| r[f]);
                 v.sort_by(|a, b| match own { Some(o) => o.cmp(a, b), None => cmp(a, b) });
                 (fids[f], v)
             }).collect();
-        Tree { roots, kids, notes }
+        // Every folder's documents, bottom-up in one pass — a folder's own 正文 counts as its
+        // document, a page inside as one, and a page is counted once, in the folder it sits in.
+        // The tree is rebuilt whenever the rows are, so this never walks a subtree per row.
+        let mut counts: rustc_hash::FxHashMap<&'a str, usize> = Default::default();
+        let mut walked: HashSet<&'a str> = Default::default();
+        let mut stack: Vec<(&'a str, bool)> = fids.iter().map(|id| (*id, false)).collect();
+        while let Some((id, done)) = stack.pop() {
+            if done {
+                let mut n = usize::from(notes.contains_key(id));
+                for c in kids.get(id).map_or(&[][..], |v| v.as_slice()) {
+                    n += if c.meta.folder.is_some() { counts.get(c.id.as_str()).copied().unwrap_or(0) } else { 1 };
+                }
+                counts.insert(id, n);
+            } else if walked.insert(id) {
+                stack.push((id, true));
+                stack.extend(kids.get(id).map_or(&[][..], |v| v.as_slice()).iter()
+                    .filter(|c| c.meta.folder.is_some() && !walked.contains(c.id.as_str())).map(|c| (c.id.as_str(), false)));
+            }
+        }
+        Tree { roots, kids, notes, counts }
     }
+
+    /// How many documents folder `id` holds under it (itself not among them), as `docs_inside`
+    /// counts them — worked out for every folder when the tree was built.
+    pub fn notes_under(&self, id: &str) -> usize { self.counts.get(id).copied().unwrap_or(0) }
 
     pub fn children(&self, id: Option<&str>) -> &[&'a Entry] {
         match id {
@@ -289,7 +315,7 @@ mod tests {
         for v in kids.values_mut() {
             v.sort_by(cmp);
         }
-        Tree { roots, kids, notes }
+        Tree { roots, kids, notes, counts: Default::default() }
     }
     }
 
@@ -323,6 +349,26 @@ mod tests {
         assert_eq!(t.docs_inside(&ids(&["b"])), 1);
         assert_eq!(t.docs_inside(&ids(&["c", "z"])), 0);
         assert!(t.subtree("a").contains(&"c".to_string()) && !t.subtree("b").contains(&"a".to_string()));
+    }
+
+    /// 每个文件夹行尾的数字: what it holds under it, 子文件夹里的也算, 一篇只算一次.
+    #[test]
+    fn every_folder_counts_the_documents_under_it() {
+        let e = |id: &str, folder: bool, parent: Option<&str>| entry(id.into(), folder, parent.map(str::to_string), 0);
+        // a/{x, b/{y, n(正文 of b), c/{g}, h/{i}}}, z
+        let mut entries = vec![e("a", true, None), e("x", false, Some("a")), e("b", true, Some("a")), e("y", false, Some("b")),
+            e("n", false, Some("b")), e("c", true, Some("b")), e("g", false, Some("c")), e("h", true, Some("a")), e("i", false, Some("h")),
+            e("z", false, None)];
+        entries[2].note = Some("n".into());
+        let t = Tree::new(&entries);
+        // a plain folder's row: what 删除 counts for it, itself not among them.
+        for id in ["a", "c", "h"] { assert_eq!(t.notes_under(id), t.docs_inside(&[id.to_string()]), "{id}"); }
+        // x, b (a document with children), y, g, i
+        assert_eq!((t.notes_under("a"), t.notes_under("c"), t.notes_under("h")), (5, 1, 1));
+        // a folder with a 正文 is that document: it counts itself, and as one under what holds it
+        assert_eq!((t.notes_under("b"), t.docs_inside(&["b".to_string()])), (3, 2));
+        // a page no folder holds is nobody's
+        assert_eq!(t.notes_under("z"), 0);
     }
 
     /// 子文档: a document with child pages lists its folder's pages in the sidebar's order, not
