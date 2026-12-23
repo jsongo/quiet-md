@@ -719,7 +719,9 @@ pub const SIDEBAR_MIN_CONTENT: f32 = 540.0;
 // none, so there its controls sit at the left as on Windows.
 /// Whether the window has traffic lights at its top left (macOS, and the web demo's drawn ones).
 pub fn traffic_lights() -> bool { cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && !crate::platform::web_client() && !crate::platform::embedded()) }
-pub fn traffic_lights_w() -> f32 { if traffic_lights() { 92.0 } else { 12.0 } }
+/// Full screen hides them (they come down with the menu bar, over the app): the controls
+/// beside them move to the window's left padding, as on Windows.
+pub fn traffic_lights_w() -> f32 { if traffic_lights() && !fullscreen() { 92.0 } else { 12.0 } }
 
 /// (font size, line height, margin top, margin bottom) per block.
 pub struct BlockMetrics {

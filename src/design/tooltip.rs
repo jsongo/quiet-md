@@ -25,7 +25,7 @@ thread_local! {
     /// The trigger last pressed (its bounds), whose tooltip stays hidden until the pointer leaves it.
     static TIP_PRESSED: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
     /// The trigger whose tooltip is up, and its life: gone once the trigger is drawn no more.
-    static SHOWN: RefCell<Option<(Bounds<Pixels>, Weak<()>)>> = const { RefCell::new(None) };
+    static SHOWN: RefCell<Option<Weak<()>>> = const { RefCell::new(None) };
     /// The trigger whose tooltip the keyboard's ring brought up (`focus::ringed`).
     static FOCUS_TIP: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
@@ -135,7 +135,7 @@ impl RootPlugin for TipLayer {
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // its trigger is drawn no more (a click took it away); the ring going on from it is the
         // trigger's to see (`tip_with`): the ring's place is known while the window draws
-        let gone = SHOWN.with(|s| s.borrow().as_ref().is_some_and(|(_, life)| life.upgrade().is_none()));
+        let gone = SHOWN.with(|s| s.borrow().as_ref().is_some_and(|life| life.upgrade().is_none()));
         if gone { window.defer(cx, hide); }
     }
 }
@@ -155,7 +155,7 @@ fn overlay(window: &Window, cx: &App) -> Option<Entity<TooltipOverlay>> {
 /// Shows `label` for the trigger at `b`, on `side` of it.
 fn show(label: SharedString, b: Bounds<Pixels>, side: TipSide, life: Weak<()>, window: &mut Window, cx: &mut App) {
     let Some(o) = overlay(window, cx) else { return };
-    SHOWN.with(|s| *s.borrow_mut() = Some((b, life)));
+    SHOWN.with(|s| *s.borrow_mut() = Some(life));
     // one bubble for as long as it is up: the overlay builds its view every frame, and the
     // bubble's entrance runs on the view's own state
     let view: AnyView = cx.new(|_| Bubble { label, anchor: b }).into();
@@ -170,7 +170,8 @@ fn hide(window: &mut Window, cx: &mut App) {
     if let Some(o) = overlay(window, cx) { o.update(cx, |o, cx| o.hide(cx)); }
 }
 
-fn shown_for(b: Bounds<Pixels>) -> bool { SHOWN.with(|s| s.borrow().as_ref().is_some_and(|(at, _)| *at == b)) }
+// A folder card lifts its buttons during hover. The element survives the move, its bounds change.
+fn shown_for(life: &Weak<()>) -> bool { SHOWN.with(|s| s.borrow().as_ref().is_some_and(|shown| shown.ptr_eq(life))) }
 
 /// Tooltip anchored on the element rather than the mouse.
 pub trait TipExt: Sized {
@@ -262,14 +263,14 @@ pub(crate) fn tip_with(el: Stateful<Div>, side: TipSide, label: impl Fn(&mut Win
         }
     }, |_, _, _, _| {}).absolute().inset_0())
         .capture_any_mouse_down(move |_, window, cx| {
-            let Some((b, _)) = press.take_bounds() else { return };
+            let Some((b, life)) = press.take_bounds() else { return };
             TIP_PRESSED.set(Some(b));
-            if shown_for(b) { hide(window, cx); }
+            if shown_for(&life) { hide(window, cx); }
         })
         .on_hover(move |on, window, cx| {
             let Some((b, life)) = hover.take_bounds() else { return };
             // hover listeners run in reverse paint order: the next trigger may have shown its own
-            if !*on { if shown_for(b) { hide(window, cx); } return }
+            if !*on { if shown_for(&life) { hide(window, cx); } return }
             if TIP_PRESSED.get() == Some(b) { return }
             let Some(text) = label(window).filter(|t| !t.is_empty()) else { return };
             FOCUS_TIP.set(None);

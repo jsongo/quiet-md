@@ -1048,6 +1048,12 @@ pub enum EmbedTarget<'a> {
     Wiki(&'a str),
 }
 
+/// Whether `a` and `b` are the same but for their blocks' ids (as two parses of one text are).
+pub fn same_but_ids(a: &Block, b: &Block) -> bool {
+    let blind = |b: &Block| { let mut b = b.clone(); each_block_mut(std::slice::from_mut(&mut b), &mut |x| x.id = BlockId(0)); b };
+    blind(a) == blind(b)
+}
+
 impl Block {
     /// A 嵌入's target (#831).
     pub fn embed_target(&self) -> Option<EmbedTarget<'_>> {

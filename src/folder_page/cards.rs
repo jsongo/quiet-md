@@ -20,6 +20,7 @@ use std::rc::Rc;
 /// What a card or a list row asks; the window does it.
 #[derive(Clone)]
 pub(crate) enum CardAct {
+    Previews,
     /// Pressed at a point: carried once it moves (`FolderCards::arm`).
     Arm(String, Point<Pixels>),
     /// A carried card just started moving: menus shut.
@@ -64,7 +65,7 @@ impl CardEnv {
     }
     fn menu_on(&self, id: &str) -> bool { self.menu.as_ref().is_some_and(|(m, _)| m == id) }
     fn batch_on(&self, cx: &App) -> bool { self.batch.read(cx).on() }
-    fn check(&self, e: &Entry, cx: &App) -> Option<crate::design::Checkbox> { self.batch.read(cx).card_check(e, &self.entries) }
+    fn check(&self, e: &Entry, cx: &App) -> Option<crate::design::Checkbox> { self.batch.read(cx).card_check(e) }
     fn lit(&self, id: &str) -> bool { self.lit.borrow().as_deref() == Some(id) }
     /// A click on a card or a row: what it asks.
     fn click(&self, id: &str, folder: bool) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -256,6 +257,7 @@ impl FolderPage {
         let rows = entries.len().div_ceil(n);
         let grid = uniform_list("page-grid-area", rows, cx.processor(move |p, range: std::ops::Range<usize>, window, cx| {
             let env = &env2;
+            let was = p.thumb_deferred.replace(!cfg!(target_family = "wasm"));
             let cards: Vec<AnyElement> = range.map(|row| {
                 let start = row * n;
                 let end = (start + n).min(entries.len());
@@ -269,6 +271,11 @@ impl FolderPage {
                     }))
                     .into_any_element()
             }).collect();
+            p.thumb_deferred.set(was);
+            if p.thumb_task.is_none() && !p.thumb_queue.borrow().is_empty() {
+                let to = env.to.clone();
+                window.defer(cx, move |window, cx| to(CardAct::Previews, window, cx));
+            }
             fetch_card_grids(cx);
             cards
         }))

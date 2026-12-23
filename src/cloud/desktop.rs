@@ -458,8 +458,11 @@ pub fn cancel_sign_in(cx: &mut App) {
 /// or a server's setup under way given up); signed in, off stops every folder here, the session and the links
 /// kept, and on goes on where they stopped.
 pub fn set_sync(on: bool, cx: &mut App) {
+    // Follow the same account state as the switch. A saved token can outlive its local account
+    // after reinstalling, and an expired account can be shown without a token.
+    let signed_in = matches!(Cloud::status(cx).account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
     let Some(rt) = the(cx) else { return };
-    if rt.token.is_none() {
+    if !signed_in {
         if !on {
             if rt.signing_in.is_some() { return cancel_sign_in(cx) }
             if matches!(rt.setup, Some(Setup::Choose | Setup::Token { .. } | Setup::Address { .. } | Setup::Failed { .. })) { rt.setup = None }
@@ -626,7 +629,10 @@ pub fn saved(file: &Path, cx: &mut App) { if let Some(rt) = the(cx) { rt.saved(f
 pub fn watched(file: &Path, cx: &mut App) -> bool { the(cx).is_some_and(|rt| rt.watched(file)) }
 pub fn focused(cx: &mut App) {
     // `quiet sync on|off` meanwhile
-    if let Some(rt) = the(cx) && rt.token.is_some() && local::switched_off(&rt.home.data) != rt.off { switched(!rt.off, cx) }
+    if let Some(rt) = the(cx) && rt.token.is_some() {
+        let off = local::switched_off(&rt.home.data);
+        if off != rt.off { switched(!off, cx) }
+    }
     if let Some(rt) = the(cx) && !rt.off {
         rt.pull_on_focus();
         rt.refresh_account(false);

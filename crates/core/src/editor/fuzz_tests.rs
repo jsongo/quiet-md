@@ -484,7 +484,15 @@ fn objects(c: &Core, f: impl Fn(&InlineKind) -> bool) -> Vec<Pos> {
 fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(41) {
+    match rng.below(42) {
+        // the rest of a page opened from its first part (`append_loaded`): the seed has it too
+        41 => {
+            let blocks: Vec<Block> = (0..1 + rng.below(3)).map(|_| Block::text(rng.pick(TEXTS))).collect();
+            let n = blocks.len();
+            base.append_loaded(blocks.clone());
+            c.append_loaded(blocks);
+            format!("append_loaded({n})")
+        }
         40 => {
             let ids = visible(c, |b| matches!(b.kind, BlockKind::Html(_)));
             let view = *rng.pick(&[HtmlView::Preview, HtmlView::Card, HtmlView::Link, HtmlView::Interactive]);

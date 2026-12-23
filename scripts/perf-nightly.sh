@@ -52,5 +52,8 @@ cat "$out/gate.txt"
 echo "$sha" >> "$state/measured"
 worse="$(python3 -c 'import json,sys; g=json.load(open(sys.argv[1])); print(len(g["worse"]) + len(g["missing"]))' "$out/remote/gate.json" 2>/dev/null || echo '?')"
 if [ $gate = 0 ]; then post success "within the baseline"; else post failure "$worse metrics worse than the baseline: see docs/performance/gate.md"; fi
+# PERF_NIGHTLY_ON_RED=<command>: run with the commit and the gate's report when it fails (the maintainer's
+# task list takes it as a first-priority task: a slip below the baseline is fixed, or accepted by the maintainer).
+[ $gate = 0 ] || [ -z "${PERF_NIGHTLY_ON_RED:-}" ] || "$PERF_NIGHTLY_ON_RED" "$sha" "$out/gate.txt" || say "PERF_NIGHTLY_ON_RED failed"
 [ $gate = 0 ] && exit 0 || exit 1
 }

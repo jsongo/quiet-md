@@ -32,6 +32,9 @@ Ranked by how many of these teams track them in public and how directly they sha
 - **How it is measured.** VS Code has a Startup Performance view and `code --prof-startup` ([wiki](https://github.com/microsoft/vscode/wiki/Performance-Issues)). Obsidian 1.7.4 added a settings screen with the total app load time ([changelog, 2024-10-16](https://obsidian.md/changelog/2024-10-16-desktop-v1.7.4/)). Apple's MetricKit reports launch time to the first draw from the field ([MXAppLaunchMetric](https://developer.apple.com/documentation/metrickit/mxapplaunchmetric)).
 - **Published figures.** Zed's comparison page claims "<1s startup", with no method given ([zed.dev/compare/vscode](https://zed.dev/compare/vscode), updated 2026-05-01). Linear, on pre-warmed clients of a workspace with about 4,000 issues: active issues 59 % faster on Safari, 40–50 % on other browsers and the desktop app ([changelog, 2021-03-31](https://linear.app/changelog/2021-03-31-startup-performance-improvements)).
 
+- **Editors timed side by side.** iA's comparison of writing apps ([ia.net/topics/the-fastest-markdown-editor](https://ia.net/topics/the-fastest-markdown-editor), 2026-11-24; the vendor's own test): a MacBook Air (M2, 16 GB) on macOS 27.2, times read from 60 fps screen recordings (±17 ms), four launches to warm up and the median of the next five. Launch, in seconds: iA Writer 0.25 (1.0: 0.23), Stickies 0.27, Zed 0.30, Sublime Text 0.32, TextEdit 0.35, Notes 0.42, BBEdit 0.52, Typora 0.63, Obsidian 0.72, Bear 0.77, Word 0.85, Scrivener 1.02, Pages 1.03, VS Code 1.45, Notion 1.65. The page doesn't say which frame ends a launch.
+- **Measured here** (2026-12-21, sida-m1-pro, the same way for every app: launched through Launch Services, timed from the exec the kernel records to the window on screen and to its pixels settling; tools/perf/launch/other.py): see [launch-floor.md](launch-floor.md).
+
 ### 2. Input latency
 
 - **Definitions.** Zed measures the median from a key press to pixels on the screen. Web Vitals' INP takes clicks, taps and key presses (not scrolling or hovering) from input to the next paint, at the 75th percentile: good at most 200 ms, poor above 500 ms ([web.dev/articles/inp](https://web.dev/articles/inp), updated 2025-09-02). Apple: a delay under 100 ms in a discrete interaction is rarely noticeable ([Understanding hangs](https://developer.apple.com/documentation/xcode/understanding-hangs-in-your-app)).
@@ -58,6 +61,8 @@ Ranked by how many of these teams track them in public and how directly they sha
 ### 7. Scale
 
 - **How it is measured.** VS Code benchmarked its text buffer on 54 MB and 184 MB files of 3 million lines. It timed opening, 1,000 random edits, 1,000 sequential inserts and memory ([Text buffer reimplementation, 2018-03-23](https://code.visualstudio.com/blogs/2018/03/23/text-buffer-reimplementation)). Bear 2 lists "instant performance even with incredibly long texts" among its goals and gives one figure: Moby Dick (206,052 words) opens in 55 ms ([Bear blog, 2023-08-03](https://blog.bear.app/2023/08/behind-the-scenes-of-the-journey-to-bear-2/)). Obsidian 1.7.4: renaming files is faster in large vaults ([changelog](https://obsidian.md/changelog/2024-10-16-desktop-v1.7.4/)).
+
+- **A big Markdown file, side by side.** The same iA comparison opens the Bible, about 4.5 MB of Markdown, in seconds: iA Writer 0.32, Stickies 0.40, Zed 0.45, TextEdit 0.52, Obsidian 0.62, BBEdit 0.78, Sublime Text 0.80, Scrivener 1.05, VS Code 1.43, Pages 1.97, Word 4.55, iA Writer 1.0 6.78, Notes 7.55, Bear 8.30, Ulysses 13.70; Typora, Craft and Google Docs failed.
 
 ### 8. CPU and energy
 

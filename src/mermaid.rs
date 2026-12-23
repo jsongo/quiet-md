@@ -53,6 +53,53 @@ pub struct Diagram {
 }
 
 impl Diagram {
+    /// A wide chart's inline SVG is sized for the column. Only the viewer needs
+    /// the full drawing, and only if its cached preview is smaller (#862).
+    pub fn viewer(&self, window: &mut Window, cx: &mut App) -> Option<Task<Option<Arc<RenderImage>>>> {
+        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
+        let scale = fdl_core::diagram::pixel_scale((w, h), w).min(8192. / w.max(h));
+        let target = size(DevicePixels((w * scale) as i32), DevicePixels((h * scale) as i32));
+        if target.width.0 < 1 || target.height.0 < 1 { return None; }
+        #[cfg(target_family = "wasm")]
+        let cached = self.raster.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let cached: Option<Arc<RenderImage>> = None;
+        let preview = cached.or_else(|| self.image.clone().get_render_image(window, cx))?;
+        let actual = preview.size(0);
+        if actual.width >= target.width || actual.height >= target.height { return None; }
+        let image = self.image.clone();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let renderer = cx.svg_renderer();
+            Some(cx.background_executor().spawn(async move {
+                let tree = renderer.parse_svg(image.bytes()).ok()?;
+                renderer.render_parsed(&tree, SvgSize::ExactSize(target)).ok()
+            }))
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let svg = fdl_core::diagram::sized(std::str::from_utf8(image.bytes()).ok()?, (w, h), scale, WEB_FONT)?;
+            Some(cx.spawn(async move |_| browser::raster(svg.as_bytes()).await.ok()))
+        }
+    }
+
+    /// Copy the same pixels as the editor, including the browser's font fallback.
+    pub fn png(&self, renderer: SvgRenderer) -> Option<Image> {
+        #[cfg(target_family = "wasm")]
+        let raster = self.raster.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let raster: Option<Arc<RenderImage>> = None;
+        // The SVG already includes the pixel scale and budget. Skip GPUI's extra 2×.
+        let data = raster.or_else(|| renderer.render_single_frame(self.image.bytes(), 1. / SMOOTH_SVG_SCALE_FACTOR).ok())?;
+        let size = data.size(0);
+        let mut pixels = data.as_bytes(0)?.to_vec();
+        for p in pixels.as_chunks_mut::<4>().0 { p.swap(0, 2); }
+        let img = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(Image::from_bytes(ImageFormat::Png, png.into_inner()))
+    }
+
     /// What `img()` shows.
     pub fn source(&self) -> ImageSource {
         #[cfg(target_family = "wasm")]
@@ -114,9 +161,16 @@ fn hex(c: Hsla, under: Hsla) -> String {
 /// browser finds them (an SVG drawn as an image sees none of the page's fonts).
 fn font() -> String {
     if cfg!(target_family = "wasm") { return WEB_FONT.into(); }
-    let ui = crate::theme::ui_family();
+    let ui = crate::editor_theme::body_font();
     let own = if cfg!(target_os = "macos") { "\"Helvetica Neue\", \"PingFang SC\"" } else if cfg!(target_os = "windows") { "\"Segoe UI\", \"Microsoft YaHei\"" } else { "\"Noto Sans\", \"Noto Sans CJK SC\"" };
-    if ui == crate::theme::SYSTEM_FONT || ui.starts_with('.') { format!("{own}, sans-serif") } else { format!("\"{}\", {own}, sans-serif", ui.replace('"', "")) }
+    let mut families = vec![];
+    for f in [Some(ui), crate::themes::fallback_font(), Some(crate::theme::ui_family())].into_iter().flatten() {
+        if f.is_empty() || f == crate::theme::SYSTEM_FONT || f.starts_with('.') { continue }
+        let family = format!("\"{}\"", f.replace('"', ""));
+        if !families.contains(&family) { families.push(family); }
+    }
+    families.push(format!("{own}, sans-serif"));
+    families.join(", ")
 }
 
 fn mono() -> String {
@@ -204,12 +258,16 @@ impl State {
     fn remember(&mut self, block: u64, diagram: &Diagram, cx: &mut App) {
         if self.last.get(&block).is_some_and(|old| Arc::ptr_eq(&old.image, &diagram.image)) { return; }
         let Some(old) = self.last.insert(block, diagram.clone()) else { return };
-        self.shown.remove(&old.image.id());
         // Keep the SVG for undo. GPUI caches its decoded pixels independently and
         // the atlas owns another copy. Release both after this frame, unless shared.
         cx.defer(move |cx| {
-            if STATE.with_borrow(|s| s.last.values().any(|d| d.image.id() == old.image.id())) { return; }
-            release(old, cx);
+            // Keep shared pictures tracked for the sweep even if their other block is off screen.
+            let shared = STATE.with_borrow_mut(|s| {
+                if s.last.values().any(|d| d.image.id() == old.image.id()) { return true; }
+                s.shown.remove(&old.image.id());
+                false
+            });
+            if !shared { release(old, cx); }
         });
     }
 

@@ -36,6 +36,16 @@ SCENARIOS = {
     'launch-flat-15k': dict(fixture='flat-15k', mode='warm', seconds=30),
     'launch-flat-15k-3s': dict(fixture='flat-15k', mode='warm', seconds=3),
     'open-50mb': dict(fixture='md-50mb', mode='warm', open='Big.md', seconds=30),
+    # A 50 MB Markdown file (goals.md 7b): an x every 25 ms from 100 ms (typeable), then typing, the
+    # scrollbar dragged down and back, and memory once it settles. The typing scenarios write the file.
+    'typeable-50mb': dict(fixture='md-50mb', mode='warm', open='Big.md', seconds=12, typed=True,
+                          probe=dict(QPERF_PROBE='type', QPERF_PROBE_START_MS=100, QPERF_PROBE_INTERVAL_MS=25, QPERF_PROBE_COUNT=200)),
+    'type-50mb': dict(fixture='md-50mb', mode='warm', open='Big.md', seconds=20, capture=0, typed=True,
+                      probe=dict(QPERF_PROBE='type', QPERF_PROBE_START_MS=8000, QPERF_PROBE_INTERVAL_MS=60, QPERF_PROBE_COUNT=100)),
+    'drag-50mb': dict(fixture='md-50mb', mode='warm', open='Big.md', seconds=22, capture=0,
+                      probe=dict(QPERF_PROBE='drag', QPERF_PROBE_START_MS=8000, QPERF_PROBE_INTERVAL_MS=16, QPERF_PROBE_COUNT=362,
+                                 QPERF_PROBE_DELTA=2, QPERF_PROBE_XPT=4, QPERF_PROBE_Y=0.08)),
+    'mem-50mb': dict(fixture='md-50mb', mode='warm', open='Big.md', seconds=40, idle=30, capture=0, footprint=True),
     # The sidebar's list: All notes (10,000 rows) expanded, wheel at 250 Hz.
     'scroll-list-sidebar': dict(fixture='flat-10k', mode='warm', seconds=10, capture=0,
                                 probe=dict(QPERF_PROBE='scroll', QPERF_PROBE_START_MS=4000, QPERF_PROBE_INTERVAL_MS=4, QPERF_PROBE_COUNT=1000,
@@ -45,6 +55,17 @@ SCENARIOS = {
     'launch-blank': dict(fixture='blank', mode='warm', seconds=6, idle=3),
     'launch-library': dict(fixture='guides', mode='warm', seconds=6, idle=3),
     'launch-15k': dict(fixture='flat-15k', mode='warm', seconds=8, idle=3),
+    # A usual library: 500 Markdown notes in a few levels of folders, short and long, some pictures (fixtures.py md-500).
+    'launch-md500': dict(fixture='md-500', mode='warm', seconds=6, idle=3),
+    # Cold: before each run the page cache is emptied of the app and its library (evict.py: memory taken
+    # by another process until the system has dropped them, then given back), as after a restart; `evicted`
+    # in the run's line says how much of them was still cached (0 %: as intended).
+    'launch-blank-cold': dict(fixture='blank', mode='warm', cold='evict', seconds=6, idle=3),
+    'launch-md500-cold': dict(fixture='md-500', mode='warm', cold='evict', seconds=6, idle=3),
+    'launch-15k-cold': dict(fixture='flat-15k', mode='warm', cold='evict', seconds=8, idle=3),
+    # The bundle copied afresh before each run (left in the page cache): what a binary new to the system
+    # costs apart from reading it, as at the first launch after an update.
+    'launch-blank-new': dict(fixture='blank', mode='warm', cold='new', seconds=6, idle=3),
     # Ready to type: a note opened at launch (named on the command line), an x every 25 ms from 100 ms
     # after exec; when the first that lands in it shows on screen.
     'typeable-note': dict(fixture='normal', mode='warm', open='Normal.md', seconds=8, typed=True,
@@ -139,7 +160,7 @@ def parse(log):
         elif kind == 'order':
             ev['order'] = float(d['t']); ev['fps'] = int(d['fps']); ev['scale'] = float(d['scale'])
         elif kind == 'commit':
-            ev['frames'][int(d['n'])] = dict(commit=float(d['t']), layer=d['layer'], **({'work': float(d['work'])} if 'work' in d else {}))
+            ev['frames'][int(d['n'])] = dict(commit=float(d['t']), layer=d['layer'], **({'work': float(d['work'])} if 'work' in d else {}), **({'tx': True} if 'tx' in d else {}))
         elif kind == 'presented':
             ev['frames'].setdefault(int(d['n']), {})['presented'] = float(d['t'])
         elif kind == 'done':
@@ -209,6 +230,8 @@ def analyse(ev, work, diff_exe, keep_png):
                 break
         res['content'] = on_glass(fr, ns, ns.index(content), period)
         res['content_frame'] = content
+        if fr[content].get('tx') and 'presented' not in fr[content]:
+            res['content_tx_commit'] = fr[content]['commit']  # drawn before the window showed: when it shows (one())
         res['captured'] = len(thumbs)
         if keep_png:
             for label, n in (('first', thumbs[0]), ('content', content), ('last', thumbs[-1])):
@@ -310,6 +333,28 @@ def xs(lib):
     return sum(f.read_text(errors='replace').count('x') for f in lib.rglob('*') if f.suffix in ('.xml', '.md') and '.quiet' not in f.parts)
 
 
+def evict(files):
+    """The page cache emptied of these files (evict.py): memory taken until none is cached, up to all
+    but 1.5 GiB of it, then given back. Returns evict.py's report (cached_pct: 0 when it worked)."""
+    total = int(subprocess.run(['sysctl', '-n', 'hw.memsize'], capture_output=True, text=True).stdout) / 2**30
+    # A binary new to the system stays partly cached for a while after its first launch, whatever
+    # the pressure (a third of Quiet's, copied here minutes before: the system's own look at it):
+    # tried again for up to two minutes.
+    run = lambda cap: json.loads(subprocess.run([sys.executable, str(HERE / 'evict.py'), str(cap), *map(str, files)], capture_output=True, text=True, check=True).stdout)
+    for _ in range(4):
+        out = run(total - 1.5)
+        if not any(out['cached_pct'].values()): break
+        time.sleep(20)
+    # The pressure also pushed out what every app shares (AppKit, Metal, the window server's): a launch
+    # right after it measured that too, ~1 s for anything (the AppKit control as well). The system
+    # takes it back in a few seconds of its own work; the files named, which nothing else touches,
+    # stay out. What is measured is this app cold on a running system, as after a restart.
+    time.sleep(25)
+    settled = run(0)
+    out['settled_pct'] = settled['cached_pct']
+    return out
+
+
 def prefs(lib, version, extra=None):
     q = lib / '.quiet'
     q.mkdir(parents=True, exist_ok=True)
@@ -397,6 +442,8 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     ev = parse(work / 'qperf.log')
     res = dict(build=label, scenario=name, **analyse(ev, work, tools['thumbdiff'], keep_png))
     res['load_avg'] = load
+    # The file typed into, as it was saved: a page opened from its first part must be saved whole.
+    if sc.get('open') and (lib / sc['open']).exists(): res['open_bytes'] = (lib / sc['open']).stat().st_size
     if waited: res['waited_for_quiet_s'] = waited
     start = None
     for line in (work / 'qperf.log').read_text().splitlines():
@@ -414,6 +461,14 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     if start and 'window_epoch' in seen:
         res['window'] = round((seen['window_epoch'] - start) * 1e3, 2)
         res['bounds'] = seen['bounds']
+        # The window on screen with a frame in it: the window server showing it, or the first frame
+        # drawn into it if that came later. A frame drawn in a Core Animation transaction before the
+        # window shows (GPUI's first) is what it shows with; first_present only counts frames the
+        # display reports, which that one isn't.
+        if res.get('first_commit') is not None:
+            res['shown'] = round(max(res['window'], res['first_commit']), 2)
+        if res.get('content_tx_commit') is not None:
+            res['content'] = round(max(res['window'], res.pop('content_tx_commit')), 2)
     if final:
         # Read-back buffers stay in the app's graphics footprint (Metal keeps what was freed), and more
         # of them in a build that draws more frames: memory counts only from runs without them.
@@ -538,8 +593,21 @@ def main():
                         prefs(lib, label, sc.get('prefs'))
                     else:
                         lib = libs[label]
-                    r = one(args, label, app, name, sc, lib, args.out / name / label / str(i), tools, usage, i == 0)
+                    run_app = app
+                    cached = None
+                    if sc.get('cold') == 'evict':
+                        # the binary, and the library's biggest files (its index, the largest notes) as its sample
+                        big = sorted((f for f in lib.rglob('*') if f.is_file()), key=lambda f: -f.stat().st_size)[:20]
+                        cached = evict([Path(app.rsplit('@', 1)[0]) / 'Contents/MacOS/quiet_md', *big])
+                    elif sc.get('cold') == 'new':
+                        bundle, _, place = app.partition('@')
+                        fresh = scratch / f'new-{label}' / Path(bundle).name
+                        shutil.rmtree(fresh.parent, ignore_errors=True); fresh.parent.mkdir(parents=True)
+                        shutil.copytree(bundle, fresh, symlinks=True)
+                        run_app = str(fresh) + (f'@{place}' if place else '')
+                    r = one(args, label, run_app, name, sc, lib, args.out / name / label / str(i), tools, usage, i == 0)
                     r['run'] = i
+                    if cached is not None: r['evicted'] = cached
                     with results.open('a') as f:
                         f.write(json.dumps(r) + '\n')
                     brief = {k: r.get(k) for k in ('window', 'first_present', 'content', 'meta_written', 'footprint_mib', 'idle_cpu_pct')}

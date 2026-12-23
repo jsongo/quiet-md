@@ -25,12 +25,12 @@ RUN = HERE / 'launch' / 'run.py'
 SETS = {
     'nightly': [('launch-blank', 5), ('launch-library', 5), ('launch-15k', 5), ('typeable-note', 5), ('mermaid-open', 5),
                 ('mem-blank', 2), ('mem-library', 2), ('mem-15k', 2), ('mem-photos', 2), ('idle-15k', 1),
-                ('type-normal', 3), ('type-long', 3), ('scroll-long', 3), ('drag-long', 3), ('hover-gallery', 3), ('search-15k', 3)],
+                ('type-normal', 3), ('type-long', 3), ('scroll-long', 3), ('drag-long', 3), ('hover-gallery', 3), ('search-15k', 3), ('open-50mb', 3)],
     'full': [('launch-blank', 7), ('launch-library', 7), ('launch-15k', 7), ('typeable-note', 7), ('mermaid-open', 7),
              ('mem-blank', 3), ('mem-library', 3), ('mem-15k', 3), ('mem-photos', 3), ('idle-library', 1), ('idle-15k', 1),
-             ('type-normal', 5), ('type-long', 5), ('scroll-long', 5), ('drag-long', 5), ('hover-gallery', 5), ('search-15k', 5)],
+             ('type-normal', 5), ('type-long', 5), ('scroll-long', 5), ('drag-long', 5), ('hover-gallery', 5), ('search-15k', 5), ('open-50mb', 5)],
 }
-FIXTURES = ['blank', 'guides', 'flat-15k', 'photos', 'gallery', 'long', 'normal', 'mermaid']
+FIXTURES = ['blank', 'guides', 'flat-15k', 'photos', 'gallery', 'long', 'normal', 'mermaid', 'md-50mb']
 
 
 def metrics(r):
@@ -38,11 +38,14 @@ def metrics(r):
     sc, out = r['scenario'], {}
     put = lambda k, v: v is not None and out.__setitem__(f'{sc}.{k}', v)
     if sc.startswith('launch-'):
-        for k in ('window', 'first_present', 'content'): put(k + '_ms', r.get(k))
+        for k in ('window', 'shown', 'first_present', 'content'): put(k + '_ms', r.get(k))
         put('instructions_to_first_frame_m', (r.get('to_first_frame') or {}).get('instructions_m'))
         put('cpu_to_first_frame_s', (r.get('to_first_frame') or {}).get('cpu_s'))
         for k, v in (r.get('marks') or {}).items(): put(f'mark.{k}_ms', v)
         for k, v in (r.get('spans') or {}).items(): put(f'span.{k}_ms', v['ms'])
+    if sc.startswith('open-'):
+        # a big file named on the command line: its first screen of text (`content`)
+        for k in ('shown', 'content'): put(k + '_ms', r.get(k))
     if sc.startswith('mermaid-'):
         m, ml = r.get('marks') or {}, r.get('marks_last') or {}
         put('first_present_ms', r.get('first_present')); put('content_ms', r.get('content'))

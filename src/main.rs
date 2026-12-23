@@ -228,14 +228,22 @@ use gpui::*;
 fn set_app_icon() {
     use objc::{class, msg_send, sel, sel_impl};
     use objc::runtime::Object;
+    // scripts/hot.sh's instance: dx bundles no icon file (its Info.plist names one all the same), so it
+    // takes the preview's, with the dev ribbon, from the binary; only a hot build carries it.
+    #[cfg(feature = "hotpatch")]
+    let png: &[u8] = include_bytes!("../assets/branding/app-icon-dev.png");
+    #[cfg(not(feature = "hotpatch"))]
     let Some(png) = crate::assets::get("branding/app-icon-352.png") else { return };
     unsafe {
         // A bundle with its own icon keeps it (the preview's has a dev ribbon);
         // only a bare binary (`cargo run`) borrows the app icon.
-        let bundle: *mut Object = msg_send![class!(NSBundle), mainBundle];
-        let key: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"CFBundleIconFile".as_ptr()];
-        let own: *mut Object = msg_send![bundle, objectForInfoDictionaryKey: key];
-        if !own.is_null() { return }
+        #[cfg(not(feature = "hotpatch"))]
+        {
+            let bundle: *mut Object = msg_send![class!(NSBundle), mainBundle];
+            let key: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"CFBundleIconFile".as_ptr()];
+            let own: *mut Object = msg_send![bundle, objectForInfoDictionaryKey: key];
+            if !own.is_null() { return }
+        }
         let data: *mut Object = msg_send![class!(NSData), dataWithBytes:png.as_ptr() length:png.len()];
         let image: *mut Object = msg_send![class!(NSImage), alloc];
         let image: *mut Object = msg_send![image, initWithData:data];

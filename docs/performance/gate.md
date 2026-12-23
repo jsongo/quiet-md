@@ -19,7 +19,7 @@ All on shipped (`dist` profile) builds, without devtools. Times are ms since the
 
 | Scenario | Library | Metrics |
 |---|---|---|
-| `launch-blank`, `launch-library`, `launch-15k` | nothing; the guides; 15,000 notes in one folder | window shown, first frame on the display, content settled, instructions and CPU until the first frame, launch marks and spans |
+| `launch-blank`, `launch-library`, `launch-15k` | nothing; the guides; 15,000 notes in one folder | window shown, the window with its first frame (`shown_ms`), first frame on the display, content settled, instructions and CPU until the first frame, launch marks and spans |
 | `typeable-note` | a 3,000-word note named on the command line | an `x` every 25 ms from 100 ms after exec: when the first that lands in the note reaches the display, and how many were lost |
 | `mem-blank`, `mem-library`, `mem-15k`, `mem-photos` | as above; 8 notes with a 4032×3024 photo each | after 40 s: `footprint -p` by category (pixels, small allocations, GPU, surfaces, CG images, code), peak; idle over the last 30 s |
 | `idle-library` (full set), `idle-15k` | | left alone (5 min, 90 s): CPU %, wakeups per second, instructions per second, frames and display-link ticks per second |
@@ -33,6 +33,7 @@ All on shipped (`dist` profile) builds, without devtools. Times are ms since the
 - **Idle ticks** are display-link callbacks that drew nothing: the link left running while nothing changes.
 - **Wakeups** are the process's idle and interrupt wakeups (`proc_pid_rusage`, what `top` shows as IDLEW).
 - **Memory** categories as in [docs/MEMORY.md](../MEMORY.md): `pixels` is malloc large and untagged VM (decoded images, big buffers), `small` malloc small, tiny and nano, `gpu` IOAccelerator and the graphics footprint, `surface` the window's drawables.
+- **A launch's first frame** is drawn in a Core Animation transaction, which qperf counts since 2026-12-21 (`tx=1`; tools/perf/launch/README.md). `shown_ms` is new then, and `content_ms` can be earlier than before for the same build, when the first frame is already the settled one; `first_present_ms` stays the first frame with a presented time. The baseline's launch numbers came before: they are no lower than what the same build now measures, so the gate doesn't fail on them; remake the baseline at the next one.
 - **Launch marks** (`fdl_core::perf::mark`, `span`, `timed`) are written by main and later; a build without them (0.2.13) still has every outside number.
 
 ## Running it
@@ -55,7 +56,9 @@ Fixtures are made once on the UI machine (`$HOME/qbuild/perf-fixtures`); delete 
 
 `suite.py gate` takes each metric's median and compares it with the baseline's: worse fails when it is above `baseline × factor + allowance` (`TOLERANCE`: 20% and 25 ms for times, 25% and 1 ms for frame work, 10% and 6 MiB for memory, 50% plus a little for idle CPU and wakeups; launch marks are reported, not gated). A metric in the baseline the run didn't measure fails too. The nightly posts the result as the `perf/nightly` status on the commit; its details are in the results folder the script prints.
 
-When a change makes things faster, or a slower result is accepted, write the new baseline from a run of the full set and commit it:
+**The baseline is a floor** (the maintainer, 2026-12-21: no later version is to be slower than what was measured then). It only moves the better way: write a new one when a change makes things faster. A metric that got worse is fixed, or the maintainer agrees to it first; then, and only then, its slower number goes in. The tolerances are there for measurement noise, not to let a real slip through: a change that is slower by less than its tolerance is still a slip. Investigate a red `perf/nightly` as a priority. After 0.2.16, only versions explicitly selected by the maintainer get a [release performance check](../RELEASE.md). Nightly monitoring continues on main.
+
+Write the new baseline from a run of the full set and commit it:
 
 ```sh
 python3 tools/perf/suite.py gate <results> --build main --update

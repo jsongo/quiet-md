@@ -105,13 +105,16 @@ static void hook_display_link(void) {
 }
 
 static double last_wake, last_commit;
+static id<MTLCommandBuffer> last_main_commit;
 static void watch_main_wakes(void) {
     CFRunLoopObserverRef o = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopAfterWaiting, true, 0, ^(CFRunLoopObserverRef _, CFRunLoopActivity a) {
         last_wake = mach_s(); });
     CFRunLoopAddObserver(CFRunLoopGetMain(), o, kCFRunLoopCommonModes);
 }
 
+static char presented_key;
 static void on_present(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
+    objc_setAssociatedObject(drawable, &presented_key, @YES, OBJC_ASSOCIATION_RETAIN);
     long n = ++frames;
     id<MTLTexture> tex = drawable.texture;
     double now = mach_s(), work = (now - MAX(last_wake, last_commit)) * 1e3;
@@ -130,6 +133,43 @@ static void on_present(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
                    : [NSString stringWithFormat:@"qperf unpresented n=%ld", n]);
     }];
     if (captured < capture_max) { captured++; capture(cb, drawable, n); }
+}
+
+/// A frame presented in a Core Animation transaction (GPUI's first frame of a window, and frames while
+/// it resizes: `draw_in_transaction`) goes by `[drawable present]` after its command buffer was
+/// committed, not by presentDrawable:. Logged as a commit too (no `done`: its time on the display is
+/// the presented handler's). presentDrawable: presents by the same method later: those are skipped.
+static void hook_drawable_present(void) {
+    Class cls = NSClassFromString(@"CAMetalDrawable");
+    SEL sel = @selector(present);
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    if (!m) return;
+    typedef void (*Fn)(id, SEL);
+    Fn orig = (Fn)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id<CAMetalDrawable> self) {
+        if ([NSThread isMainThread] && !objc_getAssociatedObject(self, &presented_key)) {
+            objc_setAssociatedObject(self, &presented_key, @YES, OBJC_ASSOCIATION_RETAIN);
+            long n = ++frames;
+            double now = mach_s(), work = (now - MAX(last_wake, last_commit)) * 1e3;
+            last_commit = now;
+            emit([NSString stringWithFormat:@"qperf commit n=%ld t=%.2f w=%lu h=%lu layer=%p work=%.3f tx=1", n, rel(now), (unsigned long)self.texture.width, (unsigned long)self.texture.height, self.layer, work]);
+            [self addPresentedHandler:^(id<MTLDrawable> d) {
+                double p = d.presentedTime;
+                emit(p > 0 ? [NSString stringWithFormat:@"qperf presented n=%ld t=%.2f", n, rel(p)]
+                           : [NSString stringWithFormat:@"qperf unpresented n=%ld", n]);
+            }];
+            if (captured < capture_max) {
+                // read back on a queue of its own once the frame's own command buffer is done
+                static id<MTLCommandQueue> q;
+                if (!q) q = [self.texture.device newCommandQueue];
+                [last_main_commit waitUntilCompleted];
+                id<MTLCommandBuffer> c = [q commandBuffer];
+                captured++; capture(c, self, n);
+                [c commit];
+            }
+        }
+        orig(self, sel);
+    }));
 }
 
 /// GPUI paces frames with an NSView's CADisplayLink (macOS 14+): the target it hands the view is
@@ -178,6 +218,17 @@ static void hook_command_buffer(Class cls) {
         orig(self, sel, drawable);
     });
     class_replaceMethod(cls, sel, imp, method_getTypeEncoding(m));
+    // The last command buffer the main thread committed: a frame presented in a transaction is read
+    // back once it has finished (hook_drawable_present).
+    SEL csel = @selector(commit);
+    Method cm = class_getInstanceMethod(cls, csel);
+    if (!cm) return;
+    typedef void (*CFn)(id, SEL);
+    CFn corig = (CFn)method_getImplementation(cm);
+    class_replaceMethod(cls, csel, imp_implementationWithBlock(^(id self) {
+        if ([NSThread isMainThread]) last_main_commit = self;
+        corig(self, csel);
+    }), method_getTypeEncoding(cm));
 }
 
 /// QPERF_ALLOCS: logs every texture and buffer of 1 MB or more the app makes on its Metal device,
@@ -692,7 +743,7 @@ __attribute__((constructor)) static void qperf_init(void) {
     // QPERF_FRAMES=0: no frame hooks (idle_compare.py's CPU numbers: other apps draw in processes
     // nothing is injected into, so the measured app carries none of qperf's per-frame work either).
     BOOL frame_hooks = env_num("QPERF_FRAMES", 1) != 0;
-    if (frame_hooks) hook_layer();
+    if (frame_hooks) { hook_layer(); hook_drawable_present(); }
     pinning = getenv("QPERF_FRONT") != NULL;
     if (pinning) { hook_frames(); hook_activation(); }
     hook_order();

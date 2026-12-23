@@ -45,6 +45,10 @@ impl Workspace {
                 fp.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 fp.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
+            SortAct::NewFirst(first) => {
+                self.folder_page.update(cx, |p, _| p.new_first = first);
+                self.save_page_view(cx);
+            }
             SortAct::FoldersFirst => {
                 // the hand order has no groups; a folder sorted on its own under 手动排序 does
                 if self.level_order(self.folder_current.as_deref(), cx).field == crate::folder_page::PageSort::Manual { return }
@@ -60,8 +64,24 @@ impl Workspace {
                 self.save_page_view(cx);
             }
             SortAct::CloseView => self.folder_page.update(cx, |p, _| p.view_menu = false),
+            SortAct::CloseSortMenu => self.folder_page.update(cx, |p, _| p.sort_menu = None),
+            SortAct::FollowGlobal(folders) => {
+                self.folder_page.update(cx, |p, _| { p.sort_menu = None; for f in &folders { p.set_override(f, None); } });
+                self.save_page_view(cx);
+            }
         }
         cx.notify();
+    }
+
+    /// The sidebar header's 排序 menu, hung off its button, when open (`FolderPage::global_sort_menu`).
+    /// A pick shuts it (shadcn's DropdownMenu).
+    pub(crate) fn sidebar_sort_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = self.folder_page.read(cx).sort_menu?;
+        let to = self.sort_to(cx);
+        let shut: OnSort = { let to = to.clone(); Rc::new(move |a, window, cx| { let close = !matches!(a, SortAct::CloseSortMenu); to(a, window, cx); if close { to(SortAct::CloseSortMenu, window, cx); } }) };
+        let menu = self.folder_page.read(cx).global_sort_menu(&self.entries, &shut);
+        let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner)))).with_priority(crate::design::layer::MENU).into_any_element())
     }
 
     /// The folder whose sort a phone's 排序 row opens in a sheet: the row menu's, else the open folder's.

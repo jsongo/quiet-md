@@ -34,7 +34,9 @@ fn a_save_that_changed_nothing_leaves_the_head_file_alone() {
     o.note(["a.md"]).unwrap();
     o.commit_pending(&|_| "".into(), 1000).unwrap().unwrap();
     let head = o.head_path("a");
-    let ino = std::fs::metadata(&head).unwrap().ino();
+    // note and commit_pending both replace the file. Keep the old inode alive so the second rename cannot reuse it.
+    let original = std::fs::File::open(&head).unwrap();
+    let ino = original.metadata().unwrap().ino();
     // Recorded again as it was: nothing new.
     assert_eq!(o.record(&[("a.md".into(), Some(b"one".to_vec()))], &|_| "".into(), 2000).unwrap(), None);
     assert_eq!(std::fs::metadata(&head).unwrap().ino(), ino, "the head file was written over");

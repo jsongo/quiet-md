@@ -248,7 +248,7 @@ impl Sidebar {
     /// receiving folder's wash by `dt`, and lays out what is drawn this frame: `width` the rows'
     /// width, `renaming` the row whose name is being edited, `viewport_h` the window's height, `batch`
     /// the rows checked.
-    pub(crate) fn step(&mut self, rows: Rc<Vec<Row>>, width: f32, renaming: Option<String>, viewport_h: f32, dt: f32, batch: Option<&[String]>) -> Laid {
+    pub(crate) fn step(&mut self, rows: Rc<Vec<Row>>, width: f32, renaming: Option<String>, viewport_h: f32, dt: f32, batch: Option<&rustc_hash::FxHashSet<String>>) -> Laid {
         let takers: Vec<String> = rows.iter().filter(|r| self.drop_target(&r.entry.id)).map(|r| r.entry.id.clone()).collect();
         let g = group_gaps(&rows);
         let active = self.drag.active.as_ref().filter(|d| d.started);

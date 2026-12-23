@@ -100,6 +100,7 @@
 //! - f7bf7661 7edc8cdb e0575545 8c22199c not ours: search hits, the drop zone, a corner mask's speed, a test's path
 
 use gpui::*;
+use std::prelude::v1::test;
 use std::ops::Range;
 
 /// A single-line text field in a headless window of its own, focused.
@@ -1137,7 +1138,7 @@ impl Render for TipHost {
     }
 }
 
-pub(crate) struct OurTooltip { cx: VisualTestContext, at: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>> }
+pub(crate) struct OurTooltip { host: Entity<TipHost>, cx: VisualTestContext, at: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>> }
 impl TooltipDriver for OurTooltip {
     fn open(cx: &mut TestAppContext, p: Point<Pixels>) -> Self {
         let at = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -1147,7 +1148,7 @@ impl TooltipDriver for OurTooltip {
         let host = v.read_with(&vcx, |h, _| h.2.clone());
         vcx.update(|window, cx| window.focus(&host, cx));
         vcx.run_until_parked();
-        let mut t = OurTooltip { cx: vcx, at };
+        let mut t = OurTooltip { host: v, cx: vcx, at };
         t.rest(16);
         t
     }
@@ -1165,6 +1166,23 @@ impl TooltipDriver for OurTooltip {
 }
 
 tooltip_contract!(tooltip_ours, super::OurTooltip);
+
+/// Folder cards lift their buttons while the pointer is still over them.
+#[gpui::test]
+fn tooltip_leaves_a_moving_trigger(cx: &mut TestAppContext) {
+    let mut t = OurTooltip::open(cx, point(px(40.), px(40.)));
+    let b = t.trigger();
+    t.move_to(b.center());
+    t.rest(50);
+    assert!(t.shown());
+    t.host.update(&mut t.cx, |h, cx| { h.0.y -= px(5.); cx.notify(); });
+    t.rest(50);
+    assert_eq!(t.trigger().top(), b.top() - px(5.));
+    assert!(t.shown());
+    t.move_to(b.bottom_right() + point(px(50.), px(50.)));
+    t.rest(16);
+    assert!(!t.shown(), "leaving the lifted button dismisses its tooltip");
+}
 
 // ---- buttons ----
 

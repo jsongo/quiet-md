@@ -7,6 +7,8 @@ deterministic; the runner copies a template per version and run, never opening i
 empty       an empty folder: the first launch puts the bundled guides in it
 notes-1k    1,000 Markdown notes in nested folders (gen_library.py --vault 1000)
 notes-10k   10,000 Markdown notes in nested folders (gen_library.py --vault 10000)
+md-500      a usual library: 500 Markdown notes in three levels of folders, most a page or two, a tenth
+            long (10-60 KB), 24 photo-sized pictures that 40 of them show (launch-md500)
 flat-10k    one folder of 10,000 short notes: the folder page and sidebar list test
 blank       a library with nothing in it (the harness's preferences make it a library already: no guides)
 guides      the bundled guides (shared-mock/library), as a new user has them
@@ -94,6 +96,50 @@ def flat(out, n):
             f.write(f"# Note {i + 1:05d}\n\n{paragraph(R, R.random() < .3)}\n")
 
 
+def png(path, w, h, seed):
+    """A w×h RGB PNG of soft noise over a gradient: about what a screenshot or a photo weighs."""
+    import struct, zlib
+    R = random.Random(seed)
+    rows = bytearray()
+    a, b = [R.randrange(256) for _ in range(3)], [R.randrange(256) for _ in range(3)]
+    for y in range(h):
+        rows.append(0)
+        line = bytes((a[c] * (h - y) + b[c] * y) // h for c in range(3)) * w
+        noise = R.randbytes(w * 3)
+        rows += bytes((p + (n & 31)) & 255 for p, n in zip(line, noise))
+    chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xffffffff)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+
+
+def md500(out):
+    R = random.Random(500)
+    tops = ["Work", "Projects", "Personal", "Reading", "Journal", "工作笔记", "学习"]
+    folders = [""]
+    for t in tops:
+        folders.append(t)
+        for s in R.sample(["2024", "2025", "Ideas", "Meetings", "Drafts", "Archive", "读书", "周报", "Clients"], R.randint(2, 4)):
+            folders.append(f"{t}/{s}")
+            if R.random() < 0.3: folders.append(f"{t}/{s}/{R.choice(['Q1', 'Q2', 'Old', '素材'])}")
+    for f in folders: os.makedirs(os.path.join(out, f), exist_ok=True)
+    os.makedirs(os.path.join(out, "assets"))
+    pics = [f"assets/{'IMG' if k % 2 else 'Screenshot'}-{k:02d}.png" for k in range(24)]
+    for k, p in enumerate(pics): png(os.path.join(out, p), R.choice([800, 1200, 1600]), R.choice([600, 900]), k)
+    shown = set(R.sample(range(500), 40))
+    for i in range(500):
+        folder = R.choice(folders)
+        size = R.randint(10_000, 60_000) if R.random() < 0.1 else int(R.lognormvariate(7.4, 0.8))  # a median of about 1.6 KB
+        title = (sentence(R, 1, 4).rstrip(".;?!") if R.random() < 0.7 else cjk(R, 3, 10).rstrip("。")) + f" {i}"
+        body, n, k = [f"# {title}"], 0, 1
+        while n < size:
+            b = block(R, k); body.append(b); n += len(b.encode()); k += 1
+        if i in shown:
+            rel = os.path.relpath(os.path.join(out, R.choice(pics)), os.path.join(out, folder))
+            body.insert(R.randint(1, len(body)), f"![]({rel})")
+        with open(os.path.join(out, folder, title.replace("/", " ") + ".md"), "w") as f:
+            f.write("\n\n".join(body) + "\n")
+
+
 def make(root, name):
     final = os.path.join(root, name)
     if os.path.exists(final):
@@ -108,6 +154,8 @@ def make(root, name):
         subprocess.run([sys.executable, os.path.join(HERE, "..", "gen_library.py"), "--vault", name == "notes-1k" and "1000" or "10000", out], check=True)
     elif name == "flat-10k":
         flat(out, 10000)
+    elif name == "md-500":
+        md500(out)
     elif name == "normal":
         markdown(os.path.join(out, "Normal.md"), 20_000, 3000)
     elif name == "flat-15k":
@@ -163,7 +211,7 @@ def make(root, name):
     print(f"made {final}")
 
 
-ALL = ["empty", "blank", "guides", "photos", "gallery", "long", "mermaid", "notes-1k", "notes-10k", "flat-10k", "flat-15k", "normal", "md-50mb", "md-100mb"]
+ALL = ["empty", "blank", "guides", "md-500", "photos", "gallery", "long", "mermaid", "notes-1k", "notes-10k", "flat-10k", "flat-15k", "normal", "md-50mb", "md-100mb"]
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
