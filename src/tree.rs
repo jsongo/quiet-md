@@ -103,7 +103,7 @@ impl<'a> Tree<'a> {
         // document, a page inside as one, and a page is counted once, in the folder it sits in.
         // The tree is rebuilt whenever the rows are, so this never walks a subtree per row.
         let mut counts: rustc_hash::FxHashMap<&'a str, usize> = Default::default();
-        let mut walked: HashSet<&'a str> = Default::default();
+        let mut walked: rustc_hash::FxHashSet<&'a str> = Default::default();
         let mut stack: Vec<(&'a str, bool)> = fids.iter().map(|id| (*id, false)).collect();
         while let Some((id, done)) = stack.pop() {
             if done {
@@ -121,8 +121,9 @@ impl<'a> Tree<'a> {
         Tree { roots, kids, notes, counts }
     }
 
-    /// How many documents folder `id` holds under it (itself not among them), as `docs_inside`
-    /// counts them — worked out for every folder when the tree was built.
+    /// How many documents folder `id` holds under it, as `docs_inside` counts them — and a folder
+    /// with a 正文 is that document too, so there it is one more. Worked out for every folder when
+    /// the tree was built.
     pub fn notes_under(&self, id: &str) -> usize { self.counts.get(id).copied().unwrap_or(0) }
 
     pub fn children(&self, id: Option<&str>) -> &[&'a Entry] {

@@ -5,7 +5,8 @@ use crate::app::Workspace; use crate::shell::{RowMenu, View};
 use crate::l10n::display_title;
 use crate::store::Entry;
 use crate::theme::{self, Theme};
-use crate::design::{Button, ButtonSize, Pointer, color, icon};
+use crate::design::{Button, ButtonSize, Pointer, icon};
+use crate::sidebar_drag::counter;
 use crate::ui::{TipExt, ui_text};
 use crate::sidebar_tree::footer::{Foot, FootAct, HeadAct, OnFoot, OnHead, foot, section};
 use crate::sidebar_tree::row_menu::OnBatch;
@@ -696,8 +697,9 @@ impl Workspace {
             }))
             .child(title)
             // a folder's documents under it, 子文件夹里的也算, 一篇只算一次: always there, as the 标签 tree's are,
-            // and standing left of the row's buttons, which the name used to give way to
-            .children(folder.then(|| counter(notes).ml(px(2.)).mr(px(give))))
+            // and standing left of the row's buttons, which the name used to give way to. Not on a
+            // pinned row: it is a shortcut, and the tree's rows are not at hand to count it there.
+            .children((folder && key == "doc").then(|| counter(notes).ml(px(2.)).mr(px(give))))
             // edits from another device wait for a pick here (设置 › 同步 › 待确认的改动): the sync status's warning dot
             // on the folders on the way too, and the top-level folder's heading, so one deep in a folded folder shows
             .children((crate::cloud::Cloud::any_conflict(cx) && if heading { crate::shared_store::top_of_row(&e.id).and_then(|k| self.store.top_path(k)).is_some_and(|d| crate::cloud::Cloud::conflict_under(&d, cx)) }
@@ -720,7 +722,4 @@ impl Workspace {
             .when(!renaming && key != "doc" && batch.is_none(), |d| d.child(self.more_button(e, key, cx)))
     }
 }
-
-/// A number at the end of a row: the 标签 tree's pages under a tag, a folder's documents under it.
-fn counter(n: usize) -> Div { div().flex_none().text_size(px(12.)).text_color(color::muted_foreground()).child(n.to_string()) }
 

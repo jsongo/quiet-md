@@ -152,7 +152,7 @@ impl Workspace {
         let lines = canvas(|_, _, _| {}, move |b, _, window, _| paper.paint(b.origin, Face::Sketch, window)).absolute().inset_0();
         // A folder or a list row: its face as the sidebar draws it, on a lifted card.
         let face = chip.then(|| div().size_full().flex().items_center().pr(px(10.)).rounded(px(10.)).bg(theme::raised(Theme::bg_body())).text_color(Theme::text())
-            .child(crate::sidebar_drag::row_face(&e).pl(px(10.))));
+            .child(crate::sidebar_drag::row_face(&e, None).pl(px(10.))));
         let ws = cx.entity();
         let held = canvas(|_, _, _| {}, move |_, _, window, _| {
             window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {

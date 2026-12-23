@@ -29,8 +29,8 @@ pub(crate) struct Laid {
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     measured: Rc<std::cell::Cell<Pixels>>,
     scroll: ScrollHandle,
-    leaving: Vec<(Rc<Entry>, [f32; 3], f32)>,
-    closing: Vec<(Rc<Entry>, [f32; 3], (f32, f32), f32)>,
+    leaving: Vec<(Rc<Entry>, usize, [f32; 3], f32)>,
+    closing: Vec<(Rc<Entry>, usize, [f32; 3], (f32, f32), f32)>,
     zone: Option<([f32; 4], f32)>,
     dwell: Option<([f32; 3], f32)>,
     pill: Option<([f32; 3], f32, Option<(f32, f32)>)>,
@@ -552,8 +552,8 @@ impl Sidebar {
 
 
         let height = ((rows.len() + usize::from(slot.is_some())) as f32 * PITCH + g[rows.len()] + extra).max(0.);
-        let leaving = fd.leaving.values().map(|l| (l.row.entry.clone(), l.pos.p, l.alpha.unit())).collect();
-        let closing = closing.into_iter().filter(|(_, [_, y, _], band, _)| band.1 - band.0 >= 0.5 && on_screen(*y)).map(|(r, p, band, a)| (r.entry, p, band, a)).collect();
+        let leaving = fd.leaving.values().map(|l| (l.row.entry.clone(), l.row.notes, l.pos.p, l.alpha.unit())).collect();
+        let closing = closing.into_iter().filter(|(_, [_, y, _], band, _)| band.1 - band.0 >= 0.5 && on_screen(*y)).map(|(r, p, band, a)| (r.entry, r.notes, p, band, a)).collect();
         let zone = fd.zone.as_ref().map(|(s, a)| (s.p, a.unit()));
         // Pressure building on a closed folder: a wash sweeps across it until it opens.
         let dwell = dwell.as_ref().and_then(|(id, t)| position(id.as_str()).map(|i| (drawn[i], 1. - (1. - t) * (1. - t))));
@@ -604,13 +604,13 @@ pub(crate) fn rows_view(laid: Laid, mut face: impl FnMut(&Row) -> AnyElement, si
     };
     let mut container = div().relative().w_full().h(px(laid.height))
         .child({ let (b, offset, list) = (laid.bounds, laid.measured, laid.scroll); canvas(move |bounds, _, _| { b.set(Some(bounds)); offset.set(list.offset().y); }, |_, _, _, _| {}).absolute().inset_0() });
-    for (e, [x, y, w], a) in &laid.leaving {
+    for (e, notes, [x, y, w], a) in &laid.leaving {
         container = container.child(div().absolute().left(px(*x)).top(px(*y)).w(px(*w)).opacity(*a)
-            .text_color(Theme::sidebar_text()).child(row_face(e)));
+            .text_color(Theme::sidebar_text()).child(row_face(e, Some(*notes))));
     }
-    for (e, [x, y, w], band, a) in &laid.closing {
+    for (e, notes, [x, y, w], band, a) in &laid.closing {
         let el = div().id(SharedString::from(format!("fclose-{}", e.id))).h(row_h).opacity(*a).text_color(Theme::sidebar_text())
-            .child(row_face(e));
+            .child(row_face(e, Some(*notes)));
         container = container.child(clipped(el, *x, *y - 4. * (1. - a), *w, Some(*band)));
     }
     if let Some(([x, y, w, h], a)) = laid.zone {
