@@ -273,7 +273,7 @@ impl Workspace {
                 .when(!selected, |s| s.hover(|h| h.bg(Theme::sidebar_hover())))
                 .child(arrow)
                 .child(div().flex_1().min_w_0().text_size(px(theme::ui_font())).text_color(Theme::text()).truncate().child(format!("#{}", node.name)))
-                .child(div().text_size(px(11.)).text_color(Theme::text_caption()).child(node.total_count.to_string()))
+                .child(counter(node.total_count))
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.selected_tag = if w.selected_tag.as_deref() == Some(path_select.as_str()) { None } else { Some(path_select.clone()) };
                     cx.notify();
