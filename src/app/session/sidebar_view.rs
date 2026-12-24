@@ -1,19 +1,18 @@
 //! The sidebar as the window draws it: its header, 置顶, the tree, the changelog card and the foot,
 //! and each row's face (`doc_row`) built from the window's state: its name or the rename field, its
 //! icon, the cloud's marks, its checkbox in 批量操作, its "…" and "+".
-use crate::app::Workspace; use crate::shell::{OpenIn, RowMenu, View};
+use crate::app::Workspace; use crate::shell::{RowMenu, View};
 use crate::l10n::display_title;
 use crate::store::Entry;
 use crate::theme::{self, Theme};
-use crate::design::{Button, ButtonSize, Pointer, color, icon, scroll};
+use crate::design::{Button, ButtonSize, Pointer, icon};
+use crate::sidebar_drag::counter;
 use crate::ui::{TipExt, ui_text};
 use crate::sidebar_tree::footer::{Foot, FootAct, HeadAct, OnFoot, OnHead, foot, section};
 use crate::sidebar_tree::row_menu::OnBatch;
 use gpui::{prelude::FluentBuilder, *};
 use std::rc::Rc;
 use crate::sidebar::{Check, DOC_ROW_H, GROUP_GAP, INDENT, ROW_GAP, ROW_H, ROW_ICON, ROW_ITEMS, ROW_DIVIDERS, ROW_R, SB_X, SECTION_TOP, checkbox, row_menu_height};
-use crate::input::{TextField, TextFieldEvent};
-use crate::browse_index::BrowseRow;
 
 /// The sidebar header's 排序 button's slot in `more_bounds`.
 const SORT_SLOT: &str = "sidebar-sort";
@@ -60,22 +59,9 @@ impl Workspace {
         // Not in a phone's drawer: folders aren't added there.
         let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
-        let desktop = !self.drawer(window) && !crate::platform::web_client() && !crate::cloud::sync_first();
-        let browsing = desktop && self.browse_open && !self.batch.read(cx).on();
-        let browse = (desktop && !self.batch.read(cx).on()).then(|| {
-            let tip = if browsing { crate::l10n::tr("返回文档树", "Back to document tree") } else { crate::l10n::tr("标签", "Tags") };
-            crate::ui::header_icon("browse-toggle", "view-list").selected(browsing).tip(tip, None)
-                .on_click(cx.listener(|w, _, window, cx| {
-                    w.browse_open = !w.browse_open;
-                    // The tabs and this toggle are two ways into the lists: the browse list shows over the folders.
-                    if w.browse_open { w.sidebar_tab = crate::app::SidebarTab::Folders; w.browse.show_tree(); }
-                    window.focus(&w.focus, cx);
-                    cx.notify();
-                }))
-        });
-        // 排序 beside them: the global order (显示 › 排序 on a top-level folder's page, one setting). Not in a phone's drawer.
+        // 排序 beside it: the global order (显示 › 排序 on a top-level folder's page, one setting). Not in a phone's drawer.
         let sort = (!self.drawer(window)).then(|| self.sidebar_sort_button(cx));
-        let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add).children(browse)), cx);
+        let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add)), cx);
 
         // The two lists the sidebar can show, 文件夹 and 标签: a segmented row under the header.
         let tab = |id: &'static str, which: crate::app::SidebarTab, zh: &'static str, _en: &'static str| {
@@ -95,8 +81,6 @@ impl Workspace {
                 .child(crate::l10n::text(zh))
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.sidebar_tab = which;
-                    // The tabs and the browse toggle are two ways into the same two lists: one picked, the other lets go.
-                    w.browse_open = false;
                     cx.notify();
                 }))
         };
@@ -132,7 +116,7 @@ impl Workspace {
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| w.finish_pin_click(window, cx)));
                 for (e, off) in pinned.iter().zip(offsets) {
-                    let row = self.doc_row(e, "pinned", 0, false, cx).into_any_element();
+                    let row = self.doc_row(e, "pinned", 0, false, 0, cx).into_any_element();
                     rows = rows.child(self.sidebar.read(cx).drag.pins.row(&e.id, off, row));
                 }
                 // Keep the shortcuts above the main list, with room for the main rows
@@ -187,11 +171,9 @@ impl Workspace {
             .child(header)
             .children(self.sidebar_sort_menu(cx))
             .child(nav)
-            .when(!tags && !browsing, |d| d.child(fixed))
+            .when(!tags, |d| d.child(fixed))
             .child(if tags {
                 self.render_tag_tree(cx)
-            } else if browsing {
-                self.render_browse(window, cx)
             } else {
                 self.sidebar_drop_zone(div().id("doc-list")
                     .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
@@ -201,7 +183,6 @@ impl Workspace {
                         }
                     })).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sidebar.read(cx).list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.sidebar.read(cx).list_scroll, 0.)), cx).into_any_element()
             })
-
             // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
             .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
             .child(foot)
@@ -511,7 +492,7 @@ impl Workspace {
             }))
     }
 
-    pub(crate) fn doc_row(&self, e: &Entry, key: &str, depth: usize, _kids: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn doc_row(&self, e: &Entry, key: &str, depth: usize, _kids: bool, notes: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let drop_target = self.folder_drop_target(&e.id, cx);
         // 我的文档 rows float their buttons over the row's right end instead of reserving
         // the room: at rest the name runs to the edge, and it gives way as they fade in.
@@ -520,6 +501,11 @@ impl Workspace {
         // side feature rather than the habit for making pages.
         let note = e.note.as_deref();
         let folder = e.meta.folder.is_some() && note.is_none();
+        // A library's first-level folder called archived wears the bin, whatever its case: a
+        // place things go to be out of the way. Not by `depth` (the row's is always 0), but by
+        // its parent being the top-level folder's row.
+        let archived = folder && key == "doc" && e.title.eq_ignore_ascii_case("archived")
+            && e.meta.parent.as_deref().and_then(crate::shared_store::top_of_row).is_some();
         // A top-level folder's row is a group heading (VS Code's roots of a multi-folder workspace):
         // no folder glyph, its chevron always shown, its name as the sidebar's headings are set.
         let heading = key == "doc" && crate::shared_store::top_of_row(&e.id).is_some();
@@ -580,7 +566,8 @@ impl Workspace {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .mr(px(give))
+                // a folder's count stands after the name and gives way to the buttons itself
+                .mr(px(if folder { 0. } else { give }))
                 .text_color(if heading { Theme::sidebar_section() } else if drop_target || selected { Theme::sidebar_text_on() } else { Theme::sidebar_text() })
                 .when(heading, |d| d.font_weight(FontWeight::SEMIBOLD))
                 // 在文件夹内置顶 (#735): a small pin after the name, in the tree (置顶's own list has none)
@@ -611,7 +598,7 @@ impl Workspace {
                 .when(coming, |d| d.opacity(0.35 + 0.5 * crate::cloud::ui::mobile::shimmer(0.))
                     .child(canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame()).absolute().size_0()))
                 .child(ui_text(display_title(&e.title)).strut());
-            div().flex_1().min_w_0().mr(px(give)).flex().items_center()
+            div().flex_1().min_w_0().flex().items_center()
                 .child(match sync_tip { Some(t) => name.id(SharedString::from(format!("sync-name-{}", e.id))).tip(&t, None).into_any_element(), None => name.into_any_element() })
                 // Others of the same name (several `Notes`): where each is, faint, after the name (#561).
                 .children(crate::shared_store::top_of_row(&e.id).and_then(|k| self.store.top_hint(k)).map(|hint| div().pl(px(6.)).min_w_0().flex_shrink(2.).text_size(px(theme::ui_font() - 1.)).line_height(px(DOC_ROW_H))
@@ -686,8 +673,8 @@ impl Workspace {
                         let o = if drop_target || !toggle { 0. } else if key == "doc" { self.sidebar.read(cx).drag.open_icon(&e.id, open) } else if open { 1. } else { 0. };
                         let face = |name: &'static str, a: f32| div().absolute().inset_0().flex().items_center().justify_center().opacity((1. - chevron) * a)
                             .child(icon(name, ROW_ICON, Theme::icon()).with_transformation(Transformation::scale(size(s, s))));
-                        d.when(o < 0.995, |d| d.child(face(if drop_target { "folder-input" } else { "folder" }, 1. - o)))
-                            .when(o > 0.005, |d| d.child(face("folder-open", o)))
+                        d.when(o < 0.995, |d| d.child(face(if drop_target { "folder-input" } else if archived { "bin" } else { "folder" }, 1. - o)))
+                            .when(o > 0.005, |d| d.child(face(if archived { "bin" } else { "folder-open" }, o)))
                         .when(chevron > 0.005, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(chevron)
                             .child(icon("disclosure", ROW_ICON, Theme::icon())
                                 .with_transformation(Transformation::rotate(radians(if open { std::f32::consts::FRAC_PI_2 } else { 0. }))))))
@@ -709,6 +696,10 @@ impl Workspace {
                 })
             }))
             .child(title)
+            // a folder's documents under it, 子文件夹里的也算, 一篇只算一次: always there, as the 标签 tree's are,
+            // and standing left of the row's buttons, which the name used to give way to. Not on a
+            // pinned row: it is a shortcut, and the tree's rows are not at hand to count it there.
+            .children((folder && key == "doc").then(|| counter(notes).ml(px(2.)).mr(px(give))))
             // edits from another device wait for a pick here (设置 › 同步 › 待确认的改动): the sync status's warning dot
             // on the folders on the way too, and the top-level folder's heading, so one deep in a folded folder shows
             .children((crate::cloud::Cloud::any_conflict(cx) && if heading { crate::shared_store::top_of_row(&e.id).and_then(|k| self.store.top_path(k)).is_some_and(|d| crate::cloud::Cloud::conflict_under(&d, cx)) }
@@ -730,187 +721,5 @@ impl Workspace {
             .children(strip)
             .when(!renaming && key != "doc" && batch.is_none(), |d| d.child(self.more_button(e, key, cx)))
     }
-
-    pub(crate) fn render_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let b = &mut self.browse;
-        b.refresh(&self.entries);
-        let panel = div().flex_1().min_h_0().flex().flex_col().overflow_hidden().gap(px(4.)).text_size(px(13.)).text_color(Theme::sidebar_text());
-        let pane = &mut b.tags;
-        if let Some((id, path)) = pane.selected.as_ref().and_then(|id| b.index.path(id).map(|path| (id, path))) {
-            let count = b.index.notes(id).len();
-            let summary = pane.summary;
-            let mut style = div().flex().gap(px(2.));
-            for (show, label) in [(false, crate::l10n::tr("紧凑", "Compact")), (true, crate::l10n::tr("摘要", "Summary"))] {
-                style = style.child(tab(("browse-style", usize::from(show)), label, show == summary)
-                    .on_click(cx.listener(move |w, _, _, cx| {
-                        let pane = &mut w.browse.tags;
-                        if pane.summary == show { return }
-                        let y = -f32::from(pane.notes.0.borrow().base_handle.offset().y);
-                        let first = (y / (note_height(pane.summary) + ROW_GAP)) as usize;
-                        pane.notes.scroll_to_item_strict(first, ScrollStrategy::Top);
-                        pane.summary = show;
-                        cx.notify();
-                    })));
-            }
-            let header = div().flex_none().mx(px(SB_X)).flex().flex_col().gap(px(4.))
-                .child(div().flex().items_center().gap(px(4.))
-                    .child(action("browse-back", "arrow-left", false).tip(crate::l10n::tr("返回", "Back"), None)
-                        .on_click(cx.listener(move |w, _, _, cx| { w.browse.tags.selected = None; cx.notify(); })))
-                    .child(div().id("browse-path").flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).tip(path, None).child(ui_text(path.to_owned())))
-                    .child(counter(count))).child(style);
-            return panel.child(header).child(list("browse-notes", count, &pane.notes, cx.processor(move |w, range: std::ops::Range<usize>, _, cx| {
-                let b = &w.browse;
-                let pane = &b.tags;
-                let Some(id) = &pane.selected else { return Vec::new() };
-                let ids = b.index.notes(id);
-                range.filter_map(|i| {
-                    let e = w.entries.get(*b.positions.get(ids.get(i)?)?)?;
-                    let active = w.view == View::Doc && w.current.as_deref() == Some(e.id.as_str());
-                    Some(note(e, active, summary, cx))
-                }).collect()
-            }))).into_any_element();
-        }
-        pane.selected = None;
-        let mut search_row = None;
-        let (field, _) = b.search.get_or_insert_with(|| {
-            let field = cx.new(|cx| TextField::new("搜索", cx));
-            let sub = cx.subscribe_in(&field, window, |w, field, event: &TextFieldEvent, window, cx| {
-                match event {
-                    TextFieldEvent::Changed => (),
-                    TextFieldEvent::Cancel if field.read(cx).text.is_empty() => { w.browse.search_open = false; window.focus(&w.focus, cx); cx.notify(); return }
-                    TextFieldEvent::Cancel => field.update(cx, |f, cx| f.set_text("", cx)),
-                    _ => return,
-                }
-                w.browse.tags.rows = None;
-                w.browse.tags.results = UniformListScrollHandle::new();
-                cx.notify();
-            });
-            (field, sub)
-        });
-        let query = field.read(cx).query().trim().trim_start_matches('#').to_owned();
-        let searching = !query.is_empty();
-        let tools = div().flex_none().mx(px(SB_X)).flex().items_center().gap(px(2.))
-                .child(div().flex_1().pl(px(8.)).font_weight(FontWeight::SEMIBOLD).child(ui_text(crate::l10n::tr("标签", "Tags"))))
-            .child(action("browse-search", "search", b.search_open).tip(crate::l10n::tr("搜索", "Search"), None)
-                .on_click(cx.listener(|w, _, window, cx| {
-                    let b = &mut w.browse;
-                    b.search_open = !b.search_open;
-                    if let Some((field, _)) = &b.search {
-                        if b.search_open { window.focus(&field.focus_handle(cx), cx); }
-                        else {
-                            field.update(cx, |f, cx| f.set_text("", cx));
-                            b.tags.rows = None;
-                            window.focus(&w.focus, cx);
-                        }
-                    }
-                    cx.notify();
-                })))
-            .child(action("browse-properties", "view-settings", b.properties_only).tip(crate::l10n::tr("只看属性标签", "Property tags only"), None)
-                .on_click(cx.listener(|w, _, _, cx| {
-                    w.browse.properties_only = !w.browse.properties_only;
-                    w.browse.generation = None;
-                    cx.notify();
-                })));
-        if b.search_open {
-            search_row = Some(div().flex_none().mx(px(SB_X)).h(px(ROW_H)).rounded(px(ROW_R)).bg(Theme::sidebar_selected())
-                .flex().items_center().pl(px(8.)).child(div().flex_1().min_w_0().flex().child(field.clone()))
-                .child(action("browse-clear", "x", false).tip(crate::l10n::tr("清除", "Clear"), None)
-                    .on_click(cx.listener(|w, _, window, cx| {
-                        if let Some((field, _)) = &w.browse.search {
-                            field.update(cx, |f, cx| f.set_text("", cx));
-                        }
-                        w.browse.search_open = false;
-                        w.browse.tags.rows = None;
-                        window.focus(&w.focus, cx);
-                        cx.notify();
-                    }))));
-        }
-        let panel = panel.child(tools).children(search_row);
-        let count = pane.rows.get_or_insert_with(|| b.index.rows(&query, &pane.expanded)).len();
-        let scroll = if searching { &pane.results } else { &pane.tree };
-        panel.child(list("browse-tree", count, scroll, cx.processor(move |w, range: std::ops::Range<usize>, _, cx| {
-            let pane = &mut w.browse.tags;
-            let Some(rows) = &pane.rows else { return Vec::new() };
-            range.filter_map(|i| rows.get(i)).map(|row| node(row, searching, pane.expanded.contains(&row.id), cx)).collect()
-        }))).into_any_element()
-    }
 }
 
-fn tab(id: (&'static str, usize), label: &'static str, active: bool) -> Stateful<Div> {
-    div().id(id).flex().min_w_0().items_center().h(px(ROW_H)).px(px(8.)).rounded(px(ROW_R)).cursor_control()
-        .text_color(Theme::text_caption()).hover(|s| s.bg(Theme::sidebar_hover()))
-        .when(active, |d| d.text_color(Theme::sidebar_text_on()).font_weight(FontWeight::SEMIBOLD).bg(Theme::sidebar_selected()))
-        .child(div().truncate().child(ui_text(label)))
-}
-
-fn action(id: &'static str, glyph: &'static str, active: bool) -> Stateful<Div> {
-    div().id(id).flex_none().size(px(ROW_H)).flex().items_center().justify_center().rounded(px(ROW_R)).cursor_control()
-        .hover(|s| s.bg(Theme::sidebar_hover())).when(active, |d| d.bg(Theme::sidebar_selected()))
-        .child(icon(glyph, 15., if active { Theme::link() } else { Theme::sidebar_text() }))
-}
-
-fn list(key: &'static str, count: usize, handle: &UniformListScrollHandle,
-    rows: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) -> Vec<Div> + 'static) -> Div {
-    let area = div().relative().flex_1().min_h_0().flex().flex_col();
-    if count == 0 { return area.items_center().pt(px(16.)).text_color(color::muted_foreground()).child(crate::l10n::tr("无结果", "No results")) }
-    area.child(uniform_list(key, count, rows).flex_1().min_h_0().track_scroll(handle))
-        .child(scroll::bar(key, &handle.0.borrow().base_handle, 0.))
-}
-
-fn counter(n: usize) -> Div { div().flex_none().text_size(px(12.)).text_color(color::muted_foreground()).child(n.to_string()) }
-
-fn slot(row: Stateful<Div>, h: f32) -> Div {
-    div().w_full().h(px(h + ROW_GAP)).px(px(SB_X)).child(row.h(px(h)).w_full().flex().items_center().rounded(px(ROW_R)).pr(px(8.)))
-}
-
-fn node(row: &BrowseRow, searching: bool, expanded: bool, cx: &mut Context<Workspace>) -> Div {
-    let id = row.id.clone();
-    let mut line = div().id(SharedString::from(format!("browse-node-{id}"))).pl(px(row.depth.min(5) as f32 * 12.))
-        .hover(|s| s.bg(Theme::sidebar_hover()));
-    if row.has_children && !searching {
-        let key = id.clone();
-        line = line.child(div().id("browse-expand").flex_none().w(px(24.)).h_full().flex().items_center().justify_center().cursor_control()
-            .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, 12., Theme::sidebar_chevron()))
-            .on_click(cx.listener(move |w, _, _, cx| {
-                let pane = &mut w.browse.tags;
-                if !pane.expanded.remove(&key) { pane.expanded.insert(key.clone()); }
-                pane.rows = None;
-                cx.notify();
-            })));
-    } else if !searching { line = line.child(div().flex_none().w(px(24.))); }
-    let name = if searching { &row.path } else { &row.title };
-    let open = div().id("browse-select").flex_1().min_w_0().h_full().flex().items_center().gap(px(6.)).cursor_control().tip(&row.path, None)
-        .child(div().flex_none().text_color(color::muted_foreground()).child("#"))
-        .child(div().flex_1().min_w_0().truncate().child(ui_text(name.clone()))).child(counter(row.count))
-        .on_click(cx.listener(move |w, _, window, cx| {
-            let pane = &mut w.browse.tags;
-            pane.selected = Some(id.clone());
-            pane.notes = UniformListScrollHandle::new();
-            window.focus(&w.focus, cx);
-            cx.notify();
-        }));
-    slot(line.child(open), ROW_H)
-}
-
-fn note_height(summary: bool) -> f32 { ROW_H + if summary { 20. } else { 0. } }
-
-fn note(e: &crate::store::Entry, active: bool, summary: bool, cx: &mut Context<Workspace>) -> Div {
-    let id = e.id.clone();
-    let middle = id.clone();
-    let title = display_title(&e.title);
-    let mut text = div().flex_1().min_w_0().flex().flex_col().child(div().truncate().child(ui_text(title.clone())));
-    if summary {
-        let prefix: String = e.body.chars().take(256).collect();
-        let snippet = prefix.lines().map(str::trim).find(|s| !s.is_empty() && *s != title).unwrap_or_default();
-        text = text.child(div().truncate().text_size(px(12.)).text_color(color::muted_foreground()).child(ui_text(snippet.to_owned())));
-    }
-    let row = div().id(SharedString::from(format!("browse-note-{id}"))).pl(px(8.)).gap(px(6.)).cursor_control().tip(&title, None)
-        .when(active, |d| d.bg(Theme::sidebar_selected()).text_color(Theme::sidebar_text_on()))
-        .when(!active, |d| d.hover(|s| s.bg(Theme::sidebar_hover())))
-        .child(icon("doc", ROW_ICON, color::muted_foreground()).flex_none()).child(text)
-        .on_mouse_up(gpui::MouseButton::Middle, cx.listener(move |w, _, window, cx| { w.open_in(&middle, OpenIn::Behind, window, cx); }))
-        .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| {
-            if ev.modifiers().secondary(cx) { w.open_in(&id, OpenIn::Behind, window, cx); } else { w.open(&id, window, cx); }
-        }));
-    slot(row, note_height(summary))
-}

@@ -33,7 +33,8 @@ pub(crate) fn top_slot(rows: &[Row], g: &[f32], y: f32) -> usize {
 
 /// A row of the tree; its entry is shared with the cached rows (`RowCache`).
 #[derive(Clone)]
-pub(crate) struct Row { pub(crate) entry: Rc<Entry>, pub(crate) depth: usize }
+pub(crate) struct Row { pub(crate) entry: Rc<Entry>, pub(crate) depth: usize, /// A folder's documents under it (`Tree::notes_under`), shown at the row's end.
+    pub(crate) notes: usize }
 
 /// The tree's rows, kept while the entries (`key`: their `generation`), order, the
 /// folders' own sorts (`overrides`: a new map on every change) and
@@ -198,17 +199,25 @@ impl SidebarDrag {
     pub(crate) fn kick(&mut self, id: &str, v: f32) { if let Some(f) = self.fx.get_mut(id) { f.pop.v += v; self.settled = None; } }
 }
 
+/// A number at the end of a row: the 标签 tree's pages under a tag, a folder's documents under it.
+pub(crate) fn counter(n: usize) -> Div { div().flex_none().text_size(px(12.)).text_color(crate::design::color::muted_foreground()).child(n.to_string()) }
+
 /// A row's face without its controls: the drag ghost and rows on their way out. Folders keep one glyph, open or not.
-pub(crate) fn row_face(e: &Entry) -> Div {
+/// `notes` is the folder's documents under it where the caller has them (the ghost and the rows on their way out
+/// do, the pins and a folder page's card do not), and the bin a first-level `archived` folder wears stays.
+pub(crate) fn row_face(e: &Entry, notes: Option<usize>) -> Div {
+    let archived = e.meta.folder.is_some() && e.note.is_none() && e.title.eq_ignore_ascii_case("archived")
+        && e.meta.parent.as_deref().and_then(crate::shared_store::top_of_row).is_some();
     div().h(px(crate::sidebar::ROW_H)).w_full().pl(px(6.)).flex().items_center()
         .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().map(|d| match &e.icon {
-            _ if e.meta.folder.is_some() && e.note.is_none() => d.child(icon("folder", crate::sidebar::ROW_ICON, Theme::icon())),
+            _ if e.meta.folder.is_some() && e.note.is_none() => d.child(icon(if archived { "bin" } else { "folder" }, crate::sidebar::ROW_ICON, Theme::icon())),
             _ if e.meta.named_by_file() => d.child(icon(crate::search::file_glyph(&e.meta), crate::sidebar::ROW_ICON, Theme::icon())),
             Some(em) => d.text_size(px(13.)).line_height(px(20.)).child(em.clone()),
             None => d.child(icon("doc", crate::sidebar::ROW_ICON, Theme::icon())),
         }))
         .child(div().pl(px(9.)).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.))
             .child(ui_text(crate::l10n::display_title(&e.title)).strut()))
+        .children(notes.map(counter))
 }
 
 pub(crate) fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
@@ -278,7 +287,7 @@ mod tests {
     fn row(kind: &str, depth: usize) -> Row {
         let meta = crate::store::Meta { folder: (kind != "doc").then(String::new), ..Default::default() };
         let note = (kind == "page").then(|| "note".to_string());
-        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), props: None, reminders: vec![], links: vec![], note, top: String::new(), tags: vec![], aliases: vec![] }.into(), depth }
+        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), props: None, reminders: vec![], links: vec![], note, top: String::new(), tags: vec![], aliases: vec![] }.into(), depth, notes: 0 }
     }
 
     /// A top-level folder's heading lands before another's heading or after the last group, never inside one.

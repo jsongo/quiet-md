@@ -285,7 +285,7 @@ impl Workspace {
         let laid = self.sidebar.update(cx, |s, _| s.step(rows, width, renaming, viewport_h, dt, batch.as_deref()));
         if laid.moving { window.request_animation_frame(); }
         let sidebar = self.sidebar.downgrade();
-        crate::sidebar_tree::rows::rows_view(laid, |r| self.doc_row(&r.entry, "doc", 0, r.entry.meta.folder.is_some(), cx).into_any_element(), sidebar)
+        crate::sidebar_tree::rows::rows_view(laid, |r| self.doc_row(&r.entry, "doc", 0, r.entry.meta.folder.is_some(), r.notes, cx).into_any_element(), sidebar)
     }
 
     /// A click on a row. A folder's row folds or unfolds it in one click, as Obsidian's do, and
@@ -375,7 +375,7 @@ impl Workspace {
             // Lifted: a touch wider and higher than the row, with a shadow that grows in.
             layer = layer.child(div().absolute().left(px(x - 3. * l)).top(px(y - l)).w(px(width + 6. * l)).h(px(crate::sidebar::ROW_H)).pr(px(6.)).rounded(px(crate::sidebar::ROW_R))
                 .bg(theme::raised(Theme::bg_body())).shadow(faded(crate::design::shadow::toast(), l.min(1.))).flex().items_center().text_color(Theme::text())
-                .child(row_face(e).flex_1().min_w_0().pl(px(6. + 3. * l)))
+                .child(row_face(e, None).flex_1().min_w_0().pl(px(6. + 3. * l)))
                 .when(inside > 0, |g| g.child(div().flex_none().h(px(18.)).min_w(px(18.)).px(px(5.)).rounded(px(9.)).flex().items_center().justify_center()
                     .bg(Theme::sidebar_drop_slot()).text_size(px(11.)).text_color(Theme::sidebar_text()).font_weight(FontWeight::MEDIUM)
                     .opacity(a).child(inside.to_string()))));

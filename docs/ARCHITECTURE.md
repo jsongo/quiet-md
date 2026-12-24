@@ -244,7 +244,6 @@ Whiteboard and history modules in core:
 | `masonry/` | A folder page's 瀑布流: the folder's pictures (listed off the main thread, `scan.rs`) and pages in columns by each card's shape (`layout.rs`), only the cards near the view built, each riding a spring to its place; subfolders as tiles or chips above; the picture viewer that grows out of a card and back (`viewer.rs`). Each folder's view and settings are this computer's (`folder-views.json` in the settings folder) |
 | `folder_tops.rs` | The top-level folders as the sidebar draws them: a top-level folder's row menu and the sidebar and main area with none open; adding, removing and renaming them is the library session's (`app/session/top_folders.rs`) |
 | `templates.rs` | 新建 › 从模板新建 (the 新建 menu's submenu, the templates of the parent's top-level folder) and 存为模板 in the More and row menus |
-| `browse.rs` / `browse_index.rs` | Optional desktop sidebar browser. Read-only tag tree over `Entries`, independent of document tree selection and scrolling. No file enumeration or new on-disk index. |
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |
 | `theme.rs` | `craft` scale, semantic `Theme::*` colors, named display colors, type scale and note panel dimensions |
