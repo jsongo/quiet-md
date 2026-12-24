@@ -38,7 +38,18 @@ pub struct Changes {
 /// follows a change made outside.
 pub fn on_external_change(_cx: &mut App, changes: &Changes) {
     #[cfg(feature = "devtools")]
-    eprintln!("disk-poll: folders {:?}, open files {:?}, paths {:?}", changes.folders.iter().map(|f| (&f.key, f.wrote_here)).collect::<Vec<_>>(), changes.open_files, changes.paths.as_ref().map(Vec::len));
+    {
+        // Never let a logging write kill the app: a closed stderr (e.g. a launcher piping into
+        // `head`) makes `eprintln!` panic on the broken write and abort from this disk-poll hook.
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "disk-poll: folders {:?}, open files {:?}, paths {:?}",
+            changes.folders.iter().map(|f| (&f.key, f.wrote_here)).collect::<Vec<_>>(),
+            changes.open_files,
+            changes.paths.as_ref().map(Vec::len)
+        );
+    }
     #[cfg(not(feature = "devtools"))]
     let _ = changes;
 }
