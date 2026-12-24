@@ -91,7 +91,17 @@ async fn run(cx: &mut AsyncApp) {
             if file == *seen { continue }
             let settled = cx.update(|cx| w.update(cx, |w, cx| { let _s = crate::devtools::span("refresh-external"); w.refresh_external(None, cx) }));
             #[cfg(feature = "devtools")]
-            eprintln!("disk-poll: window {:?} looked at {:?}, settled {settled}", w.entity_id(), file.as_ref().map(|f| &f.0));
+            {
+                // Best-effort: a closed stderr must not panic inside this background poll and
+                // abort the whole app (the 2026-12-24 crash report's root mechanism).
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "disk-poll: window {:?} looked at {:?}, settled {settled}",
+                    w.entity_id(),
+                    file.as_ref().map(|f| &f.0)
+                );
+            }
             // the same document changed (not another one opened since)
             if let (Some((p, ..)), Some((q, ..))) = (&file, &*seen) && p == q && !open_files.contains(p) { open_files.push(p.clone()); }
             *seen = if settled { file } else { None };
