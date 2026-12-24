@@ -59,41 +59,27 @@ impl Workspace {
         // Not in a phone's drawer: folders aren't added there.
         let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::l10n::tr("新建文件夹", "New Folder") } else { crate::l10n::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
-        // 排序 beside it: the global order (显示 › 排序 on a top-level folder's page, one setting). Not in a phone's drawer.
-        let sort = (!self.drawer(window)).then(|| self.sidebar_sort_button(cx));
-        let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add)), cx);
-
-        // The two lists the sidebar can show, 文件夹 and 标签: a segmented row under the header.
-        let tab = |id: &'static str, which: crate::app::SidebarTab, zh: &'static str, _en: &'static str| {
-            let on = self.sidebar_tab == which;
-            div()
-                .id(id)
-                .flex_1()
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .cursor_pointer()
-                .text_size(px(12.))
-                .when(on, |s| s.bg(Theme::sidebar_selected()).text_color(Theme::text()).font_weight(FontWeight::MEDIUM))
-                .when(!on, |s| s.text_color(Theme::text_caption()).hover(|h| h.bg(Theme::sidebar_hover())))
-                .child(crate::l10n::text(zh))
-                .on_click(cx.listener(move |w, _, _, cx| {
-                    w.sidebar_tab = which;
+        // The tag tree is reached from a header icon instead of a segmented 文件夹|标签 row: the
+        // header already owns sort/add, and the extra row was the wrong chrome. The icon toggles
+        // the tag list; turning it off returns to the folders.
+        // Shown in the compact drawer too: the segmented row it replaces was unconditional, and
+        // `sidebar_header` renders `first` in the touch layout as well.
+        let tag_toggle = Some({
+            let on = self.sidebar_tab == crate::app::SidebarTab::Tags;
+            crate::ui::header_icon("tag-toggle", "tag").selected(on)
+                .tip(crate::l10n::tr("标签", "Tags"), None)
+                .on_click(cx.listener(|w, _, _, cx| {
+                    w.sidebar_tab = if w.sidebar_tab == crate::app::SidebarTab::Tags {
+                        crate::app::SidebarTab::Folders
+                    } else {
+                        crate::app::SidebarTab::Tags
+                    };
                     cx.notify();
                 }))
-        };
-        let nav = div()
-            .flex_none()
-            .px(px(SB_X))
-            .pt(px(4.))
-            .pb(px(6.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(tab("tab-folders", crate::app::SidebarTab::Folders, "文件夹", "Folders"))
-            .child(tab("tab-tags", crate::app::SidebarTab::Tags, "标签", "Tags"));
+        });
+        // 排序 beside it: the global order (显示 › 排序 on a top-level folder's page, one setting). Not in a phone's drawer.
+        let sort = (!self.drawer(window)).then(|| self.sidebar_sort_button(cx));
+        let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(sort).children(add).children(tag_toggle)), cx);
 
         // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the
         // maintainer, 2026-11-25): the rows scroll under it, and so does the scrollbar's track.
@@ -170,7 +156,6 @@ impl Workspace {
             .flex_col()
             .child(header)
             .children(self.sidebar_sort_menu(cx))
-            .child(nav)
             .when(!tags, |d| d.child(fixed))
             .child(if tags {
                 self.render_tag_tree(cx)
