@@ -63,7 +63,7 @@ jobs:
     if: needs.gate.outputs.full == 'true'
     # Exercise AppKit and Metal on macOS; Windows checks run separately.
     # macos-15-intel starts at once (macos-15 queues); cross-compile both packages from Intel.
-    runs-on: ${{ github.repository == 'jsongo/quiet-md' && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ github.repository == 'jsongo/quiet-md' && (vars.MACOS_RUNNER || 'macos-arm64-local') || 'macos-15' }}
     # Packaging is two fat-LTO `dist` builds (Apple Silicon, then Intel), close to an hour each since
     # 2026-12-06 (the codebase grew); with the tests that is about 2.5 hours, and 90 / 120 cut it off.
     timeout-minutes: 180
