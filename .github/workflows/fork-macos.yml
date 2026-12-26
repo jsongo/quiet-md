@@ -34,7 +34,7 @@ jobs:
     # macos-15 (Apple Silicon) frequently sits queued ("not acquired by Runner … capacity");
     # the Intel runner starts at once and cross-compiles the arm64 app. Override with the
     # MACOS_RUNNER repository variable (e.g. a self-hosted Apple Silicon runner).
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15-intel' }}
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-arm64-local' }}
     timeout-minutes: 75
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
