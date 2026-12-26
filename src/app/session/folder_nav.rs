@@ -23,7 +23,8 @@ impl Workspace {
     }
 
     pub(crate) fn creation_parent(&self) -> Option<String> {
-        if self.view == View::Folder { self.folder_current.clone() }
+        if self.notes.width > 0. && self.view == View::Doc { self.notes.folder.clone() }
+        else if self.view == View::Folder { self.folder_current.clone() }
         // Beside the open page; beside its folder when it is the folder's 正文 (#357).
         else if self.view == View::Doc { self.current.as_ref().map(|id| self.row_of(id)).and_then(|id| self.entries.iter().find(|e| e.id == id)).and_then(|e| e.meta.parent.clone()) }
         else { None }
@@ -180,6 +181,7 @@ impl Workspace {
             template: crate::templates::can_save_as(&self.entries, &m.id),
             reveal: self.store.folder_dir(Some(&m.id)).filter(|_| crate::local_files::can_reveal()),
             zip: self.store.folder_dir(Some(&m.id)).filter(|_| crate::folder_zip::offered()),
+            subfolders: (m.from.as_deref() == Some("notes")).then(|| !crate::prefs::note_layout().1),
         };
         let sort = (!page).then(|| self.folder_sort_row("fr-sort", crate::l10n::text("排序"), m.sub, sub.clone(), cx));
         let copy = crate::copy_path::items(&m.id, true, self.closes_row_menu(cx));
@@ -205,6 +207,7 @@ impl Workspace {
             RowAct::Open(how) => { self.row_menu = None; self.open_in(&id, how, window, cx); }
             RowAct::Comments => self.open_comments_page(Some(id), window, cx),
             RowAct::Rename => self.start_rename(&id, window, cx),
+            RowAct::Subfolders => { self.row_menu = None; self.toggle_note_subfolders(window, cx); }
             RowAct::Duplicate => self.duplicate_doc(&id, window, cx),
             RowAct::Template => { self.close_doc_menu(cx); self.row_menu = None; crate::templates::save_as(&self.store, &id, self.window, cx) }
             RowAct::Move => self.open_move(vec![id], window, cx),

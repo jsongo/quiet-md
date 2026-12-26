@@ -1522,12 +1522,12 @@ impl Editor {
                 // up out of sight as it was typed, its corners showing as grey patches.
                 let h = crate::design::scroll::handle("equation-input");
                 let g = crate::design::geo();
-                Textarea::new("equation-input-box")
+                Textarea::new("equation-input-box").w_full().min_w_0()
                     .focused(focused)
                     .relative()
                     .flex()
                     .child(div().id("equation-input")
-                        .flex_1()
+                        .flex_1().min_w_0().overflow_x_hidden()
                         .max_h(px(500. - 2. * g.area_py - 2.))
                         .overflow_y_scroll()
                         .track_scroll(&h)
@@ -1626,22 +1626,15 @@ impl Editor {
         if s.block == TITLE {
             return None;
         }
-        let (sp, _) = self.point_of(s)?;
-        let (ep, elh) = self.point_of(e)?;
-        let (hp, _) = self.point_of(sel.head)?;
-        // The bar is centred on the selection focus and floats 5px
-        // above the first line box (below the last one when there is no room).
         let viewport = self.list.viewport_bounds();
-        let view_top = viewport.top();
+        let anchor = selection_anchor(self.point_of(s), self.point_of(e), sel.head == s, viewport)?;
         // Keep the bar inside the pane on both sides: a selection near the right
         // edge used to push it, and its dropdowns, past the window (#95).
         let (items, folded) = toolbar_items(self.markdown, f32::from(viewport.size.width) - 16.);
         let (at_x, tw) = toolbar_layout(&items.iter().map(|i| i.1).collect::<Vec<_>>());
         let on = |t: Tool| items.iter().any(|i| i.0 == t);
         let x_of = |t: Tool| items.iter().position(|i| i.0 == t).map_or(0., |i| at_x[i]);
-        let x = bar_left(hp.x, px(tw), viewport, px(8.));
-        let above = sp.y - px(45.) >= view_top;
-        let pos = if above { point(x, sp.y - px(45.)) } else { point(x, ep.y + elh + px(5.)) };
+        let pos = point(bar_left(anchor.x, px(tw), viewport, px(8.)), anchor.y);
 
         let head_kind = self.core.kind_of(s.block).cloned().unwrap_or(BlockKind::Text);
         let align = self.current_align();
@@ -2094,25 +2087,29 @@ impl Editor {
         if whole {
             let label = if s.kind == CellSelKind::Cols { crate::l10n::text("删除列") } else { crate::l10n::text("删除行") };
             bar = bar.child(sep()).child(
-                Button::ghost("ttb-del")
-                    .sized(ButtonSize::Sm)
-                    .tip_above(label, None)
-                    .child(icon("bin", 16., if self.tables.danger { color::destructive() } else { color::foreground() }))
+                // the hover on an element around it: the button's own listener is its tooltip's
+                div().id("ttb-del-hover")
                     .on_hover(cx.listener(|e, hovered: &bool, _, cx| {
                         if e.tables.danger != *hovered {
                             e.tables.danger = *hovered;
                             cx.notify();
                         }
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|e, _, window, cx| {
-                            cx.stop_propagation();
-                            e.menu = None;
-                            e.tables.danger = false;
-                            e.core.table_delete_selected();
-                            e.changed(window, cx);
-                        }),
+                    .child(
+                        Button::ghost("ttb-del")
+                            .sized(ButtonSize::Sm)
+                            .tip_above(label, None)
+                            .child(icon("bin", 16., if self.tables.danger { color::destructive() } else { color::foreground() }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|e, _, window, cx| {
+                                    cx.stop_propagation();
+                                    e.menu = None;
+                                    e.tables.danger = false;
+                                    e.core.table_delete_selected();
+                                    e.changed(window, cx);
+                                }),
+                            ),
                     ),
             );
         }
@@ -2315,11 +2312,36 @@ fn bar_left(at: Pixels, w: Pixels, pane: Bounds<Pixels>, margin: Pixels) -> Pixe
     (at - w / 2.).max(left).min((pane.right() - margin - w).max(left))
 }
 
+// Virtualized selections may have only one measured endpoint. Prefer the usual
+// position above the first line or below the last, then keep clear of the moving end.
+fn selection_anchor(start: Option<(Point<Pixels>, Pixels)>, end: Option<(Point<Pixels>, Pixels)>, backwards: bool, pane: Bounds<Pixels>) -> Option<Point<Pixels>> {
+    let top = pane.top();
+    let bottom = (pane.bottom() - px(40.)).max(top);
+    let visible = |(p, h): &(Point<Pixels>, Pixels)| p.y + *h > top && p.y < pane.bottom();
+    let (first, last) = (start.filter(visible), end.filter(visible));
+    let (head, _) = if backwards { first.or(last) } else { last.or(first) }?;
+    let y = first.map(|(p, _)| p.y - px(45.)).filter(|y| *y >= top)
+        .or_else(|| last.map(|(p, h)| p.y + h + px(5.)).filter(|y| *y <= bottom))
+        .unwrap_or(if head.y < top + pane.size.height * 0.5 { bottom } else { top });
+    Some(point(head.x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Tool::{self, *}, bar_left, toolbar_items, toolbar_may_show};
     use crate::design::toolbar::toolbar_layout;
     use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn toolbar_tracks_a_virtualized_selection() {
+        let pane = Bounds::new(point(px(0.), px(50.)), size(px(600.), px(400.)));
+        let line = |y| Some((point(px(200.), px(y)), px(20.)));
+        let y = |s, e| super::selection_anchor(s, e, false, pane).map(|p| p.y);
+        assert_eq!(y(line(120.), None), Some(px(75.)));
+        assert_eq!(y(None, line(310.)), Some(px(335.)));
+        assert_eq!(y(line(-20.), line(420.)), Some(px(50.)));
+        assert_eq!(y(None, None), None);
+    }
 
     #[test]
     fn a_narrow_pane_folds_the_toolbar_into_more() {

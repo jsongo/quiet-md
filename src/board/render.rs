@@ -251,6 +251,16 @@ fn order_sig(e: &Element) -> u64 {
 fn bucket(zoom: f32) -> f32 { 2f32.powf((zoom.max(1e-3).log2() * 4.).floor() / 4.) }
 
 impl Painter {
+    // An external editor can replace a data URL without changing the file id.
+    // Forget failed decodes and in-flight jobs as well as ready images.
+    pub(super) fn forget_image(&mut self, id: &str) {
+        self.trash.extend(self.data_images.remove(id).flatten());
+        self.sources.map.remove(id);
+        self.trash.extend(self.preview.take().and_then(|p| p.1).map(|p| p.0));
+        for v in [&mut self.vello, &mut self.probe].into_iter().flatten() { v.forget_image(id); }
+        self.vello_key = None;
+    }
+
     /// Forgets what it drew (a font arrived: text shapes and sprites change).
     pub fn clear(&mut self) {
         let trash = &mut self.trash;
@@ -968,4 +978,19 @@ pub fn paint_card(board: &Board, bounds: Bounds<Pixels>, window: &mut Window, cx
         };
         paint_fit(&mut c[i].1, board, bounds, 4., window, cx);
     });
+}
+
+#[cfg(test)]
+mod reload_tests {
+    #[test]
+    fn replacing_a_board_file_drops_only_its_decodes() {
+        let mut painter = super::Painter::default();
+        for id in ["changed", "unchanged"] {
+            painter.data_images.insert(id.into(), None);
+            painter.sources.map.insert(id.into(), Default::default());
+        }
+        painter.forget_image("changed");
+        assert!(!painter.data_images.contains_key("changed") && !painter.sources.map.contains_key("changed"));
+        assert!(painter.data_images.contains_key("unchanged") && painter.sources.map.contains_key("unchanged"));
+    }
 }

@@ -1343,6 +1343,11 @@ impl Document {
     /// inline, the cover) handed to `f`, which gives the one to keep instead or
     /// None to leave it. An inline file's element keeps its other attributes.
     pub fn map_sources(&mut self, mut f: impl FnMut(&str) -> Option<String>) {
+        if let Some(c) = self.cover.as_mut() && let Some(new) = f(&c.src) { c.src = new }
+        Self::map_block_sources(&mut self.blocks, &mut f);
+    }
+
+    pub(crate) fn map_block_sources(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>) {
         fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>) {
             for b in blocks {
                 match &mut b.kind {
@@ -1364,8 +1369,7 @@ impl Document {
                 walk(&mut b.children, f);
             }
         }
-        if let Some(c) = self.cover.as_mut() && let Some(new) = f(&c.src) { c.src = new }
-        walk(&mut self.blocks, &mut f);
+        walk(blocks, f);
     }
 
     /// Sources of the images and attachments (blocks and inline files).

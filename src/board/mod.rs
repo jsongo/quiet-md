@@ -325,7 +325,12 @@ impl BoardView {
         let gone = self.scene.elements_including_deleted().iter().filter(|e| e.is_deleted && !came.contains(e.id.as_str())).cloned();
         let elements: Vec<Element> = board.elements.iter().cloned().chain(gone).collect();
         self.scene.replace_all_elements(elements);
-        self.files.extend(board.files.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for (id, file) in &board.files {
+            if self.files.get(id) != Some(file) {
+                self.painter.borrow_mut().forget_image(id);
+                self.files.insert(id.clone(), file.clone());
+            }
+        }
         self.app.apply_exported(&board.app);
         let here: rustc_hash::FxHashSet<String> = self.scene.non_deleted_elements().map(|e| e.id.clone()).collect();
         self.app.selected_element_ids.retain(|id| here.contains(id));

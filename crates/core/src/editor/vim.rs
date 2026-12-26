@@ -620,6 +620,27 @@ impl VimState {
     fn handle_non_char(&mut self, core: &mut Core, key: &VimKey) -> VimOutcome {
         let extend = matches!(self.mode, VimMode::VisualChar | VimMode::VisualLine);
         match key.key.as_str() {
+            "tab" if self.mode == VimMode::Normal && self.pending_op.is_none() => {
+                let Some((table, r, c)) = core.cell_of(core.sel.head.block) else { return VimOutcome::ignored() };
+                // Navigation only: unlike Insert's Tab, don't append a row at the end.
+                let next = core.table(table).and_then(|t| {
+                    let mut prev = None;
+                    let mut cells = t.cells();
+                    while let Some((row, col, _)) = cells.next() {
+                        if (row, col) == (r, c) {
+                            return if key.shift { prev } else { cells.next().map(|(r, c, _)| (r, c)) }
+                        }
+                        prev = Some((row, col));
+                    }
+                    None
+                });
+                self.clear_pending();
+                if let Some((r, c)) = next {
+                    core.break_coalescing();
+                    core.caret_in_cell(table, r, c);
+                }
+                VimOutcome::stay(next.is_some())
+            }
             "space" if self.mode == VimMode::Normal && self.pending_op.is_none() && self.pending_prefix.is_none() => {
                 self.pending_prefix = Some(PendingPrefix::Space);
                 VimOutcome::stay(false)
@@ -2518,6 +2539,23 @@ mod tests {
         for ch in seq.chars() {
             vim.handle_key(core, VimKey::char(ch));
         }
+    }
+
+    #[test]
+    fn normal_tab_moves_to_the_first_character_without_adding_rows() {
+        let mut core = Core::new(crate::docxml::parse("<title>T</title><table><tr><td><p>甲</p></td><td><p>beta</p></td></tr><tr><td><p>last</p></td><td><p>end</p></td></tr></table>").unwrap());
+        let before = crate::docxml::serialize(&core.doc);
+        let table = core.doc.blocks[0].id;
+        core.caret_in_cell(table, 0, 0);
+        let mut vim = VimState::default();
+        vim.enter_normal(&mut core);
+        for (shift, want) in [(true, "甲"), (false, "beta"), (false, "last"), (false, "end"), (false, "end"), (true, "last"), (true, "beta"), (true, "甲")] {
+            let out = vim.handle_key(&mut core, VimKey { shift, ..VimKey::named("tab") });
+            assert!(out.consumed);
+            assert_eq!(core.sel.head.offset, 0);
+            assert_eq!(core.text_of(core.sel.head.block).unwrap().text, want);
+        }
+        assert_eq!(crate::docxml::serialize(&core.doc), before);
     }
 
     #[test]

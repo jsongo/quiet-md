@@ -163,16 +163,18 @@ impl Workspace {
             // to put the rows back. A new place among the same siblings moves nothing.
             let entries = (result.is_err() || matches!(job, TreeWrite::Rename(_)) || at(&writer) != was).then(|| writer.list());
             let warnings = writer.take_warnings();
-            Written { result, entries, changes: journal.take(), writer, warnings }
+            let assets = journal.take_assets();
+            (Written { result, entries, changes: journal.take(), writer, warnings }, assets)
         });
         cx.spawn(async move |this, cx| {
-            let done = task.await;
+            let (done, assets) = task.await;
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |w, cx| {
                     // Made here meanwhile (`settle_tree_writes`): the rows are that library's.
                     if w.tree_writes.epoch != epoch { return; }
                     w.tree_writes.pending.pop_front();
                     w.tree_writes.saving = false;
+                    w.follow_asset_moves(&assets, cx);
                     w.tree_write_done(&key, n, write, done, window, cx);
                     w.save_next_tree_write(cx);
                     cx.notify();
@@ -245,6 +247,15 @@ impl Workspace {
         let Some(open) = self.current.clone() else { return };
         if !crate::tree::Tree::new(&self.entries).subtree(id).contains(&self.row_of(&open)) { return; }
         self.store.hand_loaded(from, to, &open, self.unsaved);
+    }
+
+    fn follow_asset_moves(&self, moves: &[(std::path::PathBuf, std::path::PathBuf)], cx: &mut Context<Self>) {
+        if moves.is_empty() { return }
+        let mut editors = self.all_editors();
+        for peer in Self::other_workspaces(cx) { editors.extend(peer.read(cx).all_editors()); }
+        for ed in editors {
+            ed.update(cx, |e, cx| if e.core.follow_assets(moves) { cx.notify(); });
+        }
     }
 
     fn tree_write_done(&mut self, key: &str, n: u64, write: TreeWrite, done: Written, window: &mut Window, cx: &mut Context<Self>) {
@@ -335,6 +346,7 @@ impl Workspace {
                 continue;
             }
             let result = self.tree_write_place(&write).and_then(|(parent, before)| self.store.with(Some(write.id()), |s| Self::write_tree(s, &write, parent.as_deref(), before.as_deref())));
+            self.follow_asset_moves(&journal.take_assets(), cx);
             let changes = journal.take();
             match (result, &write) {
                 // Nothing recorded: the writer on its way had made it; what the rows recorded stands.

@@ -1134,8 +1134,8 @@ impl Element for RichTextElement {
             {
                 return size(known.width.unwrap_or(if fit { p.width } else { px(0.) }), p.height);
             }
-            let indent = spec.first_line_indent && wrap_width.is_none_or(|w| w >= font_size * 3.);
-            let custom = indent || spacing != px(0.) || !eq_src.is_empty() || breaks.is_some() || justify || !code_spans.is_empty();
+            let indent = first_line_inset(spec.first_line_indent, font_size, wrap_width);
+            let custom = indent > px(0.) || spacing != px(0.) || !eq_src.is_empty() || breaks.is_some() || justify || !code_spans.is_empty();
             let mut lines = window
                 .text_system()
                 .shape_text(text.clone(), font_size, &runs, if custom { None } else { wrap_width }, None)
@@ -1168,9 +1168,19 @@ impl Element for RichTextElement {
                 if let Some(b) = &breaks {
                     let rows = b(&l.text);
                     break_line(&mut l, &rows);
+                } else if custom && bidi::has_rtl(&l.text) {
+                    wrap_rtl(&mut l, spacing, &line_eqs, start, wrap_width, |r| {
+                        let mut at = 0;
+                        let runs: Vec<TextRun> = runs.iter().filter_map(|run| {
+                            let (a, b) = (at.max(start + r.start), (at + run.len).min(start + r.end));
+                            at += run.len;
+                            (a < b).then(|| TextRun { len: b - a, ..run.clone() })
+                        }).collect();
+                        window.text_system().layout_line(&text[start + r.start..start + r.end], font_size, &runs, None)
+                    });
                 } else if custom {
                     let edges: Vec<(usize, Pixels)> = code_spans.iter().flat_map(|r| [r.start, r.end]).filter(|&i| i >= start && i <= start + len).map(|i| (i - start, px(code_room))).collect();
-                    let inset = if indent && start == 0 && !line_eqs.iter().any(|e| e.display) { font_size * 2. } else { px(0.) };
+                    let inset = if start == 0 && !line_eqs.iter().any(|e| e.display) { indent } else { px(0.) };
                     adjust_line(&mut l, (spacing, inset), &line_eqs, start, wrap_width, justify, &edges);
                 }
                 let (ascent, descent) = metrics;
@@ -1435,6 +1445,7 @@ impl Element for RichTextElement {
                 window.paint_quad(fill(r, Theme::selection()));
             }
         }
+        let empty_inset = || first_line_inset(self.spec.first_line_indent, px(self.spec.size), Some(bounds.size.width));
         // Vim's block caret, under the glyphs so the character stays readable.
         if self.show_caret && self.block_caret && let Some(c) = self.caret {
             let next = fdl_core::editor::core::next_grapheme(&self.text.text, c);
@@ -1445,7 +1456,7 @@ impl Element for RichTextElement {
             let (x, y, w) = match rect {
                 Some(r) => (r.left(), r.top(), r.size.width),
                 None => {
-                    let p = if self.text.is_empty() { bounds.origin } else { layout.position_for(c) };
+                    let p = if self.text.is_empty() { point(bounds.left() + empty_inset(), bounds.top()) } else { layout.position_for(c) };
                     (p.x, p.y, px(self.spec.size * 0.55))
                 }
             };
@@ -1536,7 +1547,7 @@ impl Element for RichTextElement {
             } else { layout.position_for(range.start) };
             let h = px(self.spec.size * 1.18);
             let top = p.y + (lh - h) / 2.;
-            window.paint_quad(fill(Bounds::new(point(p.x, top), size(px(2.), h)), Theme::caret()).corner_radii(px(1.)));
+            window.paint_quad(fill(caret_bounds(p.x, top, h, window.scale_factor()), Theme::caret()).corner_radii(px(1.)));
         }
         if (self.show_caret || self.glide.is_some())
             && !self.block_caret
@@ -1544,7 +1555,7 @@ impl Element for RichTextElement {
         {
             let p = if self.text.is_empty() {
                 let dx = match self.align {
-                    Align::Left | Align::Justify => px(0.),
+                    Align::Left | Align::Justify => empty_inset(),
                     Align::Center => bounds.size.width / 2.,
                     Align::Right => bounds.size.width - px(2.),
                 };
@@ -1566,7 +1577,7 @@ impl Element for RichTextElement {
             // The caret: the accent, 2pt wide, the font's ascent + descent tall.
             let font_h = px(self.spec.size * 1.18);
             let top = p.y + (lh - font_h) / 2.;
-            window.paint_quad(fill(Bounds::new(point(p.x, top), size(px(2.), font_h)), Theme::caret()).corner_radii(px(1.)));
+            window.paint_quad(fill(caret_bounds(p.x, top, font_h, window.scale_factor()), Theme::caret()).corner_radii(px(1.)));
         }
     }
 }
@@ -1816,6 +1827,59 @@ fn widen_rtl_runs(src: &LineLayout, ls: Pixels, eqs: &[(usize, f32)]) -> (Vec<Sh
     (runs, src.width + acc)
 }
 
+/// `adjust_line` for a line with right-to-left text, whose glyphs stand in visual order: the rows
+/// are chosen with each glyph's advance taken in reading order, then each is shaped on its own
+/// (`shape`, by its bytes in the line) and laid after the last, as GPUI does for a line it wraps
+/// itself (vendor patch 0020). Such a line isn't justified.
+fn wrap_rtl(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, shape: impl Fn(Range<usize>) -> std::sync::Arc<LineLayout>) {
+    let text = line.text.clone();
+    let src = line.unwrapped_layout.clone();
+    let widen = |l: &LineLayout, at: usize| {
+        let advs: Vec<(usize, f32)> = eqs.iter().filter(|e| e.ix >= start + at).map(|e| (e.ix - start - at, e.adv)).collect();
+        widen_rtl_runs(l, ls, &advs)
+    };
+    let (runs, width) = widen(&src, 0);
+    let mut layout = LineLayout { font_size: src.font_size, width, ascent: src.ascent, descent: src.descent, runs, len: src.len };
+    let marks: Vec<(usize, bool)> = eqs.iter().map(|e| (e.ix - start, e.display)).collect();
+    let breaks = wrap_width.map(|w| rtl_breaks(&text, &layout, w, &marks)).unwrap_or_default();
+    let mut wraps = vec![];
+    if !breaks.is_empty() {
+        (layout.runs, layout.width) = (vec![], px(0.));
+        let mut from = 0;
+        for to in breaks.into_iter().chain([text.len()]) {
+            // Spaces at the end of a row that reads right to left would stand at its left, off its edge.
+            let row = &text[from..to];
+            let len = if bidi::rtl_line(row) { row.trim_end().len() } else { row.len() };
+            let (runs, width) = widen(&shape(from..from + len), from);
+            if from > 0 && let Some(k) = runs.iter().position(|r| !r.glyphs.is_empty()) {
+                wraps.push(WrapBoundary { run_ix: layout.runs.len() + k, glyph_ix: 0 });
+            }
+            for mut run in runs {
+                run.glyphs.translate(from, layout.width);
+                layout.runs.push(run);
+            }
+            layout.width += width;
+            from = to;
+        }
+    }
+    let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
+    *wrapped = std::sync::Arc::new(WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: wraps.into(), wrap_width });
+}
+
+/// Where the rows after the first start, by byte, in a line whose glyphs stand in visual order.
+fn rtl_breaks(text: &str, layout: &LineLayout, width: Pixels, eqs: &[(usize, bool)]) -> Vec<usize> {
+    let glyphs: Vec<&ShapedGlyph> = layout.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+    let mut order: Vec<(&ShapedGlyph, Pixels)> = glyphs.iter().enumerate().map(|(k, g)| (*g, glyphs.get(k + 1).map_or(layout.width, |n| n.position.x) - g.position.x)).collect();
+    order.sort_by_key(|(g, _)| g.index);
+    let mut x = px(0.);
+    let glyphs = order.into_iter().map(|(g, advance)| { let g = ShapedGlyph { position: point(x, g.position.y), ..g.clone() }; x += advance; g }).collect();
+    let Some(font_id) = layout.runs.first().map(|r| r.font_id) else { return vec![] };
+    let read = LineLayout { font_size: layout.font_size, width: x, ascent: layout.ascent, descent: layout.descent, runs: vec![ShapedRun { font_id, glyphs }], len: layout.len };
+    let mut breaks: Vec<usize> = wrap_spaced(text, &read, width, eqs).iter().map(|b| read.runs[0].glyphs[b.glyph_ix].index).filter(|&i| i > 0).collect();
+    breaks.dedup();
+    breaks
+}
+
 /// GPUI has no letter-spacing: shift the glyphs of an unwrapped line the way
 /// CSS does (the spacing goes after every character), widen each equation's
 /// stand-in glyph to the equation's advance, and redo the wrapping on the
@@ -1840,15 +1904,6 @@ fn code_edge(spec: &TextSpec) -> f32 {
 fn adjust_line(line: &mut WrappedLine, (ls, inset): (Pixels, Pixels), eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, justify: bool, edges: &[(usize, Pixels)]) {
     let text = line.text.clone();
     let src = line.unwrapped_layout.clone();
-    if bidi::has_rtl(&text) {
-        let eq_advs: Vec<(usize, f32)> = eqs.iter().map(|e| (e.ix - start, e.adv)).collect();
-        let (runs, width) = widen_rtl_runs(&src, ls, &eq_advs);
-        let layout = LineLayout { font_size: src.font_size, width, ascent: src.ascent, descent: src.descent, runs, len: src.len };
-        let wraps = line.wrap_boundaries.clone();
-        let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
-        *wrapped = std::sync::Arc::new(WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: wraps, wrap_width });
-        return;
-    }
     let x_at = |ix: usize| {
         src.runs.iter().flat_map(|r| r.glyphs.iter()).find(|g| g.index >= ix).map_or(src.width, |g| g.position.x)
     };
@@ -2570,4 +2625,41 @@ fn without(r: Range<usize>, cut: &[Range<usize>]) -> Vec<Range<usize>> {
     }
     if at < r.end { out.push(at..r.end) }
     out
+}
+
+// A fresh paragraph has no glyph to anchor its caret to (#918).
+fn first_line_inset(enabled: bool, em: Pixels, width: Option<Pixels>) -> Pixels {
+    if enabled && width.is_none_or(|w| w >= em * 3.) { em * 2. } else { px(0.) }
+}
+
+// Snap the width separately: at 125% independently rounded edges alternate between 2 and 3 pixels.
+fn caret_bounds(x: Pixels, top: Pixels, height: Pixels, scale: f32) -> Bounds<Pixels> {
+    let snap = |p: Pixels| px((f32::from(p) * scale).round() / scale);
+    Bounds::new(point(snap(x), snap(top)), size(snap(px(2.)), snap(height)))
+}
+
+#[cfg(test)]
+mod caret_tests {
+    use super::{Pixels, px, caret_bounds};
+    #[test]
+    fn empty_paragraph_uses_the_same_two_em_inset_as_the_first_glyph() {
+        let inset = |on, w| super::first_line_inset(on, px(16.), Some(px(w)));
+        assert_eq!(inset(true, 500.), px(32.));
+        assert_eq!(inset(true, 48.), px(32.));
+        assert_eq!(inset(true, 47.), px(0.));
+        assert_eq!(inset(false, 500.), px(0.));
+    }
+
+    #[test]
+    fn caret_keeps_its_device_width_across_rows() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for i in 0..100 {
+                let x = i as f32 / 10.;
+                let r = caret_bounds(px(x), px(x + 24.3), px(18.88), scale);
+                let device = |p: Pixels| (f32::from(p) * scale).round();
+                assert_eq!(device(r.right()) - device(r.left()), (2. * scale).round());
+                assert_eq!(device(r.bottom()) - device(r.top()), (18.88 * scale).round());
+            }
+        }
+    }
 }

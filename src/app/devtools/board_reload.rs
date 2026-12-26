@@ -37,7 +37,10 @@ pub(super) fn step(phase: &str, ws: &mut Workspace, window: &mut Window, cx: &mu
             assert_eq!((vp.scroll_x, vp.scroll_y, vp.zoom), (123., -45., 1.5), "the viewport stays");
             assert!(!ws.unsaved && !matches!(ws.status, SaveStatus::Failed(_)));
             // Caught half written: nothing changes, nothing is cleared, it is read again until whole.
-            let whole = with_shape(ws, "agent-2");
+            // An agent can also edit the same element without a version bump.
+            let mut board = Board::from_file(&with_shape(ws, "agent-2")).unwrap();
+            board.elements[0].x = 1234.;
+            let whole = board.file_json();
             std::fs::write(file(ws), &whole[..whole.len() / 2]).unwrap();
             std::fs::write(std::env::temp_dir().join("quiet-board-reload-whole"), whole).unwrap();
         }
@@ -49,6 +52,7 @@ pub(super) fn step(phase: &str, ws: &mut Workspace, window: &mut Window, cx: &mu
         }
         "whole" => {
             assert_eq!(ids(view(ws, cx).read(cx)), ["agent-1", "agent-2"]);
+            assert_eq!(view(ws, cx).read(cx).scene.get_element("agent-1").unwrap().x, 1234.);
             // Changed outside and here at once: the save refuses to write over the outside version,
             // and the board keeps the edit made here (as a document does).
             let theirs = with_shape(ws, "agent-3");

@@ -84,6 +84,8 @@ fn poly_path(poly: &[Pt]) -> BezPath {
 }
 
 impl Vello {
+    pub(super) fn forget_image(&mut self, id: &str) { self.images.remove(id); }
+
     pub fn new() -> Self {
         Vello { ctx: RenderContext::new(1, 1), res: Resources::new(), frame: None, stale: vec![], spare: vec![], size: (0, 0), view: Affine::IDENTITY, zoom: 1.,
             glyphs: FxHashMap::default(), upem: FxHashMap::default(), images: HashMap::new() }

@@ -18,14 +18,22 @@ pub struct FileDelta { pub id: String, pub before: Option<FileState>, pub after:
 
 /// A scoped journal of successful writes, independent of any window's cached list.
 #[derive(Default)]
-pub struct FileChanges(std::sync::Arc<std::sync::Mutex<Vec<FileDelta>>>, bool);
+pub(super) struct Journal {
+    changes: Vec<FileDelta>,
+    pub(super) assets: Vec<(PathBuf, PathBuf)>,
+}
+
+#[derive(Default)]
+pub struct FileChanges(std::sync::Arc<std::sync::Mutex<Journal>>, bool);
 impl FileChanges {
     /// A journal nothing writes to (no library to watch).
     pub fn none() -> Self { FileChanges(Default::default(), true) }
+    /// Attachment folders moved by this write. Open editors still hold the old absolute paths.
+    pub fn take_assets(&self) -> Vec<(PathBuf, PathBuf)> { std::mem::take(&mut self.0.lock().unwrap().assets) }
     pub fn take(self) -> Vec<FileDelta> {
         if self.1 { return vec![]; }
         let mut merged: HashMap<String, FileDelta> = HashMap::new();
-        for delta in std::mem::take(&mut *self.0.lock().unwrap()) {
+        for delta in std::mem::take(&mut self.0.lock().unwrap().changes) {
             if let Some(previous) = merged.get_mut(&delta.id) { previous.after = delta.after; }
             else { merged.insert(delta.id.clone(), delta); }
         }
@@ -60,7 +68,7 @@ impl Store {
         let after = self.file_state(id);
         if before == after { return; }
         let delta = FileDelta { id: id.to_string(), before, after };
-        for journal in self.file_changes.iter().filter_map(|w| w.upgrade()) { journal.lock().unwrap().push(delta.clone()); }
+        for journal in self.file_changes.iter().filter_map(|w| w.upgrade()) { journal.lock().unwrap().changes.push(delta.clone()); }
     }
 
     pub(super) fn record_tree_changes(&self, previous: &HashMap<String, Meta>) {

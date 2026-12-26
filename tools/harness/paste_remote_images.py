@@ -15,7 +15,7 @@ import threading
 import xml.etree.ElementTree as ET
 
 from PIL import Image
-from hlib import scratch_dir
+from hlib import doc_file, scratch_dir
 
 here = Path(__file__).resolve().parent
 work = scratch_dir("quiet-paste-remote-")
@@ -63,21 +63,21 @@ def library(remote_images):
 
 
 def saved(folder):
-    for p in (folder / "lib").rglob("*.xml"):
-        text = p.read_text(errors="ignore")
-        if "Remote paste" in text:
-            return text
-    sys.exit(f"saved document not found in {folder}")
+    return doc_file(folder / "lib").read_text()
 
 
 def run(name, src, finish="", remote_images=True):
     folder = work / name
     script = work / f"{name}.txt"
     (work / f"{name}.html").write_text(f'<p>Copied from a web page</p><img src="{src}"><p>Tail</p>')
-    # The only document opens automatically; Find puts the caret mid-word
-    # without depending on font metrics.
+    # Open the fixture explicitly. Find puts the caret mid-word without depending on font metrics.
     script.write_text(f"""resize 1200 850
-wait 1200
+wait 1400
+key right
+wait 300
+row Remote paste
+wait 700
+showing Remote paste
 key cmd-f
 type BeforeAfter
 key escape
@@ -118,6 +118,35 @@ def owned(name, src, folder):
 
 
 print(f"Artifacts: {work}", flush=True)
+# A text-only paste must not create an empty attachment directory (#913).
+plain = work / "plain-source"
+(plain / ".quiet").mkdir(parents=True)
+(plain / ".quiet" / "preferences.json").write_text(json.dumps({
+    "seen_version": "9.9.9", "auto_update": False, "usage_stats": False, "quick_hotkey": False,
+}))
+(plain / "Plain.md").write_text("Before\n")
+(work / "text.txt").write_text("OnlyText")
+script = work / "plain.txt"
+script.write_text(f"""resize 1200 850
+wait 1400
+key right
+wait 300
+row Plain
+wait 700
+showing Plain
+click 580 181
+key cmd-down
+clip clear
+clip text {work / 'text.txt'}
+key cmd-v
+wait 1600
+""")
+out = work / "plain"
+subprocess.run([sys.executable, str(here / "run.py"), str(script), str(plain), str(out)], check=True, timeout=60)
+assert "OnlyText" in (out / "lib" / "Plain.md").read_text()
+assert not (out / "lib" / "Plain.assets").exists()
+print("plain: passed", flush=True)
+
 url = f"{base}/pic.png?code=abc123&expires=1"
 src, folder = run("adopt", url)
 owned("adopt", src, folder)

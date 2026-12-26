@@ -46,13 +46,33 @@ fn own_key() -> String {
 
 /// Hands `args` to a running copy; true when one took them.
 #[cfg(any(windows, target_os = "linux"))]
-pub fn hand_over(args: &[String]) -> bool {
+fn hand_over(args: &[String]) -> bool {
     !args.is_empty() && send(&encode(args)).inspect_err(|e| crate::logging::write(&format!("no running copy took the files: {e}"))).is_ok()
 }
 
 /// Listens for later copies' files, in the background.
 #[cfg(any(windows, target_os = "linux"))]
-pub fn listen() { let _ = std::thread::Builder::new().name("single-instance".into()).spawn(serve); }
+pub fn start(args: &[String]) -> bool {
+    let thread = std::thread::Builder::new().name("single-instance".into());
+    #[cfg(target_os = "linux")]
+    {
+        if hand_over(args) { return true }
+        let _ = thread.spawn(serve);
+        false
+    }
+    #[cfg(windows)]
+    claim_or_forward(|| hand_over(args), || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread.spawn(move || serve(tx)).is_ok() && rx.recv().is_ok()
+    })
+}
+
+// Two simultaneous launches can both miss a listener. Only one wins
+// FILE_FLAG_FIRST_PIPE_INSTANCE. The loser forwards before starting a tray (#877).
+#[cfg(any(windows, test))]
+fn claim_or_forward(mut forward: impl FnMut() -> bool, claim: impl FnOnce() -> bool) -> bool {
+    forward() || (!claim() && forward())
+}
 
 /// Files and links later copies handed over since the last call.
 #[cfg(any(windows, target_os = "linux"))]
@@ -125,7 +145,7 @@ fn send(bytes: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn serve() {
+fn serve(ready: std::sync::mpsc::Sender<()>) {
     use std::os::windows::io::FromRawHandle;
     use windows::Win32::{Foundation::ERROR_PIPE_CONNECTED, Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND}, System::Pipes::*};
     let name: Vec<u16> = pipe().encode_utf16().chain([0]).collect();
@@ -137,6 +157,7 @@ fn serve() {
         (!h.is_invalid()).then_some(h)
     };
     let Some(mut next) = create(true) else { return };
+    let _ = ready.send(());
     loop {
         let connected = unsafe { ConnectNamedPipe(next, None) };
         if connected.is_err_and(|e| e.code() != windows::core::HRESULT::from_win32(ERROR_PIPE_CONNECTED.0)) {
@@ -153,6 +174,15 @@ fn serve() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn simultaneous_launch_forwards_to_the_winning_listener() {
+        let mut attempts = 0;
+        assert!(super::claim_or_forward(|| { attempts += 1; attempts == 2 }, || false));
+        assert!(!super::claim_or_forward(|| false, || true));
+        assert!(!super::claim_or_forward(|| false, || false));
+        assert!(super::claim_or_forward(|| true, || panic!("already handed over")));
+    }
+
     #[test]
     fn handoff_round_trips() {
         let args: Vec<String> = [r"C:\Users\韩梅梅\笔记\会议 记录.md", "/home/u/Notes/naïve 📝.md", "quietmd://open?path=a%20b"].map(String::from).into();

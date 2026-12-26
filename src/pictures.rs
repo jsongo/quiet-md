@@ -234,7 +234,7 @@ pub fn picture_ready(path: &Path, long: f32, cx: &App) -> Option<Instant> {
 /// Decodes `path` with its long edge at most `cap` pixels (0: as is), keeping a few pixels of
 /// it for `tiny`.
 pub(crate) fn decode_kept(path: &Path, cap: u32) -> Decoded {
-    if let Some(moving) = animated_webp(path, cap) { return Ok(moving) }
+    if let Some(moving) = animation(path, cap) { return Ok(moving) }
     let (im, w, _) = shrunk(path, cap)?;
     if cap > 0 {
         let mut t = im.thumbnail(TINY_SIDE, TINY_SIDE).into_rgba8();
@@ -248,19 +248,27 @@ pub(crate) fn decode_kept(path: &Path, cap: u32) -> Decoded {
     finish(im, w)
 }
 
-/// An animated WebP with its frames (#674: only its first showed), each with its long edge at most `cap`,
+/// A GIF or animated WebP with its frames (#674: only its first showed), each with its long edge at most `cap`,
 /// as a still one is. None for any other file, told by its first bytes, and for one whose frames don't
 /// all read: its first is shown then, as a still.
-pub(crate) fn animated_webp(path: &Path, cap: u32) -> Option<Arc<RenderImage>> {
-    use image::{AnimationDecoder as _, ImageDecoder as _};
+fn animation(path: &Path, cap: u32) -> Option<Arc<RenderImage>> {
     let mut head = [0u8; 21];
     std::io::Read::read_exact(&mut fdl_core::vfs::File::open(path).ok()?, &mut head).ok()?;
+    // Remote cache names are hashes with no extension (#798).
+    if head.starts_with(b"GIF89a") || head.starts_with(b"GIF87a") {
+        let bytes = fdl_core::vfs::read(path).ok()?;
+        return animation_frames(image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?, cap);
+    }
     // The extended header's flags: 0x02 is the animation's.
     if !(head.starts_with(b"RIFF") && &head[8..16] == b"WEBPVP8X" && head[20] & 0x02 != 0) { return None }
     let bytes = fdl_core::vfs::read(path).ok()?;
     let mut d = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes)).ok()?;
     if !d.has_animation() { return None }
     let _ = d.set_background_color(image::Rgba([0, 0, 0, 0]));
+    animation_frames(d, cap)
+}
+
+fn animation_frames<'a>(d: impl image::ImageDecoder + image::AnimationDecoder<'a>, cap: u32) -> Option<Arc<RenderImage>> {
     let (w, h) = d.dimensions();
     let k = if cap > 0 { (cap as f64 / w.max(h).max(1) as f64).min(1.) } else { 1. };
     let (sw, sh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
@@ -629,7 +637,7 @@ impl ImageCache for DocImages {
             self.keep_sweeping(cx);
             self.0.borrow_mut().insert(r.clone(), Slot { path: key.as_ref().map(|k| k.0.clone()), image: None, used: now, windows: HashMap::from([(id, now)]), generation: generation.clone(), waiters: vec![window.current_view()], ready: None, whole: untracked, wanted: wanted.clone() });
             let generation = Arc::downgrade(&generation);
-            // Animated GIFs keep all their frames at full size (gpui's loader); WebPs theirs in `animated_webp`.
+            // Animated GIFs keep all their frames at full size (gpui's loader); cached GIFs and WebPs in animation.
             let gif = key.as_ref().is_some_and(|(p, _)| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")));
             let work: Work = match key {
                 Some((p, c)) if !gif => Ok((p, c)),

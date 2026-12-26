@@ -28,7 +28,7 @@ pub(crate) struct Shown {
     pub(crate) more: Option<Bounds<Pixels>>,
     /// 新建子文档 (#357): under a document of the library
     pub(crate) takes_children: bool,
-    /// an `.html` or a `.base` is read, never written: no versions of it to keep or look back on
+    /// an `.html`, a `.base` or a `.pdf` is read, never written: no versions of it to keep or look back on
     pub(crate) read_only_file: bool,
     pub(crate) store: crate::shared_store::SharedStore,
     pub(crate) window: AnyWindowHandle,
@@ -128,7 +128,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
                 .switch(on_top)
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::OnTop(!on_top))).into_any_element(),
-            Item::Find => menu_item("dm-find", "text-search", crate::l10n::text("查找和替换"), false, false)
+            Item::Find => menu_item("dm-find", "text-search", if page == Page::Pdf { crate::l10n::text("查找") } else { crate::l10n::text("查找和替换") }, false, false)
                 .shortcut(k("workspace::FindInDoc", "⌘ + F"))
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::Find)).into_any_element(),

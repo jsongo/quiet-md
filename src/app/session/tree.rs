@@ -69,6 +69,7 @@ impl Workspace {
     /// or, inside folded folders, the outermost folded one holding it (#556).
     pub(crate) fn here_row(&self, cx: &App) -> Option<String> {
         let id = match self.view {
+            crate::shell::View::Doc if self.notes.width > 0. => self.notes.folder.clone()?,
             crate::shell::View::Doc => self.row_of(self.current.as_deref()?),
             crate::shell::View::Folder => self.folder_current.clone()?,
             _ => return None,

@@ -42,6 +42,7 @@ pub(crate) struct Row { pub(crate) entry: Rc<Entry>, pub(crate) depth: usize, //
 /// walks every entry, most of a frame in a vault of 15,000 notes.
 #[derive(Default)]
 pub(crate) struct RowCache {
+    pub(crate) folders_only: bool,
     pub(crate) key: (u64, u64),
     pub(crate) order: Option<crate::folder_page::Order>,
     pub(crate) overrides: Rc<crate::folder_page::FolderSorts>,

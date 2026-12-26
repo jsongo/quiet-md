@@ -1,6 +1,14 @@
 //! 侧栏、文件夹页、回收站、历史版本、模板: the Chinese key, then 繁體中文, 日本語, 한국어, Français, Español, العربية, Türkçe, Tiếng Việt
 //! ("" where there is none yet: English shows). `python3 tools/l10n/keys.py --missing ja` lists what is left.
 pub(super) const STRINGS: &[super::Row] = &[
+    ("包含子文件夹", ["包含子資料夾", "サブフォルダを含める", "하위 폴더 포함", "Inclure les sous-dossiers", "Incluir subcarpetas", "تضمين المجلدات الفرعية", "Alt klasörleri dahil et", "Gồm thư mục con"]),
+    ("打开文件夹", ["打開資料夾", "フォルダを開く", "폴더 열기", "Ouvrir le dossier", "Abrir carpeta", "فتح المجلد", "Klasörü aç", "Mở thư mục"]),
+    ("没有正文", ["沒有內文", "本文なし", "본문 없음", "Aucun texte", "Sin texto", "لا يوجد نص", "Metin yok", "Không có nội dung"]),
+    ("窗口布局", ["視窗佈局", "ウインドウのレイアウト", "창 레이아웃", "Disposition de la fenêtre", "Diseño de la ventana", "تخطيط النافذة", "Pencere düzeni", "Bố cục cửa sổ"]),
+    ("三栏在目录和正文之间显示笔记列表", ["三欄會在目錄和內文之間顯示筆記列表", "3 カラムでは目次と本文の間にメモの一覧を表示します", "3단에서는 목록과 본문 사이에 메모 목록을 표시합니다", "Trois colonnes ajoute une liste de notes à côté de l’éditeur", "Tres columnas añade una lista de notas junto al editor", "تضيف الأعمدة الثلاثة قائمة ملاحظات بجانب المحرر", "Üç sütun, düzenleyicinin yanına bir not listesi ekler", "Ba cột thêm danh sách ghi chú giữa mục lục và nội dung"]),
+    ("双栏", ["雙欄", "2 カラム", "2단", "Deux colonnes", "Dos columnas", "عمودان", "İki sütun", "Hai cột"]),
+    ("三栏", ["三欄", "3 カラム", "3단", "Trois colonnes", "Tres columnas", "ثلاثة أعمدة", "Üç sütun", "Ba cột"]),
+    ("切换双栏 / 三栏布局", ["切換雙欄／三欄佈局", "2 カラム／3 カラムを切り替え", "2단 / 3단 전환", "Basculer deux / trois colonnes", "Alternar dos / tres columnas", "التبديل بين عمودين / ثلاثة أعمدة", "İki / üç sütun arasında geç", "Chuyển hai / ba cột"]),
     ("新建子文档", ["新增子文件", "子ページを新規作成", "새 하위 페이지", "Nouvelle sous-page", "Nueva subpágina", "صفحة فرعية جديدة", "Yeni Alt Sayfa", "Trang con mới"]),
     ("重命名失败：{}", ["無法重新命名文件：{}", "名前を変更できません：{}", "이름을 바꿀 수 없습니다: {}", "Impossible de renommer : {}", "No se pudo renombrar: {}", "تعذّرت إعادة التسمية: {}", "Yeniden adlandırılamadı: {}", "Không thể đổi tên: {}"]),
     ("创建副本失败：{}", ["無法建立副本：{}", "複製できません：{}", "사본을 만들 수 없습니다: {}", "Impossible de dupliquer le document : {}", "No se pudo duplicar el documento: {}", "تعذّر إنشاء نسخة من المستند: {}", "Belge çoğaltılamadı: {}", "Không thể tạo bản sao tài liệu: {}"]),

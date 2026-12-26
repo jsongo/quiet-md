@@ -541,6 +541,12 @@ fn flush(events: &Sender<Event>) {
     if events.send(Event::Flush(tx)).is_ok() { let _ = rx.recv_timeout(Duration::from_secs(2)); }
 }
 
+// A paused or blocked link keeps its dirty state, but no expired timer
+// can make progress until a command wakes it (#885).
+fn sync_wait(paused: bool, blocked: bool, due: bool, next: Duration) -> Duration {
+    if paused || (blocked && !due) { FULL_SCAN } else { next }
+}
+
 fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, paused: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
     let key = link.key.clone();
     let report = |s: SyncState| { let _ = ctx.events.send(Event::Folder(key.clone(), s)); };
@@ -566,10 +572,10 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
     loop {
         if stop.load(Ordering::SeqCst) { return }
         let now = Instant::now();
-        let editing = last_saved.is_some_and(|t| t.elapsed() < EDITING) && !paused.load(Ordering::SeqCst);
+        let editing = last_saved.is_some_and(|t| t.elapsed() < EDITING) && !paused.load(Ordering::SeqCst) && !down && !blocked;
         let mut wake = [Some(scanned + FULL_SCAN), retry, last_change.map(|t| t + QUIET), first_change.map(|t| t + MOST), editing.then_some(warmed + WARM)].into_iter().flatten().min().unwrap_or(now + FULL_SCAN);
         if due || saved_now { wake = now }
-        match rx.recv_timeout(wake.saturating_duration_since(now)) {
+        match rx.recv_timeout(sync_wait(paused.load(Ordering::SeqCst), blocked, due, wake.saturating_duration_since(now))) {
             Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             Ok(Cmd::Dirty(paths)) => {
                 own.retain(|_, (t, _)| t.elapsed() < OWN_WRITE);

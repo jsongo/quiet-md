@@ -68,7 +68,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort(cx);
-                self.reveal_in_tree(&id, cx);
+                if crate::prefs::prefs().folder_name_unfolds { self.reveal_in_tree(&id, cx); }
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
                 if let Some(ed) = &self.editor { { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); } }
@@ -92,7 +92,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort(cx);
-                self.reveal_in_tree(&id, cx);
+                if crate::prefs::prefs().folder_name_unfolds { self.reveal_in_tree(&id, cx); }
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -114,7 +114,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort(cx);
-                self.reveal_in_tree(&id, cx);
+                if crate::prefs::prefs().folder_name_unfolds { self.reveal_in_tree(&id, cx); }
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }

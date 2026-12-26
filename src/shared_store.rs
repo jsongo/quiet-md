@@ -154,11 +154,10 @@ impl SharedStore {
     /// Each top-level folder against the disk: one whose folder is gone (no `.quiet/format.json`
     /// any more) closes and leaves the window; one gone before that is back opens again.
     /// The keys lost and found.
-    pub fn check_presence(&self) -> (Vec<String>, Vec<String>) {
+    pub fn check_presence(&self, presence: &std::collections::HashMap<PathBuf, bool>) -> (Vec<String>, Vec<String>) {
         let mut sh = self.0.borrow_mut();
-        let here = |p: &Path| p.join(fdl_core::library_paths::INTERNAL).join("format.json").fs_exists();
-        let lost: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_some() && !here(&r.path)).map(|r| r.key.clone()).collect();
-        let back: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_none() && here(&r.path)).map(|r| r.key.clone()).collect();
+        let lost: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_some() && presence.get(&r.path) == Some(&false)).map(|r| r.key.clone()).collect();
+        let back: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_none() && presence.get(&r.path) == Some(&true)).map(|r| r.key.clone()).collect();
         for k in &lost { sh.tops.lose(k, crate::l10n::tr("文件夹不在原来的位置了", "The folder is no longer where it was").to_string()); sh.entries.retain(|(e, _)| e != k); sh.entries_gen += 1; }
         for k in &back { sh.tops.retry(k); }
         let back: Vec<String> = back.into_iter().filter(|k| sh.tops.store(k).is_some()).collect();
@@ -612,11 +611,15 @@ impl SharedStore {
         self.each(|s| { let mut v = s.settings(); v.set_assets_beside(on); if let Err(e) = s.save_settings(&v) { out = Err(e) } });
         out
     }
+    /// Resolve only. Plain clipboard text doesn't need an attachment folder (#913).
+    pub fn assets_path_for(&self, id: &str) -> std::path::PathBuf {
+        self.0.try_borrow_mut().ok().and_then(|mut sh| sh.tops.store_of(id).map(|s| s.assets_dir_for(id))).unwrap_or_else(Store::assets_dir)
+    }
     /// Where page `id`'s new pictures and attachments go (`Store::assets_dir_for`), made; the
     /// top-level folder in front's `.assets/` when the page is not in a library (or the store is
     /// busy: never waited on here).
     pub fn assets_dir_for(&self, id: &str) -> std::path::PathBuf {
-        let d = self.0.try_borrow_mut().ok().and_then(|mut sh| sh.tops.store_of(id).map(|s| s.assets_dir_for(id))).unwrap_or_else(Store::assets_dir);
+        let d = self.assets_path_for(id);
         let _ = fdl_core::vfs::create_dir_all(&d);
         d
     }

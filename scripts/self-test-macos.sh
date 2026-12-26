@@ -18,6 +18,19 @@ unzip -q "$zip" -d "$place"
 # The zip keeps the bundle's name from before 0.2.1 (Quiet.app since): older updaters look for it.
 app="$place/quiet.md.app"
 codesign --verify --deep --strict "$app"
+# Finder must know the extensions even if no other Markdown editor is installed.
+python3 - "$app/Contents/Info.plist" <<'PYTHON'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as f:
+    info = plistlib.load(f)
+uti = "net.daringfireball.markdown"
+kind = next(t for t in info["UTImportedTypeDeclarations"] if t["UTTypeIdentifier"] == uti)
+editor = next(t for t in info["CFBundleDocumentTypes"] if uti in t["LSItemContentTypes"])
+assert editor["CFBundleTypeRole"] == "Editor"
+assert set(kind["UTTypeTagSpecification"]["public.filename-extension"]) == set(editor["CFBundleTypeExtensions"]) == {"md", "markdown", "mdown"}
+PYTHON
 # A notarized package also passes Gatekeeper as downloaded.
 if codesign -dv "$app" 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]'; then
   spctl --assess --type execute "$app"

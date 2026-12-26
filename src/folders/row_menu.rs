@@ -1,6 +1,6 @@
 //! A folder's row menu (its sidebar row's "…" or right click, a card's, its page header's "…"):
 //! each row says what it asks (`RowAct`); the window does it.
-use crate::design::{MenuItem, Popover};
+use crate::design::{MenuItem, MenuSeparator, Popover};
 use crate::l10n::tr;
 use gpui::{prelude::FluentBuilder, *};
 use std::path::PathBuf;
@@ -28,6 +28,8 @@ pub(crate) enum RowAct {
     Zip(PathBuf),
     Pin,
     Delete,
+    /// 三栏's column: its notes from the subfolders too, or this folder's own.
+    Subfolders,
 }
 
 pub(crate) type OnRow = Rc<dyn Fn(RowAct, &mut Window, &mut App)>;
@@ -46,6 +48,8 @@ pub(crate) struct FolderMenu {
     /// Its folder, where it can be shown in the Finder / exported as a .zip.
     pub reveal: Option<PathBuf>,
     pub zip: Option<PathBuf>,
+    /// From 三栏's column header: whether it lists the subfolders' notes too (a check row, first).
+    pub subfolders: Option<bool>,
 }
 
 fn ask(to: &OnRow, a: RowAct) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -65,6 +69,7 @@ pub(crate) fn folder_menu(m: FolderMenu, sort: Option<MenuItem>, copy: Vec<MenuI
         // the page header's "…" leads with 批量管理 over the page (the header has no button of its own), as a
         // top-level folder's "…" does
         .when(m.page, |d| d.child(row("fr-batch", "batch", crate::l10n::text("批量管理")).on_click(ask(to, RowAct::Batch))))
+        .when_some(m.subfolders, |d, on| d.child(MenuItem::new("fr-subfolders").icon("folder-open").label(tr("包含子文件夹", "Include Subfolders")).checked(on).on_click(ask(to, RowAct::Subfolders))).child(MenuSeparator::new()))
         .when(m.create, |d| d
             .child(row("fr-new-doc", "doc", tr("新建文档", "New document")).on_click(ask(to, RowAct::NewDoc)))
             .child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(ask(to, RowAct::NewFolder))))

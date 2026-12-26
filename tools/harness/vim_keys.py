@@ -82,6 +82,17 @@ def rows():
     assert "panicked" not in log
 
 
+def table_tabs():
+    steps = "key right\nwait 300\nrow Vim\nwait 700\nshowing Vim\nclick 560 182\nkey escape\n"
+    steps += keys(["g", "g", "j"], "first")
+    for i, key in enumerate(["tab", "tab", "tab", "tab", "shift-tab"]):
+        steps += keys([key], f"cell{i}")
+    sels, log, folder = run("table_tabs", steps)
+    assert sels["first"][0] == 2, sels
+    assert [sels[f"cell{i}"][:2] for i in range(5)] == [(3, 0), (4, 0), (5, 0), (5, 0), (4, 0)], sels
+    assert saved(folder).count("<tr>") == 2 and "panicked" not in log
+
+
 def visual():
     sels, log, folder = run("visual", "key escape\n" + keys(["g", "g", "V", "j"], "vj") + keys(["d"], "after"))
     xml = saved(folder)
@@ -133,7 +144,7 @@ def reading():
     assert "panicked" not in log
 
 
-cases = {"rows": rows, "visual": visual, "ime": ime, "undo": ime_undo, "reading": reading}
+cases = {"rows": rows, "table_tabs": table_tabs, "visual": visual, "ime": ime, "undo": ime_undo, "reading": reading}
 for name in (os.environ.get("VIM_CASES") or ",".join(cases)).split(","):
     cases[name]()
     print("ok", name)

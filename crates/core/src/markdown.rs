@@ -509,7 +509,7 @@ impl Writer<'_> {
                 }
                 None => String::new(),
             },
-            BlockKind::Table(t) => table(t, self.opts.file, &mut |k| self.object_link(k)),
+            BlockKind::Table(t) => table(t, self),
             BlockKind::Grid | BlockKind::Column { .. } => self.blocks(&b.children),
             // An add-on block: Markdown has nothing for it.
             BlockKind::Html(HtmlBlock { source, .. }) => {
@@ -1595,8 +1595,19 @@ pub fn write_file(doc: &Document, front: &str, base: Option<&Path>) -> String {
 /// tight. Never reflow unrelated paragraphs to make an empty row fit.
 fn grouped_lines(body: &str, opts: &Options) -> Option<String> {
     if !body.contains(BLANK) || opts.attach.is_some_and(|a| !a.lines) { return None }
-    // An existing spacer is the author's spelling. Don't migrate it on an unrelated save.
-    if opts.original.is_some_and(|o| o.lines().any(|l| l.trim() == BLANK)) { return None }
+    // Keep an untouched spacer in its original context. A marker elsewhere
+    // (even in a code fence) shouldn't force new gaps to use HTML (#846).
+    let mut kept = std::collections::HashSet::new();
+    if let Some(old) = opts.original.filter(|o| o.contains(BLANK)) {
+        let mut prev = None;
+        let mut gap = false;
+        for line in old.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line == BLANK { gap = true; continue }
+            if gap && let Some(left) = prev { kept.insert((left, line)); }
+            prev = Some(line);
+            gap = false;
+        }
+    }
     let fresh = opts.original.is_none_or(|o| front_matter(o.trim_start_matches('\u{feff}')).1.trim().is_empty());
     let (blocks, spans) = crate::paste::markdown_to_blocks_with_lines(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
     if blocks.len() < 5 || blocks.len() != spans.len() { return None }
@@ -1613,6 +1624,7 @@ fn grouped_lines(body: &str, opts: &Options) -> Option<String> {
         while i < blocks.len() && spacer(i) { i += 1; }
         if i + 1 >= blocks.len() { break }
         if ![start - 2, start - 1, i, i + 1].into_iter().all(plain) { continue }
+        if kept.contains(&(lines[spans[start - 1].0].trim(), lines[spans[i].0].trim())) { continue }
         if !fresh && (spans[start - 2].1 != spans[start - 1].0 || spans[i].1 != spans[i + 1].0) { continue }
         let mut a = start - 2;
         let mut b = i + 1;
@@ -2038,18 +2050,43 @@ fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     out
 }
 
-fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<String>) -> String {
+fn table(t: &Table, writer: &mut Writer<'_>) -> String {
+    let file = writer.opts.file;
     let cols = t.rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
     let mut cell = |c: &TableCell| {
-        let s = if c.blocks.iter().any(|b| matches!(b.kind, BlockKind::Todo { .. })) {
-            // A cell with a to-do: a block a line, `<br>` between, a to-do's marked `[ ]` / `[x]`, an
+        // Flatten containers before deciding how to escape a cell. Without a to-do the
+        // reader parses all lines together, so two literal dollars can form one equation.
+        let mut flat = Vec::new();
+        let nested = c.blocks.iter().any(|b| !b.children.is_empty() || matches!(b.kind, BlockKind::Table(_)));
+        if nested {
+            let mut stack: Vec<_> = c.blocks.iter().rev().collect();
+            while let Some(b) = stack.pop() {
+                stack.extend(b.children.iter().rev());
+                if let BlockKind::Table(nested) = &b.kind {
+                    stack.extend(nested.rows.iter().flatten().rev().flat_map(|c| c.blocks.iter().rev()));
+                    continue
+                }
+                if b.text.is_empty() && !b.children.is_empty() && !matches!(b.kind, BlockKind::Todo { .. }) { continue }
+                flat.push(b);
+            }
+        }
+        let plain = if nested { &[][..] } else { &c.blocks[..] };
+        let blocks = || plain.iter().chain(flat.iter().copied());
+        let s = if blocks().any(|b| matches!(b.kind, BlockKind::Todo { .. } | BlockKind::Image { .. } | BlockKind::File(_))) {
+            // A cell with a to-do or attachment: a block a line, `<br>` between, a to-do's marked `[ ]` / `[x]`, an
             // empty line an empty paragraph; each line written alone, as it is read back (a block's
             // own line breaks start blocks then: Loss::LineBreaks).
             let mut lines = vec![];
-            for b in &c.blocks {
+            for b in blocks() {
+                if matches!(b.kind, BlockKind::Image { .. } | BlockKind::File(_)) {
+                    // A backtick in an HTML attribute must not pair with one past the next <br>.
+                    let line = writer.block(b, 1);
+                    lines.push(if line.starts_with("<img ") { line.replace('`', "&#96;") } else { line });
+                    continue
+                }
                 let mut at = 0;
                 for (n, line) in b.text.text.split('\n').enumerate() {
-                    let s = inline(&b.text.slice(at..at + line.len()), files);
+                    let s = inline(&b.text.slice(at..at + line.len()), &mut |k| writer.object_link(k));
                     at += line.len() + 1;
                     lines.push(match b.kind {
                         BlockKind::Todo { done } if n == 0 => format!("{}{}{s}", if done { "[x]" } else { "[ ]" }, if s.is_empty() { "" } else { " " }),
@@ -2061,11 +2098,11 @@ fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<St
         } else {
             // Its paragraphs are lines of one (`<br>` between), as read back: written as one, escaped alike.
             let mut text = RichText::default();
-            for b in c.blocks.iter().filter(|b| !inline(&b.text, files).is_empty()) {
-                if !text.is_empty() { text.push("\n", Marks::default()) }
+            for (i, b) in blocks().filter(|b| nested || !inline(&b.text, &mut |k| writer.object_link(k)).is_empty()).enumerate() {
+                if i > 0 { text.push("\n", Marks::default()) }
                 text.append(&b.text);
             }
-            inline(&text, files).replace('|', "\\|")
+            inline(&text, &mut |k| writer.object_link(k)).replace('|', "\\|")
         };
         // A reader drops the spaces around a cell's words: a file holds them (`&#32;`).
         if file { hold_end(hold_lead(s, true)) } else { s }
@@ -2078,7 +2115,7 @@ fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<St
     // A column's alignment is its cells' most common one (ties go to the
     // header's), so a row added since keeps the column as it was.
     let sep = |c: usize| {
-        let of = |r: &Vec<TableCell>| r.get(c).and_then(|x| x.blocks.first()).map(|b| b.align);
+        let of = |r: &Vec<TableCell>| r.get(c).and_then(|x| x.blocks.iter().find(|b| !matches!(b.kind, BlockKind::Image { .. }))).map(|b| b.align);
         let n = |a| t.rows.iter().filter(|r| of(r) == Some(a)).count();
         let head = t.rows.first().and_then(of).unwrap_or_default();
         let a = [Align::Left, Align::Center, Align::Right].into_iter().fold(head, |best, a| if n(a) > n(best) { a } else { best });
@@ -2507,6 +2544,17 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
 mod tests {
     /// Typora's `[TOC]` (#709): a line of its own is the page's headings, and is written back as it was.
     #[test]
+    fn table_picture_alignment_survives_text_column_alignment() {
+        let source = r#"| Text |
+| --- |
+| before<br><img src="a.png" width="50%" alt="`" align="right"><br>after\` |"#;
+        let doc = parse_file(source, "t", None);
+        let once = write_file(&doc, "", None);
+        assert!(once.contains(r#"align="right""#), "{once}");
+        assert_eq!(write_file(&parse_file(&once, "t", None), "", None), once);
+    }
+
+    #[test]
     fn a_toc_line_is_told_and_kept() {
         let md = "# A\n\n[TOC]\n\n## B\n\n[toc]\n\nsee \\[TOC\\] here\n\n`[TOC]`\n\n- \\[TOC\\]\n";
         let mut doc = parse_file(md, "t", None);
@@ -2695,6 +2743,23 @@ mod tests {
         assert_eq!(seen.len(), Loss::Unknown as usize, "{seen:?}");
         let doc = crate::docxml::parse(&fixture).unwrap();
         assert!(losses(&doc).contains(&Loss::IconCover));
+    }
+
+    #[test]
+    fn table_block_attachments_are_copied_on_export() {
+        let root = crate::vfs::TestDir::new("quiet-table-assets");
+        crate::vfs::create_dir_all(root.join(".assets")).unwrap();
+        crate::vfs::write(root.join(".assets/map.png"), b"map").unwrap();
+        crate::vfs::write(root.join(".assets/spec.pdf"), b"spec").unwrap();
+        let mut table = Table { col_widths: vec![], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty()]], nowrap: vec![] };
+        table.rows[0][0].blocks = vec![
+            Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/map.png".into(), width: None, height: None, caption: None, crop: None, share: None }, RichText::default()),
+            Block::new(BlockKind::File(FileBlock { src_kind: "path".into(), src: ".assets/spec.pdf".into(), name: "Spec".into(), view: FileView::Card }), RichText::default()),
+        ];
+        let doc = Document { blocks: vec![Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
+        let out = export(&doc, &Options { assets: Some("out.assets"), library_dir: Some(&root), ..Default::default() });
+        assert_eq!((out.files.len(), out.missing), (2, 0));
+        assert!(out.text.contains("](out.assets/map.png)<br>[Spec](out.assets/spec.pdf)"), "{}", out.text);
     }
 
     #[test]
@@ -3084,6 +3149,47 @@ mod tests {
                 assert!(now.len() == was.len() && changed.len() == 1, "block {i}:\n{out}");
             }
         }
+    }
+
+    #[test]
+    fn nested_cell_escapes_dollars_across_lines() {
+        let mut d = parse_file("| title |\n| --- |\n| body |\n", "t", None);
+        let BlockKind::Table(t) = &mut d.blocks[0].kind else { panic!() };
+        let mut quote = Block::text("");
+        quote.kind = BlockKind::Quote;
+        quote.children = vec![Block::text("$"), Block::new(BlockKind::Text, crate::paste::md_inline("<u>$</u>"))];
+        t.rows[1][0].blocks = vec![quote];
+        let md = write_file(&d, "", None);
+        assert!(md.contains(r"\$<br><u>$</u>"), "{md}");
+        assert_eq!(write_file(&parse_file(&md, "t", None), "", None), md);
+    }
+
+    #[test]
+    fn markdown_table_keeps_nested_words_in_order() {
+        let mut d = parse_file("| Kind | Content |\n| --- | --- |\n| sample | parent |\n", "t", None);
+        let BlockKind::Table(t) = &mut d.blocks[0].kind else { panic!() };
+        let cell = &mut t.rows[1][1];
+        let mut parent = Block::text("parent");
+        parent.kind = BlockKind::Todo { done: false };
+        let mut child = Block::text("child");
+        child.kind = BlockKind::Todo { done: true };
+        parent.children.push(child);
+        let mut quote = Block::text("");
+        quote.kind = BlockKind::Quote;
+        quote.children.push(Block::text("quoted | text"));
+        cell.blocks = vec![parent, quote, Block::text("after")];
+        let md = write_file(&d, "", None);
+        assert!(md.contains("[ ] parent<br>[x] child<br>quoted \\| text<br>after"), "{md}");
+        assert_eq!(write_file(&parse_file(&md, "t", None), "", None), md);
+    }
+
+    #[test]
+    fn a_legacy_spacer_does_not_force_html_on_other_groups() {
+        let original = "a\nb\n&nbsp;\nc\nd\n\n# More\n\ne\nf\ng\nh\n";
+        assert_eq!(preserved(original, |_| {}), original);
+        let saved = preserved(original, |d| d.blocks.insert(8, Block::text("")));
+        assert_eq!(saved, "a\nb\n&nbsp;\nc\nd\n\n# More\n\ne\nf\n\ng\nh\n");
+        assert_eq!(preserved(&saved, |_| {}), saved);
     }
 
     fn preserved(original: &str, edit: impl FnOnce(&mut Document)) -> String {
@@ -3918,11 +4024,13 @@ mod tests {
     fn exports_tables() {
         let cell = |s: &str| TableCell { blocks: vec![Block::text(s)], ..TableCell::empty() };
         let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]], nowrap: vec![] };
-        assert_eq!(table(&t, false, &mut |_| None), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
+        let opts = Options::default();
+        let mut writer = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
+        assert_eq!(table(&t, &mut writer), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // 表注写在表格上一行,与表格隔一个空行;公式仍是 $…$ 源码。
         let mut captioned = t.clone();
         captioned.caption = Some("材料 $x^2$".into());
-        assert_eq!(table(&captioned, false, &mut |_| None), "材料 $x^2$\n\n| a | b\\|c |\n| --- | --- |\n| 1 |  |");
+        assert_eq!(table(&captioned, &mut writer), "材料 $x^2$\n\n| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // Column alignment reads back from the delimiter row.
         let src = "| a | b | c |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |";
         let doc = parse_file(src, "t", None);

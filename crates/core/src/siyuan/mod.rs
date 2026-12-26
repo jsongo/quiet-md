@@ -126,6 +126,37 @@ fn is_id(s: &str) -> bool {
     b.len() == 22 && b[14] == b'-' && b[..14].iter().all(u8::is_ascii_digit) && b[15..].iter().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
 }
 
+// SiYuan also writes ordinary links to documents and blocks, sometimes
+// with a query such as ?focus=1. Only accept the exact block URL shape.
+fn block_url(href: &str) -> Option<&str> {
+    let prefix = "siyuan://blocks/";
+    let href = href.trim();
+    if !href.get(..prefix.len())?.eq_ignore_ascii_case(prefix) { return None }
+    let id = href[prefix.len()..].split(['?', '#']).next()?.trim_end_matches('/');
+    is_id(id).then_some(id)
+}
+
+// Without an explicit tree position use the first mention in the parent.
+// Only direct children's file ids are looked up in this map.
+fn linked_order(tree: &Value) -> HashMap<&str, usize> {
+    let mut order = HashMap::new();
+    let mut stack = vec![tree];
+    while let Some(n) = stack.pop() {
+        let id = match ty(n) {
+            "NodeTextMark" => Some(block_url(st(n, "TextMarkAHref")).unwrap_or_else(|| st(n, "TextMarkBlockRefID"))),
+            "NodeLink" => child(n, "NodeLinkDest").and_then(|c| block_url(st(c, "Data"))),
+            "NodeBlockRef" => child(n, "NodeBlockRefID").map(|c| st(c, "Data")),
+            _ => None,
+        };
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            let rank = order.len();
+            order.entry(id).or_insert(rank);
+        }
+        stack.extend(kids(n).iter().rev());
+    }
+    order
+}
+
 fn sy_files(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = crate::vfs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "sy") && p.fs_is_file()).collect();
     out.sort();
@@ -212,7 +243,17 @@ impl Source {
         fn walk(dir: &Path, nb: usize, sort: &HashMap<String, i64>, parent: Option<usize>, out: &mut Vec<Doc>, report: &mut Report) {
             let mut files = sy_files(dir);
             let id = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            files.sort_by_cached_key(|p| (sort.get(&id(p)).copied().unwrap_or(i64::MAX), id(p)));
+            if files.len() > 1 {
+                let links = parent.map(|i| linked_order(&out[i].tree)).unwrap_or_default();
+                files.sort_by_cached_key(|p| {
+                    let key = id(p);
+                    let rank = match sort.get(&key) {
+                        Some(&n) => (false, n, 0),
+                        None => (true, 0, links.get(key.as_str()).copied().unwrap_or(usize::MAX)),
+                    };
+                    (rank, key)
+                });
+            }
             for f in &files {
                 let tree = crate::vfs::read(f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(|v| ty(v) == "NodeDocument");
                 let at = match tree {
@@ -309,7 +350,16 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
         let made = time(&docs[i].sy).unwrap_or_else(crate::time::now);
         let changed = time(prop(&docs[i].tree, "updated")).unwrap_or(made).max(made);
         if let Some(p) = store.file_path(&lib[i]) { let _ = crate::vfs::set_modified(&p, changed); }
-        let _ = store.update_meta(&lib[i], |m| { m.created = made; m.modified = changed; });
+        // Automatic sorting during import leaves pages unnumbered. Save the
+        // source order on the visible row (a folder when the page has children).
+        let folder = store.folder_of_note(&lib[i]);
+        let order = i as u64 + 2; // the folder's own note has position 1
+        store.update_meta(&lib[i], |m| {
+            m.created = made;
+            m.modified = changed;
+            if folder.is_none() { m.order = order; }
+        })?;
+        if let Some(f) = folder { store.update_meta(&f, |m| m.order = order)?; }
         report.docs += 1;
     }
     Ok(report)
@@ -1005,7 +1055,7 @@ impl Conv<'_> {
                 "NodeBlockRef" => {
                     let id = child(n, "NodeBlockRefID").map(|c| st(c, "Data")).unwrap_or_default().to_string();
                     let (text, sub) = match (child(n, "NodeBlockRefText"), child(n, "NodeBlockRefDynText")) { (Some(t), _) => (plain(t), "s"), (_, Some(t)) => (plain(t), "d"), _ => (String::new(), "d") };
-                    self.reference(&id, &text, sub, m, out);
+                    self.reference(&id, &text, Some(sub), m, out);
                 }
                 "NodeFileAnnotationRef" => { self.degrade("file-annotation-ref"); push(out, &plain(n), m) }
                 t if is_syntax(t) => {}
@@ -1042,7 +1092,7 @@ impl Conv<'_> {
             m.inline = Some(crate::docxml::to_inline(InlineKind::Equation(st(n, "TextMarkInlineMathContent").trim().to_string())));
             return push(out, crate::model::EQUATION, &m);
         }
-        if has("block-ref") { return self.reference(st(n, "TextMarkBlockRefID"), &text, st(n, "TextMarkBlockRefSubtype"), &m, out) }
+        if has("block-ref") { return self.reference(st(n, "TextMarkBlockRefID"), &text, Some(st(n, "TextMarkBlockRefSubtype")), &m, out) }
         if has("a") { return self.link(st(n, "TextMarkAHref"), &text, &m, out) }
         // A tag, `#标签#` in 思源, is text as Obsidian's `#标签` is.
         push(out, &if has("tag") { format!("#{text}") } else { text }, &m);
@@ -1052,8 +1102,13 @@ impl Conv<'_> {
         }
     }
 
-    /// A link: to a 思源 asset, the file itself (copied); else as it is.
+    /// Keep the original URL when its target is outside the imported notebooks.
     fn link(&mut self, href: &str, text: &str, m: &Marks, out: &mut Vec<Piece>) {
+        if let Some(target) = block_url(href)
+            && let Some(&(d, _)) = self.index.get(target)
+            && !self.lib[d].is_empty() && self.files[d].is_some() && self.files[self.at].is_some() {
+            return self.reference(target, text, None, m, out)
+        }
         if !href.contains("://") && let Some(from) = self.asset(href) && let Some(to) = self.assets.copy(&from) {
             let name = if text.trim().is_empty() { asset_name(&from) } else { text.trim().to_string() };
             let f = FileBlock { src_kind: "path".into(), src: to.to_string_lossy().to_string(), name, view: FileView::Card };
@@ -1067,7 +1122,7 @@ impl Conv<'_> {
     /// 块引用 `((id "text"))`: to a document, an @文档 link (or a link
     /// with the reference's own text, when it has one); to a heading, a
     /// link to it; to any other block, a link to the heading above it, else its document.
-    fn reference(&mut self, target: &str, text: &str, subtype: &str, m: &Marks, out: &mut Vec<Piece>) {
+    fn reference(&mut self, target: &str, text: &str, subtype: Option<&str>, m: &Marks, out: &mut Vec<Piece>) {
         let (here, page) = (self.docs[self.at].title.clone(), self.lib[self.at].clone());
         let note = |text: &str| Ref { doc: here.clone(), page: page.clone(), text: text.to_string(), target: target.to_string() };
         let Some((d, t)) = self.index.get(target).cloned().filter(|(d, _)| !self.lib[*d].is_empty()) else {
@@ -1077,10 +1132,10 @@ impl Conv<'_> {
         };
         let title = self.docs[d].title.clone();
         let text = if text.trim().is_empty() { match &t { Target::Heading(h) => h.clone(), _ => title.clone() } } else { text.to_string() };
-        let path = match (&self.files[self.at], &self.files[d]) { _ if d == self.at => String::new(), (Some(a), Some(b)) => relative(a, b), _ => String::new() };
+        let path = match (&self.files[self.at], &self.files[d]) { _ if d == self.at && subtype.is_some() => String::new(), (Some(a), Some(b)) => relative(a, b), _ => String::new() };
         let href = |anchor: Option<&str>| match anchor { Some(a) => format!("{path}#{}", encode(a)), None => path.clone() };
         match t {
-            Target::Doc if subtype != "s" || text == title => {
+            Target::Doc if subtype.is_some_and(|s| s != "s" || text == title) => {
                 let link = InlineDocLink { id: self.lib[d].clone(), title };
                 push(out, crate::model::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(link))), ..m.clone() })
             }

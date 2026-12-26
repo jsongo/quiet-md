@@ -27,7 +27,7 @@ impl Store {
 
     /// Whether page `id` keeps files of its own beside it (a document in the library's folders).
     fn keeps_own_files(&self, id: &str) -> bool {
-        self.index.get(id).is_some_and(|m| !self.flat && !m.local() && m.folder.is_none() && m.kind.is_doc() && !m.rel.is_empty() && !m.obsidian_base() && !self.is_html(id))
+        self.index.get(id).is_some_and(|m| !self.flat && !m.local() && m.folder.is_none() && m.kind.is_doc() && !m.rel.is_empty() && !m.obsidian_base() && !m.only_read())
     }
 
     /// The folder (relative to the library) the page whose file is at `rel` keeps its files in:
@@ -78,22 +78,38 @@ impl Store {
     pub(super) fn move_own_dirs(&mut self, own: &[(String, String)], folders: &[(String, String)]) {
         for (from, dest) in own {
             let now = folders.iter().find_map(|(p, to)| format!("{from}/").strip_prefix(p.as_str()).map(|r| format!("{to}/{}", r.trim_end_matches('/')))).unwrap_or_else(|| from.clone());
-            if now == *dest { continue }
-            if let Err(e) = self.move_dir_into(&now, dest) { self.warnings.push(format!("未能移动文档的图片文件夹（{now}）：{e}")); }
+            let original = self.abs(from);
+            let record = |old: PathBuf, new: PathBuf| {
+                for journal in self.file_changes.iter().filter_map(|w| w.upgrade()) {
+                    journal.lock().unwrap().assets.push((old.clone(), new.clone()));
+                }
+            };
+            let target = self.abs(dest);
+            if now == *dest {
+                record(original, target);
+            } else if let Err(e) = self.move_dir_into(&now, dest, &original, record) {
+                self.warnings.push(format!("未能移动文档的图片文件夹（{now}）：{e}"));
+            }
         }
     }
 
-    /// Folder `from` moved to `to` (both relative): renamed when `to` is free (or the same but for
-    /// case), else what is in it moved in beside what is there, a name already there left where it was.
-    pub(super) fn move_dir_into(&self, from: &str, to: &str) -> Result<()> {
+    /// Merging into an existing directory may leave collisions behind. Only
+    /// redirect live editors to entries that actually moved.
+    fn move_dir_into(&self, from: &str, to: &str, original: &Path, record: impl Fn(PathBuf, PathBuf)) -> Result<()> {
         let (a, b) = (self.abs(from), self.abs(to));
         if let Some(p) = b.parent() { crate::vfs::create_dir_all(p)?; }
-        if from.eq_ignore_ascii_case(to) || b.fs_symlink_metadata().is_err() { return Ok(crate::vfs::rename(&a, &b)?) }
+        if from.eq_ignore_ascii_case(to) || b.fs_symlink_metadata().is_err() {
+            crate::vfs::rename(&a, &b)?;
+            record(original.to_path_buf(), b);
+            return Ok(())
+        }
         for e in crate::vfs::read_dir(&a)?.flatten() {
             let to = b.join(e.file_name());
-            if to.fs_symlink_metadata().is_err() { crate::vfs::rename(e.path(), &to)?; }
+            if to.fs_symlink_metadata().is_err() {
+                crate::vfs::rename(e.path(), &to)?;
+                record(original.join(e.file_name()), to);
+            }
         }
-        // (emptied: gone; something left, as a name was taken, stays)
         let _ = crate::vfs::remove_dir(&a);
         Ok(())
     }
@@ -324,6 +340,21 @@ mod tests {
     /// own folder goes along each time: renamed, moved into a folder, into another top-level
     /// folder, to the 回收站 and back, and gone when the 回收站 is emptied.
     #[test]
+    fn asset_moves_never_redirect_to_an_unrelated_picture() {
+        let d = crate::vfs::TestDir::new("fdl-own-collision");
+        let mut s = Store::open_at(d.to_path_buf()).unwrap();
+        for dir in ["a.assets", "b.assets"] {
+            crate::vfs::create_dir_all(d.join(dir)).unwrap();
+            crate::vfs::write(d.join(dir).join("same.png"), dir).unwrap();
+        }
+        crate::vfs::write(d.join("a.assets/move.png"), "x").unwrap();
+        let journal = s.track_file_changes();
+        s.move_own_dirs(&[("a.assets".into(), "b.assets".into())], &[]);
+        assert_eq!(journal.take_assets(), [(d.join("a.assets/move.png"), d.join("b.assets/move.png"))]);
+        assert_eq!(crate::vfs::read(d.join("a.assets/same.png")).unwrap(), b"a.assets");
+    }
+
+    #[test]
     fn the_windows_writers_take_the_folder_along() {
         let d = crate::vfs::TestDir::new("fdl-own-window");
         let open = |d: &Path| { let mut s = Store::open_at(d.to_path_buf()).unwrap(); let mut w = s.tree_writer(); w.list_with(None, true); s.adopt(w); s };
@@ -382,7 +413,9 @@ mod tests {
         assert!(again.index.values().all(|m| !m.rel.contains(".assets")), "an own folder is listed");
         assert_eq!(shown(&again, &id), vec![p.clone()]);
         // renamed: the folder too, and both pages point there
+        let journal = again.track_file_changes();
         again.rename(&id, "月报").unwrap();
+        assert_eq!(journal.take_assets(), [(d.join("工作/周报.assets"), d.join("工作/月报.assets"))]);
         let q = d.join("工作/月报.assets/a.png");
         assert!(q.fs_is_file() && !d.join("工作/周报.assets").fs_exists());
         assert_eq!(shown(&again, &id), vec![q.clone()]);

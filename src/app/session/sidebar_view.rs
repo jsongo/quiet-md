@@ -345,8 +345,14 @@ impl Workspace {
         let id = e.id.clone();
         let id2 = e.id.clone();
         let (in_lib, pinned) = (key == "doc", key == "pinned");
+        // 三栏's notes carried here go into this folder (`three_pane::NoteDrag`)
+        let into = (in_lib && e.meta.folder.is_some()).then(|| e.id.clone());
         div()
             .id(SharedString::from(format!("{key}-{}", e.id)))
+            .when_some(into, |d, folder| d.drag_over::<super::three_pane::NoteDrag>(|s, _, _, _| s.bg(Theme::sidebar_landed()))
+                .on_drop(cx.listener(move |w, d: &super::three_pane::NoteDrag, _, cx| {
+                    for id in d.ids.iter().filter(|x| **x != folder) { w.move_into_folder(id, &folder, cx); }
+                })))
             .group("doc-row")
             .mb(px(ROW_GAP))
             .rounded(px(ROW_R))
@@ -507,7 +513,7 @@ impl Workspace {
         let selected = (self.view == View::Doc && (self.current.as_deref() == Some(e.id.as_str()) || (note.is_some() && self.current.as_deref() == note))) || (self.view == View::Folder && self.folder_current.as_deref() == Some(e.id.as_str()))
             // the open page is inside this folded folder (`here_row`, #556)
             || (key == "doc" && self.sidebar.read(cx).here.as_deref() == Some(e.id.as_str()));
-        let renaming = self.rename.as_ref().filter(|r| r.id == e.id).map(|r| r.field.clone());
+        let renaming = self.rename.as_ref().filter(|r| r.id == e.id && !self.notes_shows(&e.id)).map(|r| r.field.clone());
         let title = match renaming {
             // The field opens with the text exactly where the name was (2 + 1 + 6 = the
             // label's 9): a white well with a thin edge, wrapped in a soft focus ring.

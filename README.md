@@ -64,6 +64,8 @@
 
 Headings, lists, to-dos, quotes, callouts, columns, tables with merged cells, code with syntax highlighting, LaTeX math, images, files and covers. Markdown shortcuts work as you type, and the `/` menu has everything else. Mention another note to link it; the other note lists its backlinks. Databases keep records with select, date, number, formula, lookup and link fields, in views you filter, sort and group; each cell of a Notes column is a real note. The … menu has Focus Mode and Typewriter Mode, ⌘⇧F turns on Paragraph Focus, and View › Zoom In enlarges the text alone.
 
+To paste just the text of a code snippet, use `⌘⇧V` on macOS or `Ctrl+Shift+V` on Windows and Linux. To type a single bracket, turn off **Settings › Editing › Auto-pair brackets and quotes**. **Settings › Appearance › First-line indent** changes how paragraphs look on screen and in print without adding spaces to your text.
+
 ### Draw
 
 <p align="center">
@@ -79,6 +81,8 @@ The sidebar groups your top-level folders, and the sort button at its top orders
 Use the tag icon in the sidebar header to switch between **Folders** and **Tags**. The tags list is a tree of `a/b` paths, each with how many notes are under it; pick a tag to list those notes beneath. In the folders list every folder's row ends with how many notes it holds, subfolders included, each note counted once.
 
 ### Bring your notes
+
+To edit a single Markdown file in place on macOS, select it in Finder and choose **Open With › Quiet**. To make Quiet the default for that file type, choose **Get Info › Open with › Quiet › Change All**.
 
 Import from Another App… (in the File menu) finds your Obsidian, Logseq, iA Writer and Typora libraries and SiYuan workspaces on this computer and copies them in, leaving the originals alone. Obsidian `[[wikilinks]]` keep working: click one to open the note it points to. Later, drag Markdown files and folders onto a folder's page or straight into a sidebar folder. Notes go out again as Markdown or PDF, or straight to the printer.
 
@@ -211,7 +215,8 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 ## Recent updates
 
-- **0.2.16** (Dec 22) Large Markdown files show their first paragraphs while the rest loads. Background saves reduce pauses as you type, and large libraries open faster. Documents from the sidebar, links and search open in new tabs by default. Link buttons can open local files, folders and apps. Select All stays within one folder in the sidebar. This release also fixes flicker when resizing, preserves to-dos in table cells in the CLI and fills gaps in eight translations.
+- **0.2.17** (Dec 25) The optional three-column desktop layout keeps folders, note previews and the editor in view. Choose Three columns under Settings → Appearance → Window layout. This release also improves web image pasting, animated GIFs, Markdown tables, SiYuan links and child order on import, board image refresh and PDF links on Linux.
+- **0.2.16** (Dec 22) Faster opening of large files, smoother typing and a new tab by default when opening notes.
 - **0.2.15** (Dec 21): a picture copied alone pastes as a picture in other apps, big photos and web pictures too; countdowns set to notify post a system notification when they end; a line break in a table cell no longer overlaps; Chinese in board text on Windows; folder cards animate on hover again.
 - **0.2.14** (Dec 20): preview .html files; embed another page and edit it in place; a format painter; pictures beside their page in a <page>.assets folder; multiple cursors; PicGo uploads; typing stays fast in million-character pages; PDF and printing on Linux; sync by account instead of end-to-end encryption, older versions unaffected.
 - **0.2.13** (Dec 18): lock documents and folders; typing about twice as fast and packages a third smaller; folders export as a zip; sync no longer silently loses an edit; with update checks off, Quiet stays offline (#771); `quiet window` and `quiet render`.

@@ -282,6 +282,9 @@ pub fn helper_main(args: &[String]) -> i32 {
         (a.gtk_main)();
         (*job).code
     };
+    if code == DONE && let Some(out) = unsafe { &(*job).out } && let Ok(html) = std::fs::read_to_string(&page) {
+        super::linux_links::restore(Path::new(out), &html);
+    }
     // With 编辑 › 页码 on, the number at the bottom centre of each page (WebKitGTK has no @page margin boxes).
     if code == DONE && numbers == "1" && let Some(out) = unsafe { &(*job).out } && let Err(e) = number_pages(Path::new(out)) {
         eprintln!("page numbers: {e}");

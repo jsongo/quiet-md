@@ -2024,13 +2024,17 @@ impl Editor {
                 Bounds::new(at, size(px(2.), l.line_height))
             })
         };
+        // A divider has a highlight but no text layout. Treating it as offscreen
+        // makes the list jump to it, then jump back on the next arrow key (#915).
+        let divider = |id| self.core.block(id).is_some_and(|b| matches!(b.kind, BlockKind::Divider));
         let (block, target) = match req {
             Reveal::Caret | Reveal::At(_) => match self.core.block_sel {
                 Some(b) => (b.head, self.block_bounds.borrow().get(&b.head).copied()),
                 // A selected image has no text layout: keep its box in view.
                 None => {
                     let h = self.core.sel.head;
-                    (h.block, caret_rect(h).or_else(|| self.img.boxes.borrow().get(&h.block).copied()))
+                    (h.block, caret_rect(h).or_else(|| self.img.boxes.borrow().get(&h.block).copied())
+                        .or_else(|| self.block_bounds.borrow().get(&h.block).copied().filter(|_| divider(h.block))))
                 }
             },
             Reveal::Find(p) => (p.block, caret_rect(p)),
@@ -2060,7 +2064,7 @@ impl Editor {
         let margin = px(40.);
         // 打字机模式: a caret (not a selection, nor a word being composed) keeps
         // its line in the middle; a line taller than the page reveals as usual.
-        let tw = matches!(req, Reveal::Caret) && self.typewriter_on() && t.size.height <= view.size.height - margin * 2.;
+        let tw = matches!(req, Reveal::Caret) && self.typewriter_on() && !divider(block) && t.size.height <= view.size.height - margin * 2.;
         let d = match req {
             Reveal::Caret if tw => {
                 let d = t.center().y - (view.top() + view.size.height * TYPEWRITER_LINE);
@@ -2566,6 +2570,8 @@ impl Editor {
         let t0 = web_time::Instant::now();
         if self.html_focus.as_ref().is_some_and(|f| !f.is_focused(window)) { self.html_focus = None; }
         if let Some(page) = self.html_page(window, cx) { return page }
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        if let Some(page) = self.pdf_page(window, cx) { return page }
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).

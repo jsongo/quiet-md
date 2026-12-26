@@ -44,19 +44,20 @@ pub(crate) struct Laid {
 impl Sidebar {
     /// The tree's rows as shown (folded folders' insides left out), each with its depth; while a
     /// row is carried, without it and what is inside it.
-    pub(crate) fn rows(&self, entries: &crate::entries::Entries, key: (u64, u64), order: crate::page_order::Order, overrides: Rc<crate::page_order::FolderSorts>) -> Rc<Vec<Row>> {
+    pub(crate) fn rows(&self, entries: &crate::entries::Entries, key: (u64, u64), order: crate::page_order::Order, overrides: Rc<crate::page_order::FolderSorts>, folders_only: bool) -> Rc<Vec<Row>> {
         let mut c = self.drag.rows.borrow_mut();
         // 文件夹级排序 travels with the rows: a new map (`set_override`) is a new `Rc`.
-        if c.key != key || c.order != Some(order) || !Rc::ptr_eq(&c.overrides, &overrides) || c.expanded != self.expanded {
+        if c.folders_only != folders_only || c.key != key || c.order != Some(order) || !Rc::ptr_eq(&c.overrides, &overrides) || c.expanded != self.expanded {
             let tree = crate::tree::Tree::with_overrides(entries, Some(order), Some(&overrides));
             c.rows = tree.rows(|id| self.expanded.contains(id)).into_iter()
+                .filter(|(e, _)| !folders_only || e.meta.folder.is_some())
                 .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth, notes: tree.notes_under(&e.id) }).collect::<Vec<_>>().into();
             // A folder's 正文 is its own row, not something inside it.
             let notes: HashSet<&str> = entries.iter().filter_map(|e| e.note.as_deref()).collect();
-            let parents = entries.iter().filter(|e| !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();
+            let parents = entries.iter().filter(|e| (!folders_only || e.meta.folder.is_some()) && !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();
             let mut by_id: Vec<usize> = (0..c.rows.len()).collect();
             by_id.sort_by(|&a, &b| c.rows[a].entry.id.cmp(&c.rows[b].entry.id));
-            *c = RowCache { by_id: by_id.into(), key, order: Some(order), overrides, expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
+            *c = RowCache { folders_only, by_id: by_id.into(), key, order: Some(order), overrides, expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
         }
         let Some(drag) = self.drag.active.as_ref().filter(|d| d.started) else { return c.rows.clone() };
         Rc::new(c.rows.iter().filter(|r| !drag.excluded.contains(&r.entry.id)).cloned().collect())

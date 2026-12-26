@@ -419,7 +419,7 @@ impl Writer<'_> {
             BlockKind::Image { src, width, height, caption, crop, .. } => {
                 let _ = write!(out, "<div class=\"img\"{align}>");
                 match picture(self.pictures, src) {
-                    Some(uri) => out.push_str(&image(&uri, *width, *height, *crop)),
+                    Some(uri) => image(out, &uri, *width, *height, *crop),
                     None => {
                         let _ = write!(out, "<div class=\"raw\">{}</div>", esc(crate::l10n::tr("图片不可用", "Image unavailable")));
                     }
@@ -561,19 +561,19 @@ impl Writer<'_> {
     }
 }
 
-fn image(uri: &str, width: Option<f32>, height: Option<f32>, crop: Option<[f32; 4]>) -> String {
+fn image(out: &mut String, uri: &str, width: Option<f32>, height: Option<f32>, crop: Option<[f32; 4]>) {
     match (crop, width, height) {
         (Some([l, t, r, b]), Some(w), Some(h)) if r > l && b > t => {
             let (fw, fh) = (w / (r - l), h / (b - t));
-            format!(
+            let _ = write!(out,
                 "<span class=\"crop\" style=\"width:{w:.0}px;height:{h:.0}px\"><img src=\"{uri}\" style=\"width:{fw:.1}px;height:{fh:.1}px;margin-left:{:.1}px;margin-top:{:.1}px\"></span>",
                 -l * fw,
                 -t * fh
-            )
+            );
         }
         _ => {
             let size = width.map(|w| format!(" style=\"width:{w:.0}px\"")).unwrap_or_default();
-            format!("<img src=\"{uri}\"{size}>")
+            let _ = write!(out, "<img src=\"{uri}\"{size}>");
         }
     }
 }
@@ -610,7 +610,9 @@ fn data_uri_in(src: &str, root: &std::path::Path) -> Option<String> {
         Err(_) if inside => "image/png",
         Err(_) => return None,
     };
-    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    let mut uri = format!("data:{mime};base64,");
+    base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut uri);
+    Some(uri)
 }
 
 fn code(lang: &str, text: &str) -> String {
@@ -774,6 +776,17 @@ mod tests {
         text.push("click", Marks { link: Some("javascript:alert(1)".into()), ..Default::default() });
         assert_eq!(inline(&text, crate::themes::active()), "click");
         assert_eq!(esc("'`\"<>"), "&#39;&#96;&quot;&lt;&gt;");
+    }
+
+    #[test]
+    fn export_appends_both_large_and_cropped_pictures() {
+        let uri = "data:image/png;base64,".to_string() + &"AAAA".repeat(262144);
+        let mut out = String::from("before");
+        image(&mut out, &uri, None, None, None);
+        image(&mut out, &uri, Some(60.), Some(30.), Some([0.25, 0., 0.75, 1.]));
+        assert!(out.starts_with("before<img src=") && out.ends_with("</span>"));
+        assert_eq!(out.matches(&uri).count(), 2);
+        assert!(out.contains("width:120.0px;height:30.0px;margin-left:-30.0px"));
     }
 
     /// #751: a picture the page shows from outside the library (an absolute path) is in the PDF; a

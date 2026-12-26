@@ -2,42 +2,8 @@
 //! Read the final PDF's own line selections so wrapping and page breaks match.
 use super::native::ns_string;
 use core_graphics::geometry::CGRect;
-use markup5ever_rcdom::{Handle, NodeData, RcDom};
+pub(super) use super::anchors::Anchors;
 use objc::{class, msg_send, runtime::Object, sel, sel_impl};
-
-#[derive(Default)]
-pub(super) struct Anchors {
-    text: String,
-    links: Vec<(std::ops::Range<usize>, String)>,
-}
-
-impl Anchors {
-    pub fn read(html: &str) -> Self {
-        use html5ever::tendril::TendrilSink;
-        let mut a = Self::default();
-        if html.contains("<a href=") {
-            let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
-            a.visit(&dom.document);
-        }
-        a
-    }
-
-    fn visit(&mut self, node: &Handle) {
-        let start = self.text.len();
-        let mut url = None;
-        match &node.data {
-            NodeData::Text { contents } => self.text.extend(contents.borrow().chars().filter(|c| !c.is_whitespace())),
-            NodeData::Element { name, attrs, .. } => match name.local.as_ref() {
-                "head" | "style" | "script" | "svg" => return,
-                "a" => url = attrs.borrow().iter().find(|a| a.name.local.as_ref() == "href" && crate::paste::link_ok(&a.value)).map(|a| a.value.to_string()),
-                _ => {}
-            },
-            _ => {}
-        }
-        for child in node.children.borrow().iter() { self.visit(child); }
-        if let Some(url) = url && self.text.len() > start { self.links.push((start..self.text.len(), url)); }
-    }
-}
 
 #[repr(C)]
 struct Range { location: usize, length: usize }

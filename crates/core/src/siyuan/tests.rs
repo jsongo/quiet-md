@@ -172,6 +172,78 @@ fn references_to_documents_headings_and_blocks() {
     assert_eq!(report.broken_refs, [Ref { doc: "来源".into(), page: "lib-1".into(), text: "丢了".into(), target: "20240101000099-mmmmmmm".into() }]);
 }
 
+fn url_mark(href: &str, label: &str) -> Value {
+    let mut m = mark("a", label);
+    m["TextMarkAHref"] = json!(href);
+    m
+}
+
+#[test]
+fn block_urls_keep_labels_and_only_rewrite_imported_targets() {
+    let target = page("20240101000010-ttttttt", "目标 页", vec![
+        json!({"ID": "20240101000011-hhhhhhh", "Type": "NodeHeading", "HeadingLevel": 2, "Children": [text("一节 #1")]}),
+    ]);
+    let from = page("20240101000020-fffffff", "来源", vec![para(vec![
+        url_mark("siyuan://blocks/20240101000010-ttttttt?focus=1", "目标 页"),
+        json!({"Type":"NodeLink","Children":[{"Type":"NodeLinkDest","Data":"siyuan://blocks/20240101000011-hhhhhhh"},{"Type":"NodeLinkText","Data":"章节"}]}),
+        url_mark("siyuan://blocks/20240101000099-mmmmmmm", "库外"),
+        url_mark("https://example.org/20240101000010-ttttttt", "网页"),
+    ])]);
+    let (docs, _) = convert(vec![from, target], None);
+    assert_eq!(body(&docs[0]), concat!("<p><a href=\"目标%20页.xml\">目标 页</a>",
+        "<a href=\"目标%20页.xml#一节%20%231\">章节</a>",
+        "<a href=\"siyuan://blocks/20240101000099-mmmmmmm\">库外</a>",
+        "<a href=\"https://example.org/20240101000010-ttttttt\">网页</a></p>\n"));
+}
+
+#[test]
+fn child_links_and_source_order_survive_reopening_the_library() {
+    let src = crate::vfs::TestDir::new("qmd-siyuan-tree");
+    let parent = "20240101000000-aaaaaaa";
+    let a = "20240101000001-bbbbbbb";
+    let b = "20240101000002-ccccccc";
+    let c = "20240101000003-ddddddd";
+    let sub = "20240101000004-eeeeeee";
+    crate::vfs::create_dir_all(src.join(".siyuan")).unwrap();
+    crate::vfs::write(src.join(".siyuan/conf.json"), r#"{"name":"笔记本"}"#).unwrap();
+    crate::vfs::write(src.join(".siyuan/sort.json"), json!({(a): 1}).to_string()).unwrap();
+    crate::vfs::create_dir_all(src.join(parent).join(c)).unwrap();
+    let links = [c, b, c, a].map(|id| url_mark(&format!("siyuan://blocks/{id}"), "打开"));
+    crate::vfs::write(src.join(format!("{parent}.sy")), page(parent, "目录", vec![para(links.into())]).to_string()).unwrap();
+    for (id, title) in [(a, "甲"), (b, "乙"), (c, "丙 页")] {
+        crate::vfs::write(src.join(parent).join(format!("{id}.sy")), page(id, title, vec![]).to_string()).unwrap();
+    }
+    crate::vfs::write(src.join(parent).join(c).join(format!("{sub}.sy")), page(sub, "深层", vec![]).to_string()).unwrap();
+    for manual in [false, true] {
+        let lib = crate::vfs::TestDir::new("qmd-siyuan-order");
+        let mut store = Store::open_at(lib.to_path_buf()).unwrap();
+        store.set_place_by_hand(manual);
+        store.begin_batch().unwrap();
+        let report = import(&mut store, &open(&src).unwrap(), None, &Labels::default(), &mut DataTables).unwrap();
+        store.end_batch().unwrap();
+        assert_eq!(report.docs, 5);
+        drop(store);
+        let mut store = Store::open_at(lib.to_path_buf()).unwrap();
+        let entries = store.list();
+        let root = entries.iter().find(|e| e.title == "目录" && e.meta.folder.is_none()).unwrap();
+        let folder = store.folder_of_note(&root.id).unwrap();
+        let mut rows: Vec<_> = entries.iter().filter(|e| e.meta.parent.as_ref() == Some(&folder) && e.id != root.id).collect();
+        rows.sort_by_key(|e| e.meta.place());
+        assert_eq!(rows.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["甲", "丙 页", "乙"]);
+        let doc = store.load(&root.id).unwrap();
+        let source = store.file_path(&root.id).unwrap();
+        let paths: Vec<_> = doc.blocks[0].text.runs.iter().filter_map(|r| r.marks.link.as_deref())
+            .map(|href| source.parent().unwrap().join(crate::paths::percent_decode(href))).collect();
+        let child_path = |title: &str| store.file_path(&entries.iter().find(|e| e.title == title && e.meta.folder.is_none()).unwrap().id).unwrap();
+        assert_eq!(paths, [child_path("丙 页"), child_path("乙"), child_path("丙 页"), child_path("甲")]);
+        assert!(paths.iter().all(|p| p.fs_is_file()));
+        let xml = body(&doc);
+        assert!(!xml.contains("siyuan://"), "{xml}");
+        assert!(xml.contains("丙%20页/丙%20页.xml"), "{xml}");
+        assert!(xml.contains("甲.xml") && xml.contains("乙.xml"), "{xml}");
+    }
+}
+
 #[test]
 fn embeds_copy_their_blocks_or_keep_their_query() {
     let target = page("20240101000010-ttttttt", "目标", vec![

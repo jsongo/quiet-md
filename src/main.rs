@@ -38,7 +38,15 @@ mod render;
 mod window_control;
 mod bidi;
 mod board;
-#[cfg(unix)]
+/// The app's allocator. On the desktop it also counts what a PDF's reader, this binary started as one
+/// (`quiet_pdf::worker`), has in use, and stops that process past its cap; in the app it only counts.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[global_allocator]
+static ALLOC: quiet_pdf::worker::Capped<big_alloc::Alloc> = quiet_pdf::worker::Capped(big_alloc::Alloc);
+#[cfg(windows)]
+#[global_allocator]
+static ALLOC: quiet_pdf::worker::Capped = quiet_pdf::worker::Capped(std::alloc::System);
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 #[global_allocator]
 static ALLOC: big_alloc::Alloc = big_alloc::Alloc;
 mod shared_store;
@@ -416,6 +424,9 @@ fn cli_args() -> Option<Vec<String>> {
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    // A PDF's reader (src/editor/pdf), started by the app: nothing of the app is set up in it.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    if std::env::args_os().nth(1).is_some_and(|a| a == quiet_pdf::worker::ARG) { return quiet_pdf::worker::main(Default::default()) }
     fdl_core::perf::mark("main");
     settings::install();
     // The restart into an update's helper (Windows), started by the copy that quits.
@@ -447,8 +458,7 @@ fn main() {
         let handoff = incoming.handoff();
         // Started at login while one runs (it was started by hand first): nothing to show.
         let nothing = if autostart::at_login() { single_instance::HERE } else { single_instance::SHOW };
-        if single_instance::hand_over(&if handoff.is_empty() { vec![nothing.into()] } else { handoff }) { return }
-        single_instance::listen();
+        if single_instance::start(&if handoff.is_empty() { vec![nothing.into()] } else { handoff }) { return }
     }
     // No single-instance guard: copies may share a library (builds tested
     // side by side; only files opened go to one running, `single_instance`).

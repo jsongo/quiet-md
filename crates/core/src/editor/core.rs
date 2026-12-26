@@ -1394,6 +1394,34 @@ impl Core {
         hit
     }
 
+    /// Follow a library rename in the live document and undo snapshots (#899, #921).
+    pub fn follow_assets(&mut self, moves: &[(std::path::PathBuf, std::path::PathBuf)]) -> bool {
+        let moved = |src: &str| moves.iter().find_map(|(from, to)| {
+            let tail = std::path::Path::new(src).strip_prefix(from).ok()?;
+            Some(if tail.as_os_str().is_empty() { to.clone() } else { to.join(tail) }.to_string_lossy().into_owned())
+        });
+        let touches = |b: &Block| {
+            let mut hit = false;
+            each_block(std::slice::from_ref(b), &mut |b| {
+                hit |= match &b.kind {
+                    BlockKind::Image { src, .. } | BlockKind::File(FileBlock { src, .. }) => moved(src).is_some(),
+                    _ => false,
+                } || b.text.runs.iter().any(|r| r.marks.inline.as_ref().and_then(Inline::file).is_some_and(|f| moved(&f.src).is_some()));
+            });
+            hit
+        };
+        edit_steps(self.undo.iter_mut().chain(self.redo.iter_mut()), &mut Done::default(), &touches,
+            &mut |b| Document::map_block_sources(std::slice::from_mut(b), &mut |s| moved(s)));
+        for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if let Some(new) = step.doc.head.cover.as_ref().and_then(|c| moved(&c.src))
+                && let Some(c) = &mut unshared(step).doc.head.cover { c.src = new; }
+        }
+        let mut changed = false;
+        self.doc.map_sources(|s| { let new = moved(s); changed |= new.is_some(); new });
+        if changed { self.generation += 1; }
+        changed
+    }
+
     /// Every file source this editor can still bring back: the cover, images,
     /// attachments (inline ones too) and 数据表 files of the open document, and
     /// of the undo and redo snapshots behind it. The unused-asset sweep reads
@@ -5924,6 +5952,19 @@ mod tests {
         c.select_block(a);
         assert!(c.selection_holds(Pos::new(a, 0)));
         assert!(!c.selection_holds(Pos::new(b, 0)));
+    }
+
+    #[test]
+    fn a_renamed_picture_stays_renamed_after_undo() {
+        let mut c = doc(r#"<title>t</title><p>x</p><img href="/lib/a.assets/i.png"/><img href="/lib/a.assets2/i.png"/>"#);
+        c.checkpoint(EditKind::Other);
+        c.doc.blocks.remove(0);
+        assert!(c.follow_assets(&[("/lib/a.assets".into(), "/lib/b.assets".into())]));
+        for _ in 0..2 {
+            assert!(c.asset_refs().iter().all(|s| !std::path::Path::new(s).starts_with("/lib/a.assets")));
+            assert!(xml(&c).contains("b.assets") && xml(&c).contains("a.assets2"));
+            c.undo();
+        }
     }
 
     /// #220: a pasted web image relinked to its download, in tables too and
