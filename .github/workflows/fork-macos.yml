@@ -72,7 +72,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           unset QUIET_GOOGLE_DESKTOP_SECRET NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
           unset QUIET_MD_UPDATE_PUBKEY QUIET_MD_UPDATE_URL
-          rustup target add aarch64-apple-darwin
+          echo skip-rustup-target-add
           QUIET_APP_VERSION="$FORK_VERSION" cargo build --profile quick --locked --target aarch64-apple-darwin -p quiet_md
           binary='target/aarch64-apple-darwin/quick/quiet_md'
           lipo "$binary" -verify_arch arm64
