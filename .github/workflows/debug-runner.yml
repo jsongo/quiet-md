@@ -1,0 +1,7 @@
+name: debug-runner
+on: workflow_dispatch
+jobs:
+  debug:
+    runs-on: macos-arm64-local
+    steps:
+      - run: echo "PATH=$PATH" && which git cargo rustc python3; echo "DEVELOPER_DIR=$DEVELOPER_DIR"; xcrun --find metal
