@@ -67,6 +67,9 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       - name: Build single-architecture app
         run: |
+          echo "PATH=$PATH"
+          ls -la "$HOME/.cargo/bin/rustup" || true
+          export PATH="$HOME/.cargo/bin:$PATH"
           unset QUIET_GOOGLE_DESKTOP_SECRET NOTARY_PROFILE NOTARY_KEY_ID NOTARY_ISSUER NOTARY_KEYCHAIN_ITEM
           unset QUIET_MD_UPDATE_PUBKEY QUIET_MD_UPDATE_URL
           rustup target add aarch64-apple-darwin
