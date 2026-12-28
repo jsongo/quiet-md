@@ -66,14 +66,27 @@ impl Workspace {
         // `sidebar_header` renders `first` in the touch layout as well.
         let tag_toggle = Some({
             let on = self.sidebar_tab == crate::app::SidebarTab::Tags;
-            crate::ui::header_icon("tag-toggle", "tag").selected(on)
+            // Icon-only entry: the tooltip and accessibility name carry 标签/Tags. The old
+            // segmented row is not restored; selection keeps its filled state.
+            let b = crate::ui::header_icon("tag-toggle", "tag")
+                .children(crate::devtools::anchor_probe("tag-toggle"));
+            b.selected(on)
                 .tip(crate::l10n::tr("标签", "Tags"), None)
-                .on_click(cx.listener(|w, _, _, cx| {
-                    w.sidebar_tab = if w.sidebar_tab == crate::app::SidebarTab::Tags {
-                        crate::app::SidebarTab::Folders
+                .on_click(cx.listener(|w, _, window, cx| {
+                    if w.sidebar_tab == crate::app::SidebarTab::Tags {
+                        w.sidebar_tab = crate::app::SidebarTab::Folders;
+                        // Leaving the tree also leaves the tag content page: back to the folder
+                        // that was open, or the default page.
+                        if w.view == crate::shell::View::Tag {
+                            if let Some(id) = w.folder_current.clone() {
+                                w.open_in(&id, crate::shell::OpenIn::Here, window, cx);
+                            } else {
+                                w.show_view(crate::shell::View::Default, cx);
+                            }
+                        }
                     } else {
-                        crate::app::SidebarTab::Tags
-                    };
+                        w.sidebar_tab = crate::app::SidebarTab::Tags;
+                    }
                     cx.notify();
                 }))
         });
@@ -158,7 +171,7 @@ impl Workspace {
             .children(self.sidebar_sort_menu(cx))
             .when(!tags, |d| d.child(fixed))
             .child(if tags {
-                self.render_tag_tree(cx)
+                self.render_tag_tree(window, cx)
             } else {
                 self.sidebar_drop_zone(div().id("doc-list")
                     .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
@@ -177,7 +190,7 @@ impl Workspace {
     /// The sidebar's 标签 list: every tag the pages carry (`Entry::tags`, properties and
     /// `#tag` in the text), as a tree of `a/b` paths, each with how many pages are under it;
     /// a picked tag lists its pages beneath.
-    fn render_tag_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tag_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // (id, title, tags) of every page, not of a folder standing in for one.
         let doc_tags: Vec<(String, String, Vec<String>)> = self
             .entries
@@ -199,76 +212,108 @@ impl Workspace {
                 .into_any_element();
         }
         for node in &tree {
-            list = self.push_tag_node(list, node, 0, cx);
+            list = self.push_tag_node(list, node, 0, window, cx);
         }
-
-        // The picked tag's pages: itself and everything under it.
-        if let Some(sel) = self.selected_tag.clone() {
-            let prefix = format!("{sel}/");
-            let matched: Vec<&(String, String, Vec<String>)> = doc_tags.iter().filter(|(_, _, tags)| tags.iter().any(|t| t == &sel || t.starts_with(&prefix))).collect();
-            // The tag may have gone from every page since: let go of it rather than list nothing under it.
-            if matched.is_empty() {
-                self.selected_tag = None;
-            } else {
-                list = list.child(
-                    div().mt(px(10.)).pt(px(8.)).border_t_1().border_color(Theme::line_border()).px(px(6.)).pb(px(4.)).text_size(px(11.)).text_color(Theme::text_caption())
-                        .child(crate::localized_format!("#{}（{} 篇）", "#{} ({})", sel, matched.len())),
-                );
-                for (id, title, _) in matched {
-                    let doc_id = id.clone();
-                    list = list.child(
-                        div()
-                            .id(ElementId::Name(format!("tag-doc-{doc_id}").into()))
-                            .h(px(ROW_H))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(ROW_R))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::sidebar_hover()))
-                            .text_size(px(theme::ui_font()))
-                            .text_color(Theme::text())
-                            .truncate()
-                            .child(title.clone())
-                            .on_click(cx.listener(move |w, _, window, cx| w.open(&doc_id, window, cx))),
-                    );
-                }
-            }
-        }
+        // The notes under a tag live in the content pane (reusing the folder page), not under
+        // the tree: the sidebar is only the hierarchy and its counts.
         list.into_any_element()
     }
 
     /// One tag's row under its parent, and its children when it is folded open.
-    fn push_tag_node(&self, mut container: Stateful<Div>, node: &fdl_core::tags::TagNode, depth: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn push_tag_node(&self, mut container: Stateful<Div>, node: &fdl_core::tags::TagNode, depth: usize, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let has_children = !node.children.is_empty();
         let expanded = self.expanded_tags.contains(&node.full_path);
         let selected = self.selected_tag.as_deref() == Some(node.full_path.as_str());
         let (path_toggle, path_select) = (node.full_path.clone(), node.full_path.clone());
+        let row_id = format!("tag-row-{}", node.full_path);
+        let slot_id = format!("tag-disclosure-{}", node.full_path);
 
-        // The arrow only folds; a tag without children keeps its width so names line up.
-        let arrow = if has_children {
-            div()
-                .id(ElementId::Name(format!("tag-arrow-{}", node.full_path).into()))
-                .w(px(16.))
-                .h(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.))
-                .text_color(Theme::text_caption())
-                .child(if expanded { "▾" } else { "▸" })
+        // The `#` prefix is its own inline slot: the name text no longer carries it, so a
+        // parent's slot can swap the `#` for a disclosure chevron in place on row hover or
+        // keyboard focus. The slot is as wide as the `#` glyph itself (the chevron is
+        // absolutely centred over it), so no second column or extra indent is added. Leaves
+        // keep the `#`; the chevron click stops propagation and only folds.
+        let path_click = path_toggle.clone();
+        let path_key = path_toggle.clone();
+        let focus_handle = if has_children {
+            Some(
+                window
+                    .use_keyed_state(
+                        (ElementId::Name(slot_id.clone().into()), "tag-disclosure-focus"),
+                        cx,
+                        |_, cx| cx.focus_handle().tab_stop(true),
+                    )
+                    .read(cx)
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        let keyboard_focus = focus_handle
+            .as_ref()
+            .is_some_and(|h| crate::design::focus::visible() && h.is_focused(window));
+
+        // The `#` is the in-flow sizer: the chevron overlays it absolutely, so the slot is
+        // exactly one glyph wide for both parents and leaves.
+        let hash_glyph = div()
+            .flex_none()
+            .text_size(px(theme::ui_font()))
+            .text_color(Theme::text())
+            .child("#");
+        let hash_layer = div()
+            .relative()
+            .flex_none()
+            .h(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(if keyboard_focus { 0. } else { 1. })
+            .when(has_children, |d| d.group_hover("tag-row", |s| s.opacity(0.)))
+            .child(hash_glyph);
+        let chevron_layer = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(if keyboard_focus { 1. } else { 0. })
+            .group_hover("tag-row", |s| s.opacity(1.))
+            .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, 10., Theme::icon()));
+
+        let disclosure = if has_children {
+            let slot = div()
+                .id(ElementId::Name(slot_id.into()))
+                .relative()
+                .flex_none()
+                .cursor_pointer()
+                .child(hash_layer)
+                .child(chevron_layer)
+                .children(crate::devtools::anchor_probe(format!("tag-arrow:{}", node.full_path)))
                 .on_click(cx.listener(move |w, _, _, cx| {
-                    if !w.expanded_tags.remove(&path_toggle) { w.expanded_tags.insert(path_toggle.clone()); }
+                    // Only fold: never let the row's select action fire from this slot.
+                    cx.stop_propagation();
+                    if !w.expanded_tags.remove(&path_click) { w.expanded_tags.insert(path_click.clone()); }
                     cx.notify();
                 }))
-                .into_any_element()
+                .on_key_down(cx.listener(move |w, ev: &KeyDownEvent, _window, cx| {
+                    if ev.is_held { return; }
+                    if ev.keystroke.key == "enter" || ev.keystroke.key == "space" {
+                        cx.stop_propagation();
+                        if !w.expanded_tags.remove(&path_key) { w.expanded_tags.insert(path_key.clone()); }
+                        cx.notify();
+                    }
+                }));
+            let handle = focus_handle.expect("has_children implies a focus handle");
+            crate::design::focus::control_with(slot, handle, ROW_R, false, false, window).into_any_element()
         } else {
-            div().w(px(16.)).into_any_element()
+            hash_layer.into_any_element()
         };
 
         container = container.child(
             div()
-                .id(ElementId::Name(format!("tag-row-{}", node.full_path).into()))
+                .id(ElementId::Name(row_id.into()))
+                .group("tag-row")
+                .relative()
                 .h(px(ROW_H))
                 .pl(px(6. + depth as f32 * 14.))
                 .pr(px(8.))
@@ -279,17 +324,20 @@ impl Workspace {
                 .cursor_pointer()
                 .when(selected, |s| s.bg(Theme::sidebar_selected()))
                 .when(!selected, |s| s.hover(|h| h.bg(Theme::sidebar_hover())))
-                .child(arrow)
-                .child(div().flex_1().min_w_0().text_size(px(theme::ui_font())).text_color(Theme::text()).truncate().child(format!("#{}", node.name)))
+                .child(disclosure)
+                .child(div().flex_1().min_w_0().text_size(px(theme::ui_font())).text_color(Theme::text()).truncate().child(node.name.clone()))
                 .child(counter(node.total_count))
+                .children(crate::devtools::anchor_probe(format!("tag-row:{}", node.full_path)))
                 .on_click(cx.listener(move |w, _, _, cx| {
-                    w.selected_tag = if w.selected_tag.as_deref() == Some(path_select.as_str()) { None } else { Some(path_select.clone()) };
+                    // Selecting a tag shows its notes in the content pane; clicking again keeps it.
+                    w.selected_tag = Some(path_select.clone());
+                    w.open_tag_scope(&path_select, cx);
                     cx.notify();
                 })),
         );
         if has_children && expanded {
             for child in &node.children {
-                container = self.push_tag_node(container, child, depth + 1, cx);
+                container = self.push_tag_node(container, child, depth + 1, window, cx);
             }
         }
         container
@@ -690,7 +738,7 @@ impl Workspace {
             // a folder's documents under it, 子文件夹里的也算, 一篇只算一次: always there, as the 标签 tree's are,
             // and standing left of the row's buttons, which the name used to give way to. Not on a
             // pinned row: it is a shortcut, and the tree's rows are not at hand to count it there.
-            .children((folder && key == "doc").then(|| counter(notes).ml(px(2.)).mr(px(give))))
+            .children((folder && key == "doc").then(|| counter(notes).ml(px(2.)).mr(px(10.) + px(give))))
             // edits from another device wait for a pick here (设置 › 同步 › 待确认的改动): the sync status's warning dot
             // on the folders on the way too, and the top-level folder's heading, so one deep in a folded folder shows
             .children((crate::cloud::Cloud::any_conflict(cx) && if heading { crate::shared_store::top_of_row(&e.id).and_then(|k| self.store.top_path(k)).is_some_and(|d| crate::cloud::Cloud::conflict_under(&d, cx)) }

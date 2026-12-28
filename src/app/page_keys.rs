@@ -32,8 +32,8 @@ impl Workspace {
             let id = ids[i].clone();
             match k.key.as_str() {
                 "enter" | "space" => { self.card_click(&id, window, cx); if self.view == crate::shell::View::Folder && self.batch.read(cx).on() { window.focus(&self.page_nav.handle, cx); } cx.notify(); return true }
-                "f2" => { self.start_rename(&id, window, cx); return true }
-                _ if menu => {
+                "f2" if self.view != crate::shell::View::Tag || crate::app::session::tag_view::is_tag_card(&id).is_none() => { self.start_rename(&id, window, cx); return true }
+                _ if menu && !(self.view == crate::shell::View::Tag && crate::app::session::tag_view::is_tag_card(&id).is_some()) => {
                     let b = self.folder_page.read(cx).folders.slots.borrow().get(&id).copied();
                     let pos = b.map_or(point(px(0.), px(0.)), |b| point(b.left() + px(16.), b.top() + px(16.)));
                     self.row_menu = Some(self.row_menu_at(id, pos, false, window));

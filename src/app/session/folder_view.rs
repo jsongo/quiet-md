@@ -9,11 +9,19 @@ use std::rc::Rc;
 impl Workspace {
     /// In 批量管理 a click checks or unchecks; otherwise it opens.
     pub(crate) fn card_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.batch.read(cx).on() { return self.open(id, window, cx) }
-        if !self.in_batch_scope(id, cx) { return }
-        self.batch.update(cx, |b, _| b.tree_focus = false);
-        self.toggle_check(id, cx);
-        cx.notify();
+        if self.batch.read(cx).on() {
+            if !self.in_batch_scope(id, cx) { return }
+            self.batch.update(cx, |b, _| b.tree_focus = false);
+            self.toggle_check(id, cx);
+            cx.notify();
+            return;
+        }
+        if self.view == crate::shell::View::Tag
+            && let Some(path) = crate::app::session::tag_view::is_tag_card(id)
+        {
+            return self.open_tag_card(path, cx);
+        }
+        self.open(id, window, cx);
     }
 
     /// One level of the tree as a folder's page shows it.

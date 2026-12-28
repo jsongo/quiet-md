@@ -50,6 +50,8 @@ pub enum View {
     /// (`Workspace::default_folder`), or the empty state when no folder is open.
     Default,
     Folder,
+    /// A tag's notes and its child tags, rendered with the same folder-page cards.
+    Tag,
     Trash,
     Settings,
 }

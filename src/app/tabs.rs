@@ -499,6 +499,7 @@ impl Workspace {
             (View::Default, Some(id)) => page(id),
             (View::Doc, _) => current.as_deref().map(page).unwrap_or_else(|| (tr("正在打开…", "Opening…").into(), Glyph::Icon("doc"))),
             (View::Folder, _) => folder.as_deref().map(page).unwrap_or_else(|| (tr("新标签页", "New Tab").into(), Glyph::Icon("folder"))),
+            (View::Tag, _) => (tr("标签", "Tags").into(), Glyph::Icon("tag")),
             (View::Default, None) => (tr("新标签页", "New Tab").into(), Glyph::Icon("folder")),
         }
     }
@@ -667,9 +668,6 @@ impl Workspace {
             // a step under the page and the tab in front
             .bg(strip_bg)
             .title_bar()
-            .when(corner, |d| d.child(div().self_start().flex_none().h(px(crate::design::HEADER_H - 2. * STRIP_TOP)).flex().items_center().child(
-                crate::ui::sidebar_opener("open-sidebar-tabs").ml(px(4.)).icon(crate::sidebar::toggle_glyph(false))
-                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))))))
             // the tabs take what they want up to the room there is, then scroll; "+" right after the last
             // (Chrome's: 6 from its face, as two faces stand), so it stays at the right end once they scroll
             .child(div().relative().flex_1().min_w_0().max_w(px(want)).h_full().child(row).child(strip_bar(sc)))
@@ -680,6 +678,26 @@ impl Workspace {
                         if w.tabs.focus != pane { let p = &w.tabs.panes[w.tabs.pane_ix(pane).unwrap_or(0)]; let t = p.tabs[p.active].id; if !w.activate_tab(t, window, cx) { return } }
                         w.new_tab(None, true, window, cx);
                     }))))
+            // The whole-sidebar switch is the strip's rightmost control (after +), matching the
+            // open sidebar row's collapse at the far right. It only exists with the sidebar closed.
+            .when(corner, |d| {
+                d.child(
+                    div()
+                        .self_start()
+                        .flex_none()
+                        .h(px(crate::design::HEADER_H - 2. * STRIP_TOP))
+                        .flex()
+                        .items_center()
+                        .ml(px(crate::design::HEADER_ACTIONS_GAP))
+                        .child(
+                            crate::ui::sidebar_opener("open-sidebar-tabs")
+                                .icon(crate::sidebar::toggle_glyph(false))
+                                .children(crate::devtools::anchor_probe("open-sidebar-strip"))
+                                .tip(crate::l10n::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
+                                .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
+                        ),
+                )
+            })
             // the rest of the strip, past "+" (the window's title bar): the end of this pane's tabs for a drop
             .on_drop(cx.listener(move |w, d: &DraggedTab, window, cx| { cx.stop_propagation(); w.tabs.drop = None; w.tabs.edge = None; w.move_tab(d.tab, pane, None, window, cx) }))
             .into_any_element()

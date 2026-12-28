@@ -632,6 +632,8 @@ pub struct Workspace {
     pub(crate) expanded_tags: std::collections::HashSet<String>,
     /// The tag whose pages the sidebar lists under its tree; `None`: none picked.
     pub(crate) selected_tag: Option<String>,
+    /// The tag currently shown in the content pane (View::Tag).
+    pub(crate) tag_path: Option<String>,
     /// 回收站 rows, refreshed when the page opens or changes.
     pub trash: Vec<crate::store::TrashEntry>,
     /// 回收站's page, its menus with it.
@@ -943,6 +945,7 @@ impl Workspace {
             sidebar_tab: SidebarTab::default(),
             expanded_tags: Default::default(),
             selected_tag: None,
+            tag_path: None,
             tabs: Default::default(),
             tab_pending: None,
             trash: vec![],
@@ -2633,15 +2636,10 @@ impl Workspace {
             .pl(if compact { px(crate::sidebar::TOUCH_BUTTON_X) } else if !self.tabs.corner.get() { px(HEADER_INSET_L) } else { px(theme::traffic_lights_w()) })
             .title_bar()
             .when(self.tabs.corner.get() && !compact, |d| {
-                d.child(
-                    crate::ui::sidebar_opener("open-sidebar")
-                        .ml(px(4.))
-                        .icon(crate::sidebar::toggle_glyph(false))
-                        .tip(crate::l10n::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
-                        .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
-                )
-                .when_some(pill, |d, p| d.child(div().ml(px(HEADER_ACTIONS_GAP)).flex().child(p)))
-                .child(div().mx(px(12.)).child(divider()))
+                // The expand switch moved to the far end of the right action group (below);
+                // while closed the update pill still sits by the title, followed by its divider.
+                d.when_some(pill, |d, p| d.child(div().ml(px(HEADER_ACTIONS_GAP)).flex().child(p)))
+                    .child(div().mx(px(12.)).child(divider()))
             })
             .child(
                 div()
@@ -2751,7 +2749,10 @@ impl Workspace {
                                 })))
                                 .on_key_down(crate::design::menu::arrows_open(cx.listener(|w, _, _, cx| { w.doc_menu = true; w.doc_sub = None; cx.notify(); }))),
                         )
-                    }).into_any_element()
+                    })
+                    // Sidebar switch at the far right of the document toolbar too.
+                    .when(!compact && self.tabs.corner.get(), |d| d.children(self.sidebar_expand(cx)))
+                    .into_any_element()
             )
     }
 
@@ -2951,6 +2952,7 @@ impl Workspace {
             View::Default => self.render_empty(cx),
             View::Folder if self.phone_pages(window, cx) => self.render_phone_list(window, cx),
             View::Folder => self.render_folder(window, cx),
+            View::Tag => self.render_tag(window, cx),
             View::Trash => self.render_trash(cx),
             View::Settings => self.settings.clone().into_any_element(),
         }
