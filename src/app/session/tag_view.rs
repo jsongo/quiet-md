@@ -1,33 +1,9 @@
 //! A tag's notes in the content pane. The sidebar holds only the tag tree; picking a tag opens
 //! this page, which reuses the folder page's grid/list cards. Child tags are virtual folder-like
 //! cards (`tag:<path>` ids) that navigate deeper instead of opening a document.
-use crate::app::Workspace;
-use crate::l10n::tr;
-use crate::store::{Entry, Meta};
+use crate::store::Entry;
 use crate::theme::Theme;
-use crate::ui::{TipExt, TitleBarExt};
-use gpui::{prelude::FluentBuilder, *};
-use std::rc::Rc;
-
-/// The id prefix of a virtual child-tag card. Real entries never use it.
-pub(crate) fn tag_card_id(path: &str) -> String { format!("tag:{path}") }
-
-pub(crate) fn is_tag_card(id: &str) -> Option<&str> { id.strip_prefix("tag:") }
-
-/// How many notes the virtual child-tag card holds (the tree's count, once each).
-pub(crate) fn tag_card_count(entries: &crate::entries::Entries, id: &str) -> usize {
-    is_tag_card(id).map_or(0, |path| matched_entries(entries, path).len())
-}
-
-/// Every page carrying `tag` itself or a deeper `tag/…`, each once (the count the tree shows).
-fn matched_entries<'a>(entries: &'a [Entry], tag: &str) -> Vec<&'a Entry> {
-    let prefix = format!("{tag}/");
-    entries
-        .iter()
-        .filter(|e| e.meta.folder.is_none())
-        .filter(|e| e.tags.iter().any(|t| t == tag || t.starts_with(&prefix)))
-        .collect()
-}
+use gpui::*;
 
 /// Find the tree node for a path, following the same hierarchy the sidebar renders.
 fn tree_node<'a>(nodes: &'a [fdl_core::tags::TagNode], path: &str) -> Option<&'a fdl_core::tags::TagNode> {
@@ -42,7 +18,7 @@ fn tree_node<'a>(nodes: &'a [fdl_core::tags::TagNode], path: &str) -> Option<&'a
 ///
 /// Reuses `build_tag_tree`, so a page carrying only a deep leaf (`work/rust/async`) still
 /// creates the ancestor nodes shown in the sidebar; the content page gets the same children.
-fn child_tags(entries: &[Entry], tag: Option<&str>) -> Vec<String> {
+pub(crate) fn child_tags(entries: &[Entry], tag: Option<&str>) -> Vec<String> {
     let doc_tags: Vec<Vec<String>> = entries
         .iter()
         .filter(|e| e.meta.folder.is_none())
@@ -56,103 +32,7 @@ fn child_tags(entries: &[Entry], tag: Option<&str>) -> Vec<String> {
     children.iter().map(|n| n.full_path.clone()).collect()
 }
 
-impl Workspace {
-    /// Open a tag's content page (the same action as picking a tree row).
-    pub(crate) fn open_tag_scope(&mut self, tag: &str, cx: &mut Context<Self>) {
-        if self.selected_tag.as_deref() != Some(tag) { self.selected_tag = Some(tag.to_string()); }
-        self.tag_path = Some(tag.to_string());
-        self.view = crate::shell::View::Tag;
-        self.batch.update(cx, |b, _| b.tree_focus = false);
-        cx.notify();
-    }
-
-    /// Navigate into a child tag card.
-    pub(crate) fn open_tag_card(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.open_tag_scope(path, cx);
-    }
-
-    /// The entries for the current tag page: child tags first (as virtual folder cards),
-    /// then the notes carrying this tag or a deeper path.
-    fn tag_entries(&self, tag: &str) -> Rc<Vec<Entry>> {
-        let mut rows: Vec<Entry> = Vec::new();
-        for child in child_tags(&self.entries, Some(tag)) {
-            let name = child.rsplit('/').next().unwrap_or(&child).to_string();
-            rows.push(Entry {
-                id: tag_card_id(&child),
-                meta: Meta { folder: Some(child.clone()), ..Default::default() },
-                title: format!("#{name}"),
-                icon: None,
-                body: Default::default(),
-                props: None,
-                reminders: vec![],
-                links: vec![],
-                note: None,
-                top: String::new(),
-                tags: vec![],
-                aliases: vec![],
-            });
-        }
-        for e in matched_entries(&self.entries, tag) {
-            rows.push(e.clone());
-        }
-        Rc::new(rows)
-    }
-
-    /// The header: a back control when drilled into a child tag, the tag name and count.
-    fn tag_header(&self, tag: &str, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let parent = tag.rsplit_once('/').map(|(p, _)| p.to_string());
-        let left = div().relative().min_w_0().flex().items_center().gap(px(6.))
-            .when_some(parent, |d, parent| {
-                d.child(
-                    crate::design::Button::ghost("tag-back")
-                        .no_drag()
-                        .icon("arrow-left")
-                        .h(px(crate::design::HEADER_ACTIONS_H))
-                        .tip(tr("返回上一级标签", "Back to parent tag"), None)
-                        .on_click(cx.listener(move |w, _, _, cx| w.open_tag_scope(&parent, cx))),
-                )
-            })
-            .child(
-                div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
-                    .text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(format!("#{}", tag)),
-            )
-            .child(counter_tag(count));
-        let head = crate::app::regions::page_header_with(self, left, 18., cx);
-        if let Some(expand) = self.sidebar_expand(cx) {
-            return head.child(div().flex_none().child(expand)).into_any_element();
-        }
-        head.into_any_element()
-    }
-
-    pub(crate) fn render_tag(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(tag) = self.tag_path.clone() else {
-            return crate::trash::empty_state("illus/empty-list.svg", tr("选择一个标签", "Pick a tag")).into_any_element();
-        };
-        let entries = self.tag_entries(&tag);
-        let count = matched_entries(&self.entries, &tag).len();
-        let header = self.tag_header(&tag, count, cx);
-        if entries.is_empty() {
-            return div().size_full().flex().flex_col().child(header)
-                .child(crate::trash::empty_state("illus/empty-list.svg", tr("这个标签下没有笔记", "No notes under this tag")).into_any_element())
-                .into_any_element();
-        }
-        // Reuse the folder page's grid/list presentation and card interaction. The tag scope has
-        // no folder on disk, so it follows the global 宫格/列表 preference rather than a per-folder
-        // 瀑布流/表格 choice.
-        let children = entries.clone();
-        let grid = self.shows_grid(window, cx) && !children.is_empty();
-        let body = if grid {
-            self.render_page_grid(&children, window, cx)
-        } else {
-            self.render_page_list(&children, cx)
-        };
-        let ids = entries.iter().map(|e| e.id.clone()).collect();
-        let body = self.page_keys(body, ids, window, cx);
-        div().size_full().flex().flex_col().child(header).child(div().h(px(8.)).flex_none()).child(body).into_any_element()
-    }
-}
-
-fn counter_tag(n: usize) -> Div {
+pub(crate) fn counter_tag(n: usize) -> Div {
     div().flex_none().text_size(px(12.)).text_color(Theme::text_caption())
         .child(crate::localized_format!("{} 篇", "{} notes", n))
 }

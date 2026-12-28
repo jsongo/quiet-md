@@ -177,7 +177,7 @@ impl FolderPage {
         }
         header = header.child(div().w(px(60.)).flex_none());
         let (entries, env2) = (entries.clone(), env.clone());
-        let tag_scope = |id: &str| crate::app::session::tag_view::is_tag_card(id).is_some();
+        let tag_scope = |id: &str| super::tag_cards::is_tag_card(id).is_some();
         // Nothing here: the illustration in the rows' place, as before the rows were virtual.
         let rows = if entries.is_empty() {
             div().id("page-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&list_scroll.0.borrow().base_handle).px(px(24.)).pb(px(24.))
@@ -338,7 +338,7 @@ impl FolderPage {
                     .child(div().absolute().left(px(6.)).right(px(6.)).top(px(10.)).bottom_0().rounded(px(radius * 0.6)).shadow(crate::design::shadow::sheet()))
                     .on_mouse_up(MouseButton::Middle, env.behind(&e.id))
                     .on_click(env.click(&e.id, false))
-                    .when(check.is_none() && !crate::app::session::tag_view::is_tag_card(&e.id).is_some(), |d| d.on_mouse_down(MouseButton::Right, env.right(&e.id)))
+                    .when(check.is_none() && !super::tag_cards::is_tag_card(&e.id).is_some(), |d| d.on_mouse_down(MouseButton::Right, env.right(&e.id)))
                     .child(crate::ui::squircle_surface(radius, Theme::bg_body()).size_full().overflow_hidden().child(page.relative()))
                     .child(crate::ui::squircle_outline(radius, 0.5, Theme::line_sheet()))
                     // Hovered, or its menu open: a soft grey ring around the card.
@@ -395,7 +395,7 @@ impl FolderPage {
         let id = e.id.clone();
         // A child tag in the tag page is a virtual card: it navigates, it has no on-disk folder,
         // no count of its own children and no create/menu actions.
-        let tag_card = crate::app::session::tag_view::is_tag_card(&id).is_some();
+        let tag_card = super::tag_cards::is_tag_card(&id).is_some();
         let h = card_h;
         // Carried away: its place an empty slot of a card's shape, below the tab as a document's.
         if self.folders.dragging(&id) {
@@ -413,7 +413,7 @@ impl FolderPage {
         // and the two behind it blank, like prints in a stack (`masonry::folder_cover`).
         let (photos, pictured) = self.folder_cover(&id, if kids.is_empty() { PAPERS } else { 0 }, &env.store, cx);
         let count = if tag_card {
-            crate::app::session::tag_view::tag_card_count(&env.entries, &id)
+            super::tag_cards::tag_card_count(&env.entries, &id)
         } else {
             count + pictured
         };

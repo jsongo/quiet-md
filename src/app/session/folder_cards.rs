@@ -33,13 +33,13 @@ impl Workspace {
             match &a {
                 CardAct::Previews => { self.pump_thumbs(cx); return; }
                 CardAct::Click { id, .. } => {
-                    if let Some(path) = crate::app::session::tag_view::is_tag_card(id) { self.open_tag_card(path, cx); }
+                    if let Some(path) = crate::folder_page::tag_cards::is_tag_card(id) { self.open_tag_card(path, cx); }
                     else { self.card_click(id, window, cx); }
                     return;
                 }
                 CardAct::Sort(field) => { self.sort_by(*field, cx); return; }
                 CardAct::Behind(id) => {
-                    if crate::app::session::tag_view::is_tag_card(id).is_none() {
+                    if crate::folder_page::tag_cards::is_tag_card(id).is_none() {
                         self.open_in(id, crate::shell::OpenIn::Behind, window, cx);
                     }
                     return;
@@ -52,8 +52,8 @@ impl Workspace {
             CardAct::Arm(id, at) => self.arm_card_drag(&id, at, cx),
             CardAct::Lifted => { self.row_menu = None; cx.notify(); }
             // A child-tag card in the tag page navigates the tag scope, never the filesystem.
-            CardAct::Click { id, .. } if crate::app::session::tag_view::is_tag_card(&id).is_some() => {
-                if let Some(path) = crate::app::session::tag_view::is_tag_card(&id) { self.open_tag_card(path, cx); }
+            CardAct::Click { id, .. } if crate::folder_page::tag_cards::is_tag_card(&id).is_some() => {
+                if let Some(path) = crate::folder_page::tag_cards::is_tag_card(&id) { self.open_tag_card(path, cx); }
             }
             CardAct::Click { id, modifiers, folder: true } => if batch { self.card_click(&id, window, cx) } else { self.open_in(&id, crate::shell::OpenIn::click(&modifiers, cx), window, cx); },
             CardAct::Click { id, modifiers, folder: false } => if modifiers.secondary(cx) && !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { self.card_click(&id, window, cx) },

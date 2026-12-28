@@ -13,6 +13,7 @@ mod pictures;
 mod masonry_page;
 pub(crate) mod menus;
 pub(crate) mod cards;
+pub(crate) mod tag_cards;
 use crate::l10n::display_title;
 use crate::model::BlockKind;
 use crate::search::doc_icon;
