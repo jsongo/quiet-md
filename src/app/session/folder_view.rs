@@ -1,19 +1,31 @@
 //! The window's side of a folder's page: its view and sort order (kept in `folder_page::FolderPage`,
 //! remembered in settings.json), the level a page lists, a card picked in 批量管理.
 use crate::app::Workspace;
+use crate::app::session::tag_view::counter_tag;
 use crate::folder_page::{fetch_card_grids, Order, PageSort, SortSpec, held_generation, hold};
-use crate::store::Entry;
+use crate::store::{Entry, Meta};
+use crate::l10n::tr;
+use crate::ui::{TipExt, TitleBarExt};
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::rc::Rc;
 
 impl Workspace {
     /// In 批量管理 a click checks or unchecks; otherwise it opens.
     pub(crate) fn card_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.batch.read(cx).on() { return self.open(id, window, cx) }
-        if !self.in_batch_scope(id, cx) { return }
-        self.batch.update(cx, |b, _| b.tree_focus = false);
-        self.toggle_check(id, cx);
-        cx.notify();
+        if self.batch.read(cx).on() {
+            if !self.in_batch_scope(id, cx) { return }
+            self.batch.update(cx, |b, _| b.tree_focus = false);
+            self.toggle_check(id, cx);
+            cx.notify();
+            return;
+        }
+        if self.view == crate::shell::View::Tag
+            && let Some(path) = crate::folder_page::tag_cards::is_tag_card(id)
+        {
+            return self.open_tag_card(path, cx);
+        }
+        self.open(id, window, cx);
     }
 
     /// One level of the tree as a folder's page shows it.
@@ -194,4 +206,91 @@ impl Workspace {
     pub(crate) fn shows_grid(&self, window: &Window, cx: &App) -> bool {
         if crate::theme::compact(f32::from(window.viewport_size().width)) { !self.phone_list(cx) || self.batch.read(cx).on() } else { self.folder_page.read(cx).grid }
     }
+
+    pub(crate) fn open_tag_scope(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if self.selected_tag.as_deref() != Some(tag) { self.selected_tag = Some(tag.to_string()); }
+        self.tag_path = Some(tag.to_string());
+        self.view = crate::shell::View::Tag;
+        self.batch.update(cx, |b, _| b.tree_focus = false);
+        cx.notify();
+    }
+
+    pub(crate) fn open_tag_card(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.open_tag_scope(path, cx);
+    }
+
+    fn tag_entries(&self, tag: &str) -> Rc<Vec<Entry>> {
+        let mut rows: Vec<Entry> = Vec::new();
+        for child in crate::app::session::tag_view::child_tags(&self.entries, Some(tag)) {
+            let name = child.rsplit('/').next().unwrap_or(&child).to_string();
+            rows.push(Entry {
+                id: crate::folder_page::tag_cards::tag_card_id(&child),
+                meta: Meta { folder: Some(child.clone()), ..Default::default() },
+                title: format!("#{name}"),
+                icon: None,
+                body: Default::default(),
+                props: None,
+                reminders: vec![],
+                links: vec![],
+                note: None,
+                top: String::new(),
+                tags: vec![],
+                aliases: vec![],
+            });
+        }
+        for e in crate::folder_page::tag_cards::matched_entries(&self.entries, tag) {
+            rows.push(e.clone());
+        }
+        Rc::new(rows)
+    }
+
+    fn tag_header(&self, tag: &str, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let parent = tag.rsplit_once('/').map(|(p, _)| p.to_string());
+        let left = div().relative().min_w_0().flex().items_center().gap(px(6.))
+            .when_some(parent, |d, parent| {
+                d.child(
+                    crate::design::Button::ghost("tag-back")
+                        .no_drag()
+                        .icon("arrow-left")
+                        .h(px(crate::design::HEADER_ACTIONS_H))
+                        .tip(crate::l10n::tr("返回上一级标签", "Back to parent tag"), None)
+                        .on_click(cx.listener(move |w, _, _, cx| w.open_tag_scope(&parent, cx))),
+                )
+            })
+            .child(
+                div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                    .text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(format!("#{}", tag)),
+            )
+            .child(counter_tag(count));
+        let head = crate::app::regions::page_header_with(self, left, 18., cx);
+        if let Some(expand) = self.sidebar_expand(cx) {
+            return head.child(div().flex_none().child(expand)).into_any_element();
+        }
+        head.into_any_element()
+    }
+
+    pub(crate) fn render_tag(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(tag) = self.tag_path.clone() else {
+            return crate::trash::empty_state("illus/empty-list.svg", tr("选择一个标签", "Pick a tag")).into_any_element();
+        };
+        let entries = self.tag_entries(&tag);
+        let count = crate::folder_page::tag_cards::matched_entries(&self.entries, &tag).len();
+        let header = self.tag_header(&tag, count, cx);
+        if entries.is_empty() {
+            return div().size_full().flex().flex_col().child(header)
+                .child(crate::trash::empty_state("illus/empty-list.svg", tr("这个标签下没有笔记", "No notes under this tag")).into_any_element())
+                .into_any_element();
+        }
+        let children = entries.clone();
+        let grid = self.shows_grid(window, cx) && !children.is_empty();
+        let body = if grid {
+            self.render_page_grid(&children, window, cx)
+        } else {
+            self.render_page_list(&children, cx)
+        };
+        let ids = entries.iter().map(|e| e.id.clone()).collect();
+        let body = self.page_keys(body, ids, window, cx);
+        div().size_full().flex().flex_col().child(header).child(div().h(px(8.)).flex_none()).child(body).into_any_element()
+    }
+
 }

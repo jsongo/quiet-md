@@ -122,23 +122,39 @@ impl Workspace {
             .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(first).child(toggle)); }
         if !theme::traffic_lights() {
             return head.pl(px(theme::traffic_lights_w() + 4.)).pr(px(SB_X + 4.))
-                .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).child(toggle).children(first))
-                .children(crate::app::settings::update_pill(cx).map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
-                .child(div().flex_1());
+                .child(div().flex_1())
+                .children(crate::app::settings::update_pill(cx).map(|p| div().mr(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
+                // The sidebar's own switch is the last control in the row (after sort/add/tag).
+                .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).children(first).child(toggle));
         }
-        // macOS: the toggle right after the traffic lights (Finder, Notes), the very spot where the
-        // page's 展开侧栏 waits with the sidebar hidden (`sidebar_opener`, 4 past the lights), so it
-        // stays put as the sidebar opens and closes; `first` keeps the sidebar's right end.
+        // macOS: room to drag the window after the traffic lights; the controls, with the sidebar
+        // switch last, sit at the sidebar's right end. When the sidebar is closed the page header
+        // puts its opener at the same far-right spot (`page_header_with`).
         let toggle = crate::ui::sidebar_opener("collapse-sidebar").ml(px(4.)).icon(toggle_glyph(true))
+            .children(crate::devtools::anchor_probe("collapse-sidebar-right"))
             .tip(crate::l10n::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
             .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
         head.pl(px(theme::traffic_lights_w()))
             .pr(px(SB_X + 4.))
-            .child(toggle)
             .child(div().flex_1())
             .children(crate::app::settings::update_pill(cx))
             .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP))
-                .children(first))
+                .children(first)
+                .child(toggle))
+    }
+
+    /// The 展开侧栏 switch for a content page's far-right toolbar, shown while the sidebar is
+    /// closed (`tabs.corner`). It mirrors the 收起 switch at the open sidebar row's right end,
+    /// so the whole-sidebar toggle lives in the same spot in both states.
+    pub(crate) fn sidebar_expand(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tabs.corner.get() { return None; }
+        let button = crate::ui::sidebar_opener("open-sidebar")
+            .ml(px(4.))
+            .icon(toggle_glyph(false))
+            .children(crate::devtools::anchor_probe("open-sidebar-right"))
+            .tip(crate::l10n::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
+            .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx)));
+        Some(button.into_any_element())
     }
 
     /// Width handle: a 15px hit strip straddling the sidebar edge (6px inside,

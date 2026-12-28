@@ -110,15 +110,22 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
         // path does (a plain title 4 further in: a path's links carry 4 of padding).
         .when(ws.tabs.corner.get() && ws.view == crate::shell::View::Trash, |d| d.child(ws.header_navigation(cx))
             .child(div().ml(px(12.)).mr(px(16.)).child(crate::design::Separator::new().vertical().h(px(18.)))))
+        // Desktop: the sidebar's expand switch lives at the far right of the toolbar (appended by
+        // each page's header after its actions), matching the collapse switch's place in the open
+        // sidebar row. Only the update pill stays by the title while the sidebar is hidden.
+        // Touch keeps its opener beside the title (the drawer's own chrome).
         .when(ws.tabs.corner.get() && ws.view != crate::shell::View::Trash, |d| {
-            d.child(
-                if ios { Button::ghost("open-sidebar").no_drag().icon(crate::sidebar::toggle_glyph(false)) } else { crate::ui::sidebar_opener("open-sidebar").ml(px(4.)) }
-                    .tip(crate::l10n::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
-                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
-            )
-            // the sidebar's update button (a downloaded update), by its button while it is hidden, as on a document's header
-            .children(if ios { None } else { crate::app::settings::update_pill(cx) }.map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
-            .child(div().mx(px(12.)).child(crate::design::Separator::new().vertical().h(px(18.))))
+            if ios {
+                d.child(
+                    Button::ghost("open-sidebar").no_drag().icon(crate::sidebar::toggle_glyph(false))
+                        .tip(crate::l10n::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
+                        .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
+                )
+                .children(crate::app::settings::update_pill(cx).map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
+                .child(div().mx(px(12.)).child(crate::design::Separator::new().vertical().h(px(18.))))
+            } else {
+                d.children(crate::app::settings::update_pill(cx).map(|p| div().mr(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
+            }
         })
         .child(title)
         .child(div().flex_1())

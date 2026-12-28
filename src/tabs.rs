@@ -117,7 +117,7 @@ pub(crate) fn target_of(view: View, current: &Option<String>, folder: &Option<St
         View::Folder => folder.clone(),
         View::Trash => Some(TRASH.into()),
         View::Settings => Some(SETTINGS.into()),
-        View::Default => None,
+        View::Default | View::Tag => None,
     }
 }
 pub(crate) fn saved_target_of(view: View, settings_from: View, current: &Option<String>, folder: &Option<String>) -> Option<String> {

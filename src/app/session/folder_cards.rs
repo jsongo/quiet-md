@@ -27,10 +27,34 @@ impl Workspace {
 
     fn card_act(&mut self, a: CardAct, window: &mut Window, cx: &mut Context<Self>) {
         let batch = self.batch.read(cx).on();
+        // The tag page is a read-only virtual scope: its cards must never start filesystem drags,
+        // menus, creation or batch ops. Only navigation (and preview pumping) is allowed.
+        if self.view == crate::shell::View::Tag {
+            match &a {
+                CardAct::Previews => { self.pump_thumbs(cx); return; }
+                CardAct::Click { id, .. } => {
+                    if let Some(path) = crate::folder_page::tag_cards::is_tag_card(id) { self.open_tag_card(path, cx); }
+                    else { self.card_click(id, window, cx); }
+                    return;
+                }
+                CardAct::Sort(field) => { self.sort_by(*field, cx); return; }
+                CardAct::Behind(id) => {
+                    if crate::folder_page::tag_cards::is_tag_card(id).is_none() {
+                        self.open_in(id, crate::shell::OpenIn::Behind, window, cx);
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
         match a {
             CardAct::Previews => self.pump_thumbs(cx),
             CardAct::Arm(id, at) => self.arm_card_drag(&id, at, cx),
             CardAct::Lifted => { self.row_menu = None; cx.notify(); }
+            // A child-tag card in the tag page navigates the tag scope, never the filesystem.
+            CardAct::Click { id, .. } if crate::folder_page::tag_cards::is_tag_card(&id).is_some() => {
+                if let Some(path) = crate::folder_page::tag_cards::is_tag_card(&id) { self.open_tag_card(path, cx); }
+            }
             CardAct::Click { id, modifiers, folder: true } => if batch { self.card_click(&id, window, cx) } else { self.open_in(&id, crate::shell::OpenIn::click(&modifiers, cx), window, cx); },
             CardAct::Click { id, modifiers, folder: false } => if modifiers.secondary(cx) && !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { self.card_click(&id, window, cx) },
             CardAct::Behind(id) => if !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); },
@@ -88,6 +112,11 @@ impl Workspace {
     /// No folder open (2.8): nothing to list or sort, a way to open one.
     pub(crate) fn render_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let header = crate::app::regions::page_header_with(self, div(), 18., cx);
+        let header = if let Some(expand) = self.sidebar_expand(cx) {
+            header.child(div().flex_none().child(expand))
+        } else {
+            header
+        };
         div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(self.empty_main(cx)).into_any_element()
     }
 }

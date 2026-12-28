@@ -34,7 +34,13 @@ impl Workspace {
             create: self.create.read(cx).open_from("create-folder"),
         };
         let right = self.folder_page.read(cx).header_actions(shown, open, &to);
-        crate::app::regions::page_header_with(self, left, 18., cx).child(div().w(px(16.)).flex_none()).child(right).into_any_element()
+        let head = crate::app::regions::page_header_with(self, left, 18., cx)
+            .child(div().w(px(16.)).flex_none())
+            .child(right);
+        if let Some(expand) = self.sidebar_expand(cx) {
+            return head.child(div().flex_none().child(expand)).into_any_element();
+        }
+        head.into_any_element()
     }
 
     /// What folder `folder`'s header asks, sent here.

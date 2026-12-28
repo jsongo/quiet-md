@@ -177,6 +177,7 @@ impl FolderPage {
         }
         header = header.child(div().w(px(60.)).flex_none());
         let (entries, env2) = (entries.clone(), env.clone());
+        let tag_scope = |id: &str| super::tag_cards::is_tag_card(id).is_some();
         // Nothing here: the illustration in the rows' place, as before the rows were virtual.
         let rows = if entries.is_empty() {
             div().id("page-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&list_scroll.0.borrow().base_handle).px(px(24.)).pb(px(24.))
@@ -187,6 +188,7 @@ impl FolderPage {
             range.map(|i| {
                 let e = &entries[i];
                 let menu_on = env.menu_on(&e.id);
+                let virtual_tag = tag_scope(&e.id);
                 let check = env.check(e, cx);
                 let key = SharedString::from(format!("page-row-{}", e.id));
                 // Carried away: its place an empty row, as a card's is.
@@ -199,9 +201,9 @@ impl FolderPage {
                 let mut row = div()
                     .id(key.clone())
                     .relative().child(p.folders.record_card(&e.id)).children(crate::devtools::anchor_probe(format!("list:{}", display_title(&e.title))))
-                    .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Left, env.arm(&e.id)))
+                    .when(check.is_none() && !virtual_tag, |d| d.on_mouse_down(MouseButton::Left, env.arm(&e.id)))
                     // Touch: a long press picks the row up, as a card's.
-                    .when(check.is_none() && crate::design::touch(), |d| d.child((env.hold)(&e.id)))
+                    .when(check.is_none() && !virtual_tag && crate::design::touch(), |d| d.child((env.hold)(&e.id)))
                     .when(over, |d| d.bg(Theme::sidebar_drop()).rounded(px(ROW_RADIUS)))
                     .h(px(56.))
                     .flex()
@@ -213,7 +215,7 @@ impl FolderPage {
                     .when(menu_on, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
                     .on_mouse_up(MouseButton::Middle, env.behind(&e.id))
                     .on_click(env.click(&e.id, false))
-                    .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Right, env.right(&e.id)))
+                    .when(check.is_none() && !tag_scope(&e.id), |d| d.on_mouse_down(MouseButton::Right, env.right(&e.id)))
                     .child(
                         weight3(title_cell())
                             .pl(px(24.))
@@ -228,7 +230,7 @@ impl FolderPage {
                 for c in &cols {
                     row = row.child(col_cell().pl(px(24.)).text_size(px(13.)).text_color(Theme::text_caption()).whitespace_nowrap().overflow_hidden().child(cell_text(e, *c)));
                 }
-                row = row.child(div().w(px(60.)).flex_none().flex().justify_end().pr(px(12.)).when(!env.batch_on(cx), |d| d.child(p.card_more(e, format!("page-more-{}", e.id), env))));
+                row = row.child(div().w(px(60.)).flex_none().flex().justify_end().pr(px(12.)).when(!env.batch_on(cx) && !tag_scope(&e.id), |d| d.child(p.card_more(e, format!("page-more-{}", e.id), env))));
                 div().px(px(24.)).child(p.folders.motion(&e.id, row.into_any_element(), env.lit(&e.id))).into_any_element()
             }).collect::<Vec<_>>()
         })).flex_1().min_h_0().pb(px(24.)).track_scroll(list_scroll).into_any_element() };
@@ -336,7 +338,7 @@ impl FolderPage {
                     .child(div().absolute().left(px(6.)).right(px(6.)).top(px(10.)).bottom_0().rounded(px(radius * 0.6)).shadow(crate::design::shadow::sheet()))
                     .on_mouse_up(MouseButton::Middle, env.behind(&e.id))
                     .on_click(env.click(&e.id, false))
-                    .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Right, env.right(&e.id)))
+                    .when(check.is_none() && !super::tag_cards::is_tag_card(&e.id).is_some(), |d| d.on_mouse_down(MouseButton::Right, env.right(&e.id)))
                     .child(crate::ui::squircle_surface(radius, Theme::bg_body()).size_full().overflow_hidden().child(page.relative()))
                     .child(crate::ui::squircle_outline(radius, 0.5, Theme::line_sheet()))
                     // Hovered, or its menu open: a soft grey ring around the card.
@@ -391,6 +393,9 @@ impl FolderPage {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn folder_card(&mut self, e: &Entry, w: f32, card_h: f32, counted: bool, env: &CardEnv, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = e.id.clone();
+        // A child tag in the tag page is a virtual card: it navigates, it has no on-disk folder,
+        // no count of its own children and no create/menu actions.
+        let tag_card = super::tag_cards::is_tag_card(&id).is_some();
         let h = card_h;
         // Carried away: its place an empty slot of a card's shape, below the tab as a document's.
         if self.folders.dragging(&id) {
@@ -407,7 +412,11 @@ impl FolderPage {
         // A folder of pictures and no pages: its papers are its first pictures, the front one shown
         // and the two behind it blank, like prints in a stack (`masonry::folder_cover`).
         let (photos, pictured) = self.folder_cover(&id, if kids.is_empty() { PAPERS } else { 0 }, &env.store, cx);
-        let count = count + pictured;
+        let count = if tag_card {
+            super::tag_cards::tag_card_count(&env.entries, &id)
+        } else {
+            count + pictured
+        };
 
         // ---- Springs.
         let mut fx = self.folders.fx.remove(&id).unwrap_or_else(FolderFx::new);
@@ -496,7 +505,7 @@ impl FolderPage {
                 .when(counted, |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
                     .child(crate::localized_count!(count, "{} 项", "{} item", "{} items", count)))))
             // touch: no hover to show them by (a long press is the folder's menu), and they would take the name's room
-            .when(!batch && !crate::design::touch(), |d| d.child(div().flex().items_end().gap(px(8.)).when(float, |b| b.absolute().right_0().bottom_0())
+            .when(!batch && !tag_card && !crate::design::touch(), |d| d.child(div().flex().items_end().gap(px(8.)).when(float, |b| b.absolute().right_0().bottom_0())
                 // Outline buttons floating on the tile, round.
                 .child(crate::design::Button::outline(SharedString::from(format!("page-fnew-{id}"))).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal)
                     .tip(crate::l10n::tr("新建文档", "New document"), None)
@@ -516,11 +525,11 @@ impl FolderPage {
                 // A press sinks the front a little; the release springs it back (not a tap, which just opens it).
                 let _ = page.update(cx, |p, cx| { if !crate::design::touch() && let Some(f) = p.folders.fx.get_mut(&id) { f.dip.v += 2.2; } cx.notify(); });
                 // Picked up like a document card (not in 批量管理, where a press checks it).
-                if !batch.read(cx).on() { to(CardAct::Arm(id.clone(), ev.position), window, cx); }
+                if !batch.read(cx).on() && !tag_card { to(CardAct::Arm(id.clone(), ev.position), window, cx); }
             }})
             .on_mouse_up(MouseButton::Middle, env.behind(&id))
             .on_click(env.click(&id, true))
-            .when(!batch, |d| d.on_mouse_down(MouseButton::Right, env.right(&id)))
+            .when(!batch && !tag_card, |d| d.on_mouse_down(MouseButton::Right, env.right(&id)))
             .child(back).children(photo).children(title).child(front_glass).child(label).children(check)
             // Touch: a long press picks it up (a phone's page: its menu first, `phone.rs`).
             .when(!batch && crate::design::touch(), |d| d.child((env.hold)(&id)))
