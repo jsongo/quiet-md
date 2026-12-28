@@ -208,8 +208,14 @@ fn broken_files() {
     assert!(matches!(survive(Vec::new()), Err(Error::Invalid(_))));
 }
 
+fn strokes(n: usize) -> Vec<u8> {
+    let mut content = b"0.1 w ".to_vec();
+    content.extend_from_slice(&b"10 10 m 500 800 l S ".repeat(n));
+    content
+}
+
 fn many_ops(n: usize) -> Vec<u8> {
-    file(&doc(&[(b"0.1 w ".iter().chain(b"10 10 m 500 800 l S ".repeat(n).iter()).copied().collect::<Vec<u8>>().as_slice(), A4)], "", vec![], ""), false)
+    file(&doc(&[(&strokes(n), A4)], "", vec![], ""), false)
 }
 
 #[test]
@@ -380,11 +386,15 @@ fn worker_process() {
     assert!(blue(px(&c.render(&RenderRequest::page(1, 1.), None).unwrap(), 10, 10)));
 
     // Past the deadline the worker is killed; the next call works.
-    let c = Client::open(worker(), many_ops(2_000_000), None, Limits { max_ops: u64::MAX, max_ink: f64::MAX, time: Duration::from_secs(600), ..Limits::default() }, lim(1 << 30, Duration::from_millis(300))).unwrap();
+    // Reading the two million strokes can itself exceed the deadline. Check that the
+    // replacement worker reopened this same file by reading known text on its other page.
+    let f = file(&doc(&[(&strokes(2_000_000), A4), (b"BT /F1 12 Tf 72 700 Td (Recovered) Tj ET", A4)],
+        "/Font << /F1 3 0 R >>", vec![Plain(HELVETICA.into())], ""), false);
+    let c = Client::open(worker(), f, None, Limits { max_ops: u64::MAX, max_ink: f64::MAX, time: Duration::from_secs(600), ..Limits::default() }, lim(1 << 30, Duration::from_millis(300))).unwrap();
     let t = Instant::now();
     assert_eq!(c.render(&RenderRequest::page(0, 1.), None).err(), Some(Error::TimedOut));
     assert!(t.elapsed() < Duration::from_secs(3));
-    assert!(c.text(0).is_ok());
+    assert_eq!(c.text(1).unwrap().text.trim(), "Recovered");
 
     // Cancelling reaches the call running in the worker, which stays up.
     let c = std::sync::Arc::new(Client::open(worker(), many_ops(2_000_000), None, Limits { max_ops: u64::MAX, max_ink: f64::MAX, time: Duration::from_secs(600), ..Limits::default() }, WorkerLimits::default()).unwrap());
