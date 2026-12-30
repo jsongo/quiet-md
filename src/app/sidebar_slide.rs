@@ -126,19 +126,17 @@ impl Workspace {
                 .children(crate::app::settings::update_pill(cx).map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
                 .child(div().flex_1());
         }
-        // macOS: the toggle right after the traffic lights (Finder, Notes), the very spot where the
-        // page's 展开侧栏 waits with the sidebar hidden (`sidebar_opener`, 4 past the lights), so it
-        // stays put as the sidebar opens and closes; `first` keeps the sidebar's right end.
-        let toggle = crate::ui::sidebar_opener("collapse-sidebar").ml(px(4.)).icon(toggle_glyph(true))
+        // macOS: 收起侧栏排在右侧按钮组（排序、添加文件夹、标签）的最后面。
+        let toggle = crate::ui::header_icon("collapse-sidebar", toggle_glyph(true))
             .tip(crate::l10n::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
             .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
         head.pl(px(theme::traffic_lights_w()))
             .pr(px(SB_X + 4.))
-            .child(toggle)
             .child(div().flex_1())
             .children(crate::app::settings::update_pill(cx))
             .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP))
-                .children(first))
+                .children(first)
+                .child(toggle))
     }
 
     /// Width handle: a 15px hit strip straddling the sidebar edge (6px inside,
