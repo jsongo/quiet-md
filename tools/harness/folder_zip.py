@@ -58,6 +58,8 @@ pick {sub_zip}
 rrow 方案
 wait 600
 shot menu
+row 更多
+wait 500
 row 导出为压缩包…
 wait 2500
 move 1260 780
@@ -66,11 +68,15 @@ pick {top_zip}
 rrow lib
 wait 600
 shot top-menu
+row 更多
+wait 500
 row 导出为压缩包…
 wait 2500
 pick {gone_zip}
 rrow 缺图
 wait 600
+row 更多
+wait 500
 row 导出为压缩包…
 wait 2500
 move 1260 780

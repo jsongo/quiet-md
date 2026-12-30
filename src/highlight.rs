@@ -15,6 +15,16 @@ pub(crate) fn color(t: Tok) -> Hsla {
     crate::editor_theme::style().color(t.theme_key()).unwrap_or_else(|| c(0x8d9096))
 }
 
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+/// A word's colour by what `quiet_highlight` takes it for: the code editor's, and a code file's card's.
+pub(crate) fn class_color(c: quiet_highlight::Class) -> Hsla {
+    use quiet_highlight::Class;
+    color(match c {
+        Class::Comment => Tok::Comment, Class::Keyword => Tok::Keyword, Class::Literal => Tok::Literal, Class::String => Tok::String, Class::Number => Tok::Number,
+        Class::BuiltIn => Tok::BuiltIn, Class::Type => Tok::Type, Class::Title => Tok::Title, Class::Tag => Tok::Tag, Class::Attr => Tok::Attr,
+    })
+}
+
 pub fn spans(lang: &str, text: &str) -> Vec<Span> {
     fdl_core::highlight::spans(lang, text).into_iter().map(|(r, t)| (r, color(t), t == Tok::Comment)).collect()
 }

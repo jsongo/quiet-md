@@ -7,6 +7,15 @@
 use crate::vfs::PathExt;
 use std::path::{Component, Path, PathBuf};
 
+/// Keep each new copy within 255 UTF-8 bytes, including its collision
+/// suffix and the extension (with dot). Never split a multibyte character.
+pub fn asset_file_name(stem: &str, suffix: &str, ext: &str) -> String {
+    let room = 255usize.saturating_sub(suffix.len());
+    let ext = &ext[..ext.floor_char_boundary(room.saturating_sub(stem.ceil_char_boundary(1)))];
+    let stem = &stem[..stem.floor_char_boundary(room - ext.len())];
+    format!("{stem}{suffix}{ext}")
+}
+
 /// `path` (absolute) as a document writes it from the folder `from`: `/` between
 /// parts and `../` up to where the two part. None when no relative path reaches
 /// it: another drive, or either not absolute.

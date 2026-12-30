@@ -2,6 +2,8 @@
 // here (cached an hour at the edge) so every reader gets them: the browser no longer asks GitHub,
 // whose unauthenticated limit (60 an hour per address) left readers behind shared addresses on
 // the number baked into the page.
+import { CRAWLER, add, firstToday } from "../../services/stats/src/own.js";
+
 const REPO = "https://api.github.com/repos/s1dashu/quiet-md";
 const SHIELDS = "https://img.shields.io/github/stars/s1dashu/quiet-md.json";
 
@@ -9,9 +11,21 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname === "/api/stars") return stars(req, env, ctx);
-    return env.ASSETS.fetch(req);
+    const res = await env.ASSETS.fetch(req);
+    if (url.pathname === "/" && req.method === "GET" && (res.status === 200 || res.status === 304)) ctx.waitUntil(visit(req, env).catch((e) => console.error(e)));
+    return res;
   },
 };
+
+// The home page opened, counted into quiet-md-stats (services/stats/README.md, "Own counts"): how often,
+// and the day's visitors. No cookie and nothing in the page; no address is stored.
+async function visit(req, env) {
+  const ua = req.headers.get("user-agent") || "";
+  if (!env.DB || CRAWLER.test(ua) || !/mozilla/i.test(ua)) return;
+  const rows = [["own.site_pageviews", {}]];
+  if (await firstToday(req, "/")) rows.push(["own.site_visitors", { country: req.cf?.country || "XX" }]);
+  await add(env, rows);
+}
 
 async function stars(req, env, ctx) {
   const cache = caches.default;

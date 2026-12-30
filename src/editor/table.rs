@@ -18,6 +18,26 @@ use std::time::Duration;
 use web_time::Instant;
 use crate::design::Pointer;
 
+/// Scale in proportion. Freeze columns hitting the minimum and redistribute only the remainder.
+fn fill_widths(widths: &mut [f32], avail: f32) {
+    let min = Table::MIN_WIDTH;
+    let mut free = avail.floor().max(min * widths.len() as f32);
+    let mut total: f32 = widths.iter().sum();
+    if total <= 0. || !total.is_finite() { return }
+    let mut order: Vec<_> = (0..widths.len()).collect();
+    order.sort_unstable_by(|&a, &b| widths[a].total_cmp(&widths[b]));
+    for (i, &c) in order.iter().enumerate() {
+        let ratio = free / total;
+        if widths[c] * ratio >= min {
+            for &j in &order[i..] { widths[j] *= ratio; }
+            break
+        }
+        total -= widths[c];
+        free -= min;
+        widths[c] = min;
+    }
+}
+
 /// Width of the row bar / height of the column bar.
 const BAR: f32 = 10.;
 /// How far into a cell from its left border a press selects the cell: its
@@ -33,6 +53,8 @@ pub type Geo = Rc<RefCell<HashMap<(BlockId, bool, usize), Bounds<Pixels>>>>;
 
 #[derive(Default)]
 pub struct TableUi {
+    // Measuring Markdown content touches every cell. Reuse it across frames and resizes.
+    content_widths: RefCell<(u64, HashMap<BlockId, bool>)>,
     /// The hovered insert point: (table, between columns?, boundary).
     pub insert: Option<(BlockId, bool, usize)>,
     pub drag: Option<Drag>,
@@ -62,6 +84,25 @@ pub struct TableUi {
 }
 
 impl TableUi {
+    fn widths(&self, id: BlockId, generation: u64, t: &Table, avail: f32, full: bool) -> Vec<f32> {
+        if !full || avail <= 0. { return t.widths_in(avail) }
+        let mut cache = self.content_widths.borrow_mut();
+        if cache.0 != generation { cache.0 = generation; cache.1.clear(); }
+        let mut widths = t.col_widths.clone();
+        if *cache.1.entry(id).or_insert_with(|| fdl_core::markdown::uses_content_widths(t)) {
+            fill_widths(&mut widths, avail);
+        }
+        widths
+    }
+
+    // Use the grid itself, excluding the row handles, margins and horizontal scroll.
+    pub(super) fn grid_width(&self, id: BlockId, cols: usize) -> Option<f32> {
+        let geo = self.geo.borrow();
+        let first = geo.get(&(id, true, 0))?;
+        let last = geo.get(&(id, true, cols.checked_sub(1)?))?;
+        Some(f32::from(last.right() - first.left()))
+    }
+
     /// List row `ix` is drawn next: what the page can show of it, a page more each way (the list may
     /// still move by as much before it draws).
     pub(super) fn row_at(&mut self, ix: usize) {
@@ -128,10 +169,14 @@ impl Drag {
 }
 
 impl Editor {
+    pub(super) fn full_markdown_tables(&self) -> bool {
+        self.markdown && self.page_width.unwrap_or_else(crate::prefs::page_width) == crate::store::PageWidth::Full
+    }
+
     /// Column widths a table is drawn with in a text column `avail` wide (`Table::widths_in`;
     /// live while one is dragged).
     pub(super) fn table_widths(&self, id: BlockId, t: &Table, avail: f32) -> Vec<f32> {
-        let mut w = t.widths_in(avail);
+        let mut w = self.tables.widths(id, self.core.generation, t, avail, self.full_markdown_tables());
         if let Some(Drag::Resize { table, col, live, .. }) = &self.tables.drag
             && *table == id
             && let Some(x) = w.get_mut(*col)
@@ -463,7 +508,10 @@ impl Editor {
         self.tables.scrolled = None;
         self.tables.lift = None;
         match d {
-            Drag::Resize { table, col, live, avail, .. } if self.core.table_set_width(table, col, live, avail) => {
+            Drag::Resize { table, col, live, w0, avail, .. } if live.round() != w0.round() => {
+                let Some(t) = self.core.table(table) else { return cx.notify() };
+                let widths = self.table_widths(table, t, avail);
+                if !self.core.table_set_width_from(table, col, live, widths) { return cx.notify() }
                 self.changed_preserving_viewport(window, cx);
                 self.hold_long_table(table);
             }
@@ -778,7 +826,8 @@ impl R<'_> {
 
         // A header row whose cells all end in it stays in view while the
         // table scrolls under it; painted after the body so it covers it.
-        let sticky = t.header_rows > 0 && t.cells().all(|(r, _, c)| r > 0 || c.rowspan <= 1);
+        // (a card has no page top to pin its header to)
+        let sticky = ed.card.is_none() && t.header_rows > 0 && t.cells().all(|(r, _, c)| r > 0 || c.rowspan <= 1);
         let st = Rc::new(StickyState::default());
         let pin_el = |el: AnyElement, lead: bool| Sticky { child: el, st: st.clone(), lead: lead.then(|| (id, ed.tables.stuck.clone())) }.into_any_element();
         let mut head: Vec<AnyElement> = vec![];
@@ -998,6 +1047,8 @@ impl R<'_> {
                         }),
                     )));
                 let ks: &[usize] = if r + 1 == nrows { &[r, r + 1] } else { &[r] };
+                // a card's edge is nearer than a page's: the "+" keeps inside it
+                let left = if ed.card.is_some() { -7. } else { -15.5 };
                 for &k in ks {
                     let below = k > r;
                     let hovered = insert == Some((id, false, k));
@@ -1005,9 +1056,9 @@ impl R<'_> {
                     // An unmarked zone 19 × 15 left of the bar on the boundary; hovered, 24 × 22 with
                     // the round "+" on the boundary.
                     let zone = if hovered {
-                        place(zone.left(px(-15.5)).w(px(24.)), -11.5, 22., below).child(plus(9., 11.5, key(3, k)))
+                        place(zone.left(px(left)).w(px(24.)), -11.5, 22., below).child(plus(9., 11.5, key(3, k)))
                     } else {
-                        place(zone.left(px(-15.5)).w(px(19.)), -8., 15., below)
+                        place(zone.left(px(left)).w(px(19.)), -8., 15., below)
                     };
                     seg = seg.child(
                         zone.tip_above(crate::l10n::text("插入行"), None)
@@ -1228,6 +1279,33 @@ mod tests {
         assert!(matches!(ev(ScrollDelta::Pixels(point(px(0.), px(-40.))), true).scroll_delta(), ScrollDelta::Pixels(p) if p.x == px(0.) && p.y == px(-40.)));
     }
 
+    /// The pointer over a table's edges: its insert points draw, and light up there (user report,
+    /// 2026-12-26: a card with a table in it stopped a debug build).
+    #[gpui::test]
+    fn the_pointer_over_a_tables_edge_finds_an_insert_point(cx: &mut gpui::TestAppContext) {
+        use crate::model::{Block, BlockKind, Document, RichText, TableCell};
+        use gpui::AppContext;
+        let table = Table { markdown_widths: None, col_widths: vec![100., 100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty(), TableCell::empty()]; 2], nowrap: vec![] };
+        let doc = Document { blocks: vec![Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
+        let (editor, mut vcx) = crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| super::Editor::new(doc, 0, None, window, cx)));
+        vcx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        vcx.run_until_parked();
+        let id = vcx.update(|_, cx| editor.read(cx).core.doc.blocks[0].id);
+        let draw = |vcx: &mut gpui::VisualTestContext| for _ in 0..2 { vcx.update(|window, cx| { window.refresh(); let a = window.draw(cx); a.clear(cx); }) };
+        for cols in [true, false] {
+            draw(&mut vcx);
+            let seg = vcx.update(|_, cx| editor.read(cx).tables.geo.borrow().get(&(id, cols, 0)).copied()).expect("the table's bars are placed");
+            // over the first boundary, a little outside the bar
+            let p = if cols { point(seg.left(), seg.top() - px(6.)) } else { point(seg.left() - px(6.), seg.top()) };
+            for p in [seg.center() + point(px(30.), px(30.)), p, p + point(px(1.), px(0.))] {
+                vcx.simulate_mouse_move(p, None, gpui::Modifiers::default());
+                vcx.run_until_parked();
+                draw(&mut vcx);
+            }
+            assert_eq!(vcx.update(|_, cx| editor.read(cx).tables.insert), Some((id, cols, 0)), "at {p:?}, the bar at {seg:?}");
+        }
+    }
+
     #[test]
     fn sticky_clip_bounds_keeps_lines_within_visible_table() {
         let grid = Bounds::from_corners(point(px(100.), px(-400.)), point(px(500.), px(600.)));
@@ -1277,5 +1355,46 @@ mod tests {
         let grip_right = (Table::MIN_WIDTH + 20.) / 2.;
         assert!(l0 + w0 < grip_left);
         assert!(grip_right < l1);
+    }
+
+    #[test]
+    fn full_page_fills_only_automatic_markdown_tables_and_preserves_source() {
+        use crate::model::BlockKind;
+        let src = "| A | B | C | D | E |\n| --- | ---: | --- | --- | --- |\n| x | 1234567 | abc | 1 | long text that wraps in narrow panes |\n";
+        let mut doc = crate::markdown::parse_file(src, "t", None);
+        let ui = super::TableUi::default();
+        let id = doc.blocks[0].id;
+        let BlockKind::Table(t) = &doc.blocks[0].kind else { unreachable!() };
+        for avail in [1410., 920., 640.] {
+            let widths = ui.widths(id, 1, t, avail, true);
+            assert!((widths.iter().sum::<f32>() - avail).abs() < 0.01);
+            assert!(widths[4] > widths[1] && widths[1] > widths[0]);
+        }
+        assert_eq!(ui.widths(id, 1, t, 180., true), [Table::MIN_WIDTH; 5]);
+        assert_eq!(ui.widths(id, 1, t, 920., false), t.col_widths);
+        assert_eq!(crate::markdown::write_file(&doc, "", None), src);
+        let BlockKind::Table(t) = &mut doc.blocks[0].kind else { unreachable!() };
+        t.col_widths[0] = 133.;
+        assert_eq!(ui.widths(id, 2, t, 1410., true), t.col_widths);
+    }
+
+    #[test]
+    fn distribution_measures_the_scrolled_grid_without_handles() {
+        let ui = super::TableUi::default();
+        let id = crate::model::Block::text("").id;
+        for (i, x, w) in [(0, -30., 100.), (1, 70., 160.)] {
+            ui.geo.borrow_mut().insert((id, true, i), Bounds::new(point(px(x), px(0.)), gpui::size(px(w), px(10.))));
+        }
+        assert_eq!(ui.grid_width(id, 2), Some(260.));
+        assert_eq!(ui.grid_width(id, 3), None);
+    }
+
+    #[test]
+    fn table_fill_preserves_ratios_until_the_minimum_and_scrolls_below_it() {
+        for (avail, expected) in [(900., [600., 100., 200.]), (250., [150., 50., 50.]), (90., [50.; 3])] {
+            let mut widths = [300., 50., 100.];
+            super::fill_widths(&mut widths, avail);
+            assert_eq!(widths, expected);
+        }
     }
 }

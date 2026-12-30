@@ -133,6 +133,7 @@ impl Workspace {
         let Some(e) = self.entries.iter().find(|e| e.id == parent) else { return };
         let plain_folder = e.meta.folder.is_some() && e.note.is_none();
         if !plain_folder && !self.takes_children(parent) { return; }
+        if plain_folder && self.plus_of(parent, window, cx) { return }
         // 锁定: nothing added to a locked folder, no child under a locked page (it would move into a folder)
         if crate::lock_ui::refuse(&self.store, parent, self.window, cx) { return cx.notify() }
         let p = parent.to_string();
@@ -196,6 +197,7 @@ impl Workspace {
         use crate::tree_writes::{PendingMove, TreeWrite};
         let ids: Vec<String> = ids.iter().map(|id| self.row_of(id)).collect();
         if ids.iter().any(|id| crate::lock_ui::refuse(&self.store, id, self.window, cx)) || crate::lock_ui::refuse_folder(&self.store, target.as_deref(), self.window, cx) { return cx.notify() }
+        if target.as_deref().is_some_and(|t| self.is_gallery(t)) { return self.show_toast_kind(crate::ui::ToastKind::Error, crate::l10n::tr("图库里只能放图片", "A gallery holds pictures only"), cx) }
         let tree = Tree::new(&self.entries);
         // 上层优先: what a moved folder holds goes with it, not out of it.
         let picked = tree.outermost(&ids);

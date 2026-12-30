@@ -48,6 +48,8 @@ DEVICE = "guides"
 # name a folder with {{folder:key}}, so renaming one is done here.
 FOLDERS = ({"documents": "文档", "markdown-files": "Markdown 文件", "boards-folder": "画板", "data-tables-folder": "数据库", "everyday": "日常使用"} if zh else
            {"documents": "Documents", "markdown-files": "Markdown files", "boards-folder": "Boards", "data-tables-folder": "Databases", "everyday": "Everyday use"})
+# 封面 (folder_cover.rs): two folders with one, the rest without (the user, 2026-12-28); key -> its .cover.json.
+COVERS = {"documents": {"picture": "art:plume"}, "everyday": {"picture": "art:silk"}}
 # The top level, in order; every entry gets its place, so the sidebar and
 # Home's manual order (the default) read the same. Only Welcome is not in a folder.
 TOP = ["welcome", "documents", "markdown-files", "boards-folder", "data-tables-folder", "everyday"]
@@ -182,6 +184,7 @@ order = list(KEYS.values())
 inside = {}
 for k, title in FOLDERS.items():
     (out / file_name(title)).mkdir()
+    if k in COVERS: (out / file_name(title) / ".cover.json").write_text(json.dumps(COVERS[k]))
     items[ids[k]] = {"path": file_name(title) + "/", "created": now - 3600, "modified": now}
 for i, (k, parent, pinned) in enumerate(order):
     here_dir = paths[k].rpartition("/")[0]

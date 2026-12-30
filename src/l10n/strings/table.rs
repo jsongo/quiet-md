@@ -23,6 +23,7 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("加拿大元", ["加拿大元", "カナダドル", "캐나다 달러", "Dollar canadien", "Dólar canadiense", "الدولار الكندي", "Kanada doları", "Đô la Canada"]),
     ("千分位", ["千分位", "桁区切り", "천 단위 구분 기호", "Séparateur de milliers", "Separador de miles", "فاصل الآلاف", "Binlik ayırıcı", "Dấu phân cách hàng nghìn"]),
     ("千分位（小数点）", ["千分位（小數點）", "桁区切り（小数点）", "천 단위 구분 기호 (소수점)", "Séparateur de milliers (décimales)", "Separador de miles (decimal)", "فاصل الآلاف (عشري)", "Binlik ayırıcı (ondalık)", "Dấu phân cách hàng nghìn (số thập phân)"]),
+    ("印尼盾", ["印尼盾", "インドネシアルピア", "인도네시아 루피아", "Roupie indonésienne", "Rupia indonesia", "الروبية الإندونيسية", "Endonezya rupisi", "Rupiah Indonesia"]),
     ("印度卢比", ["印度盧比", "インドルピー", "인도 루피", "Roupie indienne", "Rupia india", "الروبية الهندية", "Hint rupisi", "Rupee Ấn Độ"]),
     ("取消冻结", ["取消凍結", "固定を解除", "고정 해제", "Ne plus figer", "Dejar de inmovilizar", "إلغاء التجميد", "Dondurmayı kaldır", "Bỏ đóng băng"]),
     ("向上插入 1 行", ["在上方插入列", "上に 1 行挿入", "위에 1행 삽입", "Insérer une ligne au-dessus", "Insertar fila arriba", "إدراج صف أعلاه", "Üste 1 satır ekle", "Chèn 1 hàng phía trên"]),

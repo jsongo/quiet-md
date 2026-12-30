@@ -36,7 +36,11 @@ concurrency:
 
 jobs:
   aur:
-    if: github.repository == 's1dashu/quiet-md' && !github.event.release.prerelease
+    # A desktop-only patch leaves Arch users on the last published AppImage.
+    if: >-
+      github.repository == 's1dashu/quiet-md' && !github.event.release.prerelease &&
+      (github.event_name == 'workflow_dispatch' ||
+       contains(format('{0}|', join(github.event.release.assets.*.name, '|')), '.AppImage|'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container: archlinux:base-devel

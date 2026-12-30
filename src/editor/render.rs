@@ -373,11 +373,12 @@ pub(super) fn margins(b: &Block, env: Env) -> (f32, f32) {
 /// name, which cost more than walking a long document's blocks, so they are looked up once a
 /// theme generation (it moves with the theme, 正文字号 and 段间距).
 #[derive(Clone, Copy)]
-struct Gaps { key: (u64, usize, bool), heading: [(f32, f32); 9], table: (f32, f32), text: f32 }
+struct Gaps { key: (u64, usize, bool, Option<u32>), heading: [(f32, f32); 9], table: (f32, f32), text: f32 }
 
 fn gaps() -> Gaps {
     thread_local! { static GAPS: std::cell::Cell<Option<Gaps>> = const { std::cell::Cell::new(None) }; }
-    let key = (crate::themes::generation(), crate::themes::active() as *const _ as usize, crate::prefs::feishu());
+    // The wall and the enlarged card share a theme but 宽松 depends on the card's body size.
+    let key = (crate::themes::generation(), crate::themes::active() as *const _ as usize, crate::prefs::feishu(), crate::themes::card_scale().map(f32::to_bits));
     GAPS.with(|c| match c.get() {
         Some(g) if g.key == key => g,
         _ => {
@@ -396,6 +397,9 @@ fn gaps() -> Gaps {
 /// Indices of the blocks shown in `list` (a folded heading hides what follows
 /// it up to the next heading of the same or a higher level), each with the
 /// collapsed margin above it.
+/// The room over each top-level block of a card's text (`crate::card_wall`), as the editor leaves it.
+pub(crate) fn card_gaps(list: &[Block]) -> Vec<f32> { list.iter().map(|b| margins(b, TOP)).scan(None, |prev: &mut Option<f32>, (mt, mb)| { let g = prev.map_or(0., |p| p.max(mt)); *prev = Some(mb); Some(g) }).collect() }
+
 pub(super) fn visible_with_gaps(list: &[Block], env: Env) -> Vec<(usize, f32)> {
     let mut out = vec![];
     let mut prev_mb: Option<f32> = None;
@@ -490,6 +494,7 @@ impl R<'_> {
             caret_row_end: caret_here && self.ed.caret_row_end == Some((id, sel.head.offset)),
             marked: self.ed.marked.as_ref().filter(|(b, _)| *b == id && !self.ghost).map(|(_, r)| r.clone()),
             cache: self.cache.clone(),
+            caret_color: None,
             show_caret: caret_here && self.focused && self.ed.caret_visible && !self.ed.read_only,
             block_caret: !self.ghost && self.ed.vim_block_caret(),
             line_select: visual && self.ed.vim.is_visual_line(),
@@ -534,6 +539,7 @@ impl R<'_> {
     }
 
     fn block_placeholder(&self, b: &Block, env: Env) -> Option<SharedString> {
+        if self.ed.card.is_some() && b.kind == BlockKind::Text { return self.only_empty_block(b).then(|| crate::l10n::tr("写点什么…", "Write something…").into()) }
         let show_text_hint = (self.caret_in_empty(b) || self.only_empty_block(b)) && self.ed.slash.is_none();
         block_placeholder(&b.kind, b.text.is_empty(), env.cell, self.ed.read_only, show_text_hint)
     }
@@ -546,8 +552,8 @@ impl R<'_> {
         // Inline `#tag`s wear the chip in document text, not in table cells or code.
         spec.tags = !env.cell && !matches!(b.kind, BlockKind::Code { .. });
         if env.cell {
-            spec.size = theme::doc_len(st.num("table.size"));
-            spec.line_height = theme::doc_len(st.num("table.line-height"));
+            // (at the page's size in a 卡片笔记 too: the columns' widths are the file's, measured for that)
+            (spec.size, spec.line_height) = crate::themes::with_card_text(None, || (theme::doc_len(st.num("table.size")), theme::doc_len(st.num("table.line-height"))));
         }
         if env.nowrap { spec.wrap = false; spec.ellipsis = true; }
         if let BlockKind::Heading { level, .. } = b.kind {
@@ -1494,7 +1500,9 @@ impl Editor {
         let mut items = vec![Item::Header];
         let mut h = FxHasher::default();
         // Every row re-measures when the text column changes width.
-        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation(), crate::rich_text::math::generation());
+        // (a card's: small on the wall or large, the text's size changing with it)
+        let card = self.card.is_some().then(|| self.layout.content.to_bits());
+        let seed = (card, self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation(), crate::rich_text::math::generation());
         seed.hash(&mut h);
         let seed = h.finish();
         self.core.doc.title.text.len().hash(&mut h);
@@ -1653,6 +1661,7 @@ impl Editor {
         let mut cover = None;
         let content = match item {
             // a 嵌入's preview: its frame's header has the title
+            Item::Header if self.card.is_some() => div().h(px(self.card.as_ref().map_or(0., |c| c.pad_y))).into_any_element(),
             Item::Header if self.embedded => div().h(px(12.)).into_any_element(),
             Item::Header => {
                 // The page title above the document body.
@@ -1774,7 +1783,7 @@ impl Editor {
                 .id("below")
                 .w_full()
                 .children(self.page_comments(window, cx))
-                .children(self.refs_list(window, cx).filter(|_| !self.embedded))
+                .children(self.refs_list(window, cx).filter(|_| !self.embedded && self.card.is_none()))
                 .child(div().h(px(self.below_h)).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
@@ -1987,6 +1996,7 @@ impl Editor {
     /// draws (its state is borrowed while it does) and kept in `below_h`.
     fn below_height(&self) -> f32 {
         // a 嵌入's preview ends a line or so after its text
+        if let Some(c) = &self.card { return c.pad_y }
         if self.embedded { return 40f32.max(self.cm.room) }
         let half = f32::from(self.list.viewport_bounds().size.height) * TYPEWRITER_LINE;
         if crate::prefs::typewriter() && !self.read_only { 200f32.max((half / 8.).ceil() * 8.) } else { 200. }.max(self.cm.room)
@@ -2192,7 +2202,8 @@ impl Editor {
         self.cm.end.set(None);
         self.rendered_top.set(None);
         self.tables.geo.borrow_mut().clear();
-        self.tables.page = (self.list.logical_scroll_top(), f32::from(self.list.viewport_bounds().size.height).max(f32::from(window.viewport_size().height)));
+        let page_top = self.list.logical_scroll_top();
+        self.tables.page = (page_top, f32::from(self.list.viewport_bounds().size.height).max(f32::from(window.viewport_size().height)));
         self.tables.row_top.set(None);
         self.tables.stuck.borrow_mut().clear();
         self.img.boxes.borrow_mut().clear();
@@ -2456,7 +2467,16 @@ impl Editor {
             .font_family(theme::ui_family())
             .text_color(Theme::text())
             .on_mouse_move(cx.listener(Self::on_hover_move))
-            .on_scroll(cx.listener(|ed, _: &ScrollEvent, _, _| ed.wheel_stops_glide()))
+            .on_modifiers_changed(cx.listener(|ed, ev: &ModifiersChangedEvent, _, cx| ed.link_modifiers(&ev.modifiers, cx)))
+            .on_scroll(cx.listener(move |ed, _: &ScrollEvent, _, _| {
+                ed.wheel_stops_glide();
+                // The list has scrolled under a stationary pointer. Its next draw must
+                // not carry the old row's handle along. Leave nested scrolls alone.
+                if ed.hover.is_some() && !ed.dragging && ed.block_drag.is_none() && ed.menu.is_none()
+                    && ed.list.logical_scroll_top() != page_top {
+                    ed.hover = None;
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|ed, ev: &MouseUpEvent, window, cx| {
@@ -2567,11 +2587,14 @@ impl Render for Editor {
 impl Editor {
     fn render_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.core.extra.is_empty() && !self.multi_allowed() { self.core.extra.clear(); }
+        self.keep_out_of_title();
         let t0 = web_time::Instant::now();
         if self.html_focus.as_ref().is_some_and(|f| !f.is_focused(window)) { self.html_focus = None; }
         if let Some(page) = self.html_page(window, cx) { return page }
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         if let Some(page) = self.pdf_page(window, cx) { return page }
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        if let Some(page) = self.code_page(window, cx) { return page }
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).
@@ -2587,7 +2610,7 @@ impl Editor {
             self.custom_pick = None;
             if self.color_field.focus_handle(cx).is_focused(window) { window.focus(&self.focus, cx); }
         }
-        if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
+        if self.table_open() { return div().size_full().children(self.table_el(window, cx)).into_any_element(); }
         // Which caption (if any) is being typed in this frame. Captions that
         // are not focused render their inline formulas instead of the source.
         let editing = self.captions.iter()
@@ -2673,8 +2696,8 @@ fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
         // Inline `#tag`s wear the chip in document text, not in table cells or code.
         spec.tags = !env.cell && !matches!(b.kind, BlockKind::Code { .. });
         if env.cell {
-            spec.size = theme::doc_len(st.num("table.size"));
-            spec.line_height = theme::doc_len(st.num("table.line-height"));
+            // (at the page's size in a 卡片笔记 too: the columns' widths are the file's, measured for that)
+            (spec.size, spec.line_height) = crate::themes::with_card_text(None, || (theme::doc_len(st.num("table.size")), theme::doc_len(st.num("table.line-height"))));
         }
         if env.nowrap { spec.wrap = false; spec.ellipsis = true; }
         if let BlockKind::Heading { level, .. } = b.kind {
@@ -3509,6 +3532,23 @@ mod splice_tests {
             }
         }
         assert!(spliced > 200, "only {spliced} edits spliced");
+    }
+}
+
+#[cfg(test)]
+mod card_gap_tests {
+    use crate::themes::{gap_for, with_card_text};
+
+    #[test]
+    fn enlarged_card_and_wall_do_not_share_paragraph_gap_cache() {
+        let key = |size: f32| with_card_text(Some(size / 16.), || super::gaps().key);
+        assert_eq!(gap_for("loose", 6., 15.), 15.);
+        assert_eq!(gap_for("loose", 6., 17.), 16.);
+        let wall = key(15.);
+        let enlarged = key(17.);
+        assert_ne!(wall, enlarged);
+        assert_ne!(enlarged, key(15.));
+        assert_ne!(super::gaps().key, key(16.));
     }
 }
 

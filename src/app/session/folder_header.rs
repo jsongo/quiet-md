@@ -3,7 +3,8 @@
 use crate::app::Workspace;
 use crate::design::{Align, hang};
 use crate::folder_page::header::{HeaderAct, OnHeader, Open, TB_MORE};
-use gpui::*;
+use crate::ui::TitleBarExt;
+use gpui::{prelude::FluentBuilder, *};
 use std::rc::Rc;
 
 impl Workspace {
@@ -32,9 +33,14 @@ impl Workspace {
             view: self.folder_page.read(cx).view_menu,
             more: self.row_menu.as_ref().is_some_and(|m| m.from.as_deref() == Some(TB_MORE)),
             create: self.create.read(cx).open_from("create-folder"),
+            add: self.is_gallery(folder).then(crate::folder_page::add_label),
         };
-        let right = self.folder_page.read(cx).header_actions(shown, open, &to);
-        crate::app::regions::page_header_with(self, left, 18., cx).child(div().w(px(16.)).flex_none()).child(right).into_any_element()
+        let right = self.folder_page.read(cx).header_actions(if self.wall_open().is_some() { self.folder_page.read(cx).wall_view(folder) } else { shown }, open, &to);
+        crate::app::regions::page_header_with(self, left, 18., cx).child(div().w(px(16.)).flex_none())
+            .when(self.wall_open().is_some(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| w.card_wall.update(cx, |c, cx| c.blur(window, cx)))))
+            .children(self.folder_page.read(cx).pictures_open(folder).then(|| crate::design::Button::outline("page-tidy").sized(crate::design::ButtonSize::Sm).no_drag().mr(px(8.)).label(crate::folder_page::menus::tidy_label())
+                .on_click({ let to = to.clone(); move |_, window, cx| to(HeaderAct::Tidy, window, cx) })))
+            .child(right).into_any_element()
     }
 
     /// What folder `folder`'s header asks, sent here.
@@ -50,7 +56,7 @@ impl Workspace {
             HeaderAct::More(on) => {
                 let Some(b) = self.folder_page.read(cx).anchor(TB_MORE) else { return };
                 let (pos, corner) = hang(b, Align::End, None);
-                self.row_menu = on.then(|| crate::shell::RowMenu { id: folder.to_string(), pos, corner, sub: false, batch: false, from: Some(TB_MORE.into()) });
+                self.row_menu = on.then(|| crate::shell::RowMenu { id: folder.to_string(), pos, corner, sub: false, more: false, batch: false, from: Some(TB_MORE.into()) });
             }
             HeaderAct::Create(on) => {
                 let Some(b) = self.folder_page.read(cx).anchor("create-folder") else { return };
@@ -58,6 +64,7 @@ impl Workspace {
                 return self.set_create_menu(on.then(|| (Some(folder.to_string()), pos, "create-folder".into())), window, cx);
             }
             HeaderAct::Check(ids) => { window.focus(&self.focus, cx); self.batch.update(cx, |b, _| { b.tree_focus = false; b.select(ids); }); }
+            HeaderAct::Tidy => return self.tidy_pictures(folder, window, cx),
             HeaderAct::Copy => return self.batch_copy(window, cx),
             HeaderAct::Move => return self.batch_move(window, cx),
             HeaderAct::Delete => return self.ask_batch_delete(cx),

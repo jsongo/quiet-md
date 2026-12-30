@@ -108,11 +108,14 @@ fn close_button(on_close: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>) -> im
     super::Button::ghost("dialog-close").sized(super::ButtonSize::Sm).icon("x").absolute().top(px(16.)).right(px(16.))
         .on_click(move |e, window, cx| on_close(e, window, cx))
 }
+/// The dialog leaves 16 points on each side of a narrow window.
+pub(crate) fn max_width(view_width: f32) -> f32 { (view_width - 32.).max(0.) }
+
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let g = geo();
         // shadcn's `max-w-[calc(100%-2rem)]`: never wider than the window less 16 a side (a phone's is narrower than the card)
-        let room = (f32::from(window.viewport_size().width) - 32.).max(0.);
+        let room = max_width(f32::from(window.viewport_size().width));
         let Dialog { base, title, description, footer, children, close, escape, enter, alert, small } = self;
         // under shadcn's `sm` breakpoint (640) the header centres (`place-items-center text-center`), as a small one's does
         let centred = small || f32::from(window.viewport_size().width) < NARROW;

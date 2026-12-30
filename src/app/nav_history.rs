@@ -133,9 +133,25 @@ impl NavHistory {
         let at = self.at.clone();
         let list = match dir { Dir::Back => &mut self.back, Dir::Forward => &mut self.forward };
         while list.last().is_some_and(|x| !exists(x) || Some(x) == at.as_ref()) { list.pop(); }
-        let to = list.last().cloned()?;
+        let Some(to) = list.last().cloned() else {
+            // The pending target may have just been removed. An unavailable
+            // step the other way must still leave a live request alone.
+            if self.going.as_ref().is_some_and(|(pending, _)| *pending == dir) { self.going = None; }
+            return None
+        };
         self.going = Some((dir, to.clone()));
         Some(to)
+    }
+
+    // A file can disappear after target() checked the window's rows.
+    // A failed read is never a visit. Leave temporary failures retryable.
+    pub(crate) fn failed_step(&mut self, id: &str, missing: bool) -> bool {
+        let Some((dir, to)) = &self.going else { return false };
+        if to != id { return false }
+        let from = match dir { Dir::Back => &mut self.back, Dir::Forward => &mut self.forward };
+        if missing && from.last() == Some(to) { from.pop(); }
+        self.going = None;
+        true
     }
 
     #[cfg(test)]
@@ -165,10 +181,18 @@ impl Workspace {
             || window.context_stack().iter().any(|c| LAYERS.iter().any(|l| c.contains(l)))
     }
 
-    /// 后退 / 前进: a document gone from the library (or now a folder) is skipped. On the web the
+    /// Desktop folder pages are history stops (#925), but not recent files.
+    /// The mobile stack and the web browser have their own navigation.
+    pub(crate) fn visit_folder(&mut self, id: &str) {
+        if cfg!(any(mobile, target_family = "wasm")) { return }
+        self.tabs.visit_folder(&mut self.nav, id);
+    }
+
+    /// 后退 / 前进: skip pages gone from the library or converted to notes. On the web the
     /// browser takes the step and its `popstate` comes back here (`go_now`), so the two stay in step.
     pub(crate) fn go(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layer_open(window) || (self.tabs_on() && self.tabs.front_pinned()) { return }
+        if self.layer_open(window) || self.pin_blocks_history() { return }
+        if dir == Dir::Back && self.view == View::Folder && self.shut_pictures(cx) { return }
         #[cfg(target_family = "wasm")]
         if web::step(dir) { return }
         self.go_now(dir, window, cx);
@@ -187,10 +211,38 @@ impl Workspace {
         self.open(&up, window, cx);
     }
 
+    fn window_history(&self) -> bool {
+        self.tabs_on() && !cfg!(target_family = "wasm") && crate::prefs::prefs().new_tab
+    }
+
+    // A pin forbids replacing this tab's page. Window history can still switch
+    // tabs: open_in keeps the pinned page even if the destination was closed.
+    fn pin_blocks_history(&self) -> bool {
+        self.tabs_on() && self.tabs.front_pinned() && !self.window_history()
+    }
+
+    pub(super) fn history_open_failed(&mut self, id: &str, missing: bool) {
+        if cfg!(any(mobile, target_family = "wasm")) { return }
+        let tab = self.nav.failed_step(id, missing);
+        let window = self.tabs.visits.failed_step(id, missing);
+        // try_open switches to Doc before reading. A folder has no editor
+        // to fall back to, but its page and scroll position are still here.
+        if (tab || window) && self.view == View::Doc && self.current.is_none() && self.editor.is_none()
+            && let Some(folder) = &self.folder_current && self.nav.at.as_ref() == Some(folder)
+            && self.entries.iter().any(|e| &e.id == folder && e.meta.folder.is_some() && e.note.is_none()) {
+            self.view = View::Folder;
+        }
+    }
+
     pub(crate) fn go_now(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layer_open(window) || (self.tabs_on() && self.tabs.front_pinned()) { return }
+        if self.layer_open(window) || self.pin_blocks_history() { return }
         let entries = &self.entries;
-        let Some(id) = self.nav.target(dir, |id| entries.iter().any(|e| e.id == id && e.meta.folder.is_none())) else { return };
+        // With a new tab per document the previous visit belongs to another tab.
+        let history = if self.window_history() {
+            &mut self.tabs.visits
+        } else { &mut self.nav };
+        let Some(id) = history.target(dir, |id| entries.iter().any(|e| e.id == id && (e.meta.folder.is_none()
+            || (!cfg!(any(mobile, target_family = "wasm")) && e.note.is_none())))) else { return };
         self.open(&id, window, cx);
     }
 }

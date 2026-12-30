@@ -137,6 +137,19 @@ impl<C: GhCommand> Gh<C> {
         Ok(format!("{login}/{name}"))
     }
 
+    /// Whether the signed-in account starred `repo` (owner/name): GitHub answers 204, or 404 when it did not.
+    pub fn starred(&self, repo: &str) -> Result<bool> {
+        let out = self.run(&["api", "--hostname", "github.com", &format!("user/starred/{repo}")])?;
+        if out.0 == 0 { return Ok(true) }
+        let msg = text(out.2);
+        if msg.contains("HTTP 404") { Ok(false) } else { Err(Error::Other(format!("gh: {msg}"))) }
+    }
+
+    /// Stars `repo` as the signed-in account.
+    pub fn star(&self, repo: &str) -> Result<()> {
+        self.ok(&["api", "--hostname", "github.com", "--method", "PUT", &format!("user/starred/{repo}")]).map(|_| ())
+    }
+
     fn run(&self, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>)> {
         self.commands.run(&self.program, args).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound { Error::NotFound("GitHub CLI (gh) is not installed".into()) }
@@ -234,6 +247,19 @@ mod tests {
         assert_eq!(gh.create_private("quiet-notes").unwrap(), "octocat/quiet-notes");
         assert_eq!(f.calls.borrow()[2].1, ["repo", "create", "quiet-notes", "--private"]);
         assert_eq!(f.calls.borrow()[1].1, ["api", "user", "--hostname", "github.com", "--jq", ".login"]);
+    }
+
+    #[test]
+    fn a_star_is_read_and_added() {
+        let no = |msg: &str| Ok((1, vec![], msg.as_bytes().to_vec()));
+        let f = Fake::with([ok(""), no("gh: Not Found (HTTP 404)"), no("gh: Bad credentials (HTTP 401)"), ok(""), no("gh: Forbidden (HTTP 403)")]);
+        let gh = Gh::with_commands(&f, "gh");
+        assert_eq!(gh.starred("a/b"), Ok(true));
+        assert_eq!(gh.starred("a/b"), Ok(false));
+        assert!(gh.starred("a/b").is_err());
+        assert!(gh.star("a/b").is_ok());
+        assert!(gh.star("a/b").is_err());
+        assert_eq!(f.calls.borrow()[3].1, ["api", "--hostname", "github.com", "--method", "PUT", "user/starred/a/b"]);
     }
 
     #[test]

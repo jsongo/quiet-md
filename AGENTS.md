@@ -34,11 +34,11 @@ The checks come in three tiers (`scripts/check.py` picks what to run from the fi
 
 ```sh
 scripts/check.sh --dev [FILTER]   # while working: clippy, plus the tests whose names contain FILTER; seconds to a minute once warm
-scripts/check.sh                  # before pushing to main (the maintainer's pre-push hook runs it): clippy with zero warnings, tests and guide checks for what changed; one to two minutes
+scripts/check.sh                  # before pushing to main (the maintainer's pre-push hook runs it): the layering and clippy with zero warnings for what changed (it compiles the tests, and doesn't run them); --tests runs them too
 scripts/check.sh --full           # before a release (CI runs it too): every test and both clippy passes in release, the web build, FDL_FUZZ_SEEDS=2000 random_edits
 ```
 
-The first two build in the `quick` profile (Cargo.toml: the workspace at opt-level 1 and incremental, dependencies optimised) into `target/quick`. Only Markdown, `docs/` or `site/` changed: no Rust is built; only `cloud/`: its `npm test`. What the push tier leaves out (the release profile, clippy without `devtools`, Rust when no Rust changed) the nightly full CI covers; a red nightly is fixed first. After changes to the editing engine, run more random seeds with `FDL_FUZZ_SEEDS=2000 cargo test --profile quick -p fdl_core random_edits`.
+The first two build in the `quick` profile (Cargo.toml: the workspace at opt-level 1 and incremental, dependencies optimised) into `target/quick`. Only Markdown, `docs/` or `site/` changed: no Rust is built; only `cloud/`: its `npm test`. What the push tier leaves out (the Rust tests and guide round trips, the release profile, clippy without `devtools`, Rust when no Rust changed) the nightly full CI covers; a red nightly is fixed first, and a release needs a green full run on its commit. After changes to the editing engine, run more random seeds with `FDL_FUZZ_SEEDS=2000 cargo test --profile quick -p fdl_core random_edits`.
 
 For refactors that only move code, compare before-and-after screenshots with `tools/harness/compare.py`. They must match pixel for pixel. See tools/harness/README.md. Once such a commit is on main, add it to `.git-blame-ignore-revs` so `git blame` skips it (run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone).
 
@@ -48,7 +48,7 @@ Create commits only when the user explicitly requests one.
 
 ## CI
 
-- A push to main starts no Actions run: `scripts/check.sh` before the push is the check (the layering, clippy and tests on this machine, and, on a Mac with the targets installed, clippy for Windows, iOS and wasm32). Linux and Android are first built by the next nightly; after a change to their code, run the full jobs by hand.
+- A push to main starts no Actions run: `scripts/check.sh` before the push is the check (the layering and clippy on this machine, and, on a Mac with the targets installed, clippy for Windows, iOS and wasm32). Linux and Android are first built by the next nightly; after a change to their code, run the full jobs by hand.
 - The full jobs (macOS tests, packages and self-test; Windows installer; Linux build and checks) run every night at 07:00 UTC, skipped when main has not moved. Pull requests run them too, except those that change only documentation or the site.
 - Before a release, or whenever you need it, run the full jobs by hand: `gh workflow run ci.yml --ref main` (workflow_dispatch).
 - An agent loop on the maintainer's side follows up the nightly result and prepares fixes on `fix/nightly-<date>` branches.

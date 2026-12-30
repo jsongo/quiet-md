@@ -251,6 +251,9 @@ thread_local! {
 }
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn drawing() -> bool { STATE.with_borrow(|s| !s.drawing.is_empty()) }
+
 /// Changes whenever a drawing finishes: rows with diagrams measure again.
 pub fn generation() -> u64 { GENERATION.load(std::sync::atomic::Ordering::Relaxed) }
 
@@ -428,16 +431,12 @@ mod browser {
     /// The SVG drawn by the browser at its own pixel size, as GPUI's BGRA.
     pub async fn raster(svg: &[u8]) -> Result<Arc<RenderImage>, String> {
         let e = |e: wasm_bindgen::JsValue| format!("{e:?}");
-        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(svg));
-        let opts = web_sys::BlobPropertyBag::new();
-        opts.set_type("image/svg+xml");
-        let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(e)?;
-        let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(e)?;
+        // a data: URL, not a blob: one: an agent's side panel (Codex's sandbox) lets only the first load
+        let svg = std::str::from_utf8(svg).map_err(|e| e.to_string())?;
+        let url = format!("data:image/svg+xml;charset=utf-8,{}", String::from(js_sys::encode_uri_component(svg)));
         let img = web_sys::HtmlImageElement::new().map_err(e)?;
         img.set_src(&url);
-        let decoded = wasm_bindgen_futures::JsFuture::from(img.decode()).await;
-        let _ = web_sys::Url::revoke_object_url(&url);
-        decoded.map_err(e)?;
+        wasm_bindgen_futures::JsFuture::from(img.decode()).await.map_err(e)?;
         let (w, h) = (img.natural_width(), img.natural_height());
         if w == 0 || h == 0 { return Err("no size".into()); }
         let c = context(w, h).ok_or("no canvas")?;

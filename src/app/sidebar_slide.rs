@@ -3,7 +3,7 @@
 use crate::app::Workspace;
 use crate::theme::{self, Theme};
 use crate::ui::{TipExt, TitleBarExt};
-use crate::sidebar::{LIST_LIFT, SB_X, TOUCH_BUTTON_X, toggle_glyph};
+use crate::sidebar::{LIST_TOP, SB_X, TOUCH_BUTTON_X, toggle_glyph};
 #[cfg(target_family = "wasm")]
 use crate::{shell::View, sidebar::SNAP_FOOT};
 use gpui::{prelude::FluentBuilder, *};
@@ -113,7 +113,7 @@ impl Workspace {
             .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
         let head = div()
             .h(px(crate::design::HEADER_H))
-            .mb(px(-LIST_LIFT))
+            .mb(px(LIST_TOP))
             .flex_none()
             .flex()
             .items_center()

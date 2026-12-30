@@ -4,31 +4,32 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fdl_core::api::doc::model::{Document, RichText};
 use fdl_core::api::library::store::Store;
+use fdl_core::api::util::vfs::TestDir;
 use serde_json::{Value, json};
 
-struct App { child: Child, input: ChildStdin, output: BufReader<ChildStdout>, origin: String, token: String, lib: PathBuf, n: u64 }
+struct App { child: Child, input: ChildStdin, output: BufReader<ChildStdout>, origin: String, token: String, lib: TestDir, n: u64 }
 
 impl Drop for App {
-    fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); let _ = std::fs::remove_dir_all(&self.lib); }
+    fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
 }
 
 impl App {
     fn start(name: &str) -> App {
-        let lib = std::env::temp_dir().join(format!("quiet-panel-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&lib);
-        let mut store = Store::open_at(lib.clone()).unwrap();
+        let lib = TestDir::inside("quiet-panel-test", name);
+        let mut store = Store::open_at(lib.to_path_buf()).unwrap();
         let blocks = fdl_core::api::convert::paste::markdown_to_blocks("# Goals\nShip the panel.", fdl_core::api::convert::paste::Off { file: true, ..Default::default() });
         store.create_from(&Document { title: RichText::plain("Plan"), blocks, ..Default::default() }).unwrap();
         drop(store);
         // This process's start of the folder's history goes on in the background: its files would be news to the panel.
         fdl_core::api::sync::objects::settle(&lib);
-        let web = lib.join("web-build");
+        // JavaScript files are searchable pages. Keep the web bundle out of recent notes.
+        let web = lib.with_file_name("web-build");
         std::fs::create_dir_all(&web).unwrap();
         std::fs::write(web.join("quiet_md.js"), "export default 1").unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_quiet")).env("QUIET_NO_TELEMETRY", "1").env("QUIET_MD_HOME", &lib).env_remove("QUIET_MD_FOLDERS").env("QUIET_MD_OPEN_LOG", lib.join("open.log"))
@@ -138,7 +139,11 @@ fn serves_the_panel_over_mcp() {
     assert!(uri.starts_with("quiet://doc/"));
     let doc = app.rpc("resources/read", json!({ "uri": uri }));
     assert!(doc["result"]["contents"][0]["text"].as_str().unwrap().contains("Ship the panel."), "{doc}");
-    assert!(app.rpc("tools/call", json!({ "name": "search_notes", "arguments": { "query": "" } }))["result"]["structuredContent"]["items"][0]["name"] == "Plan");
+    let recent = app.rpc("tools/call", json!({ "name": "search_notes", "arguments": { "query": "" } }));
+    let items = recent["result"]["structuredContent"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{recent}");
+    assert_eq!(items[0]["name"], "Plan", "{recent}");
+    assert_eq!(items[0]["uri"], uri, "{recent}");
     // open_in_quiet hands a quietmd:// link over (here: to the log).
     let shown = app.rpc("tools/call", json!({ "name": "open_in_quiet", "arguments": { "path": "Plan" } }));
     assert_eq!(shown["result"]["isError"], false, "{shown}");
@@ -265,7 +270,7 @@ fn locks_the_real_lock_file() {
     let (a, since, _) = boot(&app);
     let (b, _, _) = boot(&app);
     // The server runs with QUIET_MD_HOME: its local data is that home's temporary one (`local_data_dir` there).
-    let home = app.lib.canonicalize().unwrap_or_else(|_| app.lib.clone());
+    let home = app.lib.canonicalize().unwrap_or_else(|_| app.lib.to_path_buf());
     let local = std::env::temp_dir().join("quiet-md-local").join("homes").join(fdl_core::api::util::app_dirs::library_key(&home));
     let real = local.join("locks").join(format!("panel-test-{}.lock", std::process::id()));
     let p = format!("/tmp/quiet-md/locks/{}", real.file_name().unwrap().to_string_lossy());

@@ -41,7 +41,7 @@ pub(crate) const FOOT: f32 = STRIP_TOP + STRIP_H - crate::design::HEADER_H;
 /// The strip's own top padding, above the tabs: with `STRIP_H` it puts their middle (and its "+"'s, the
 /// sidebar button's) on the header's, `HEADER_H` / 2, where the traffic lights and the sidebar's and a
 /// one-tab page's header stand (user report, 2026-12-15: under a strip they sat 6pt above the lights).
-pub(crate) const STRIP_TOP: f32 = 8.;
+pub(crate) const STRIP_TOP: f32 = if crate::design::touch() { 6. } else { 4. };
 /// How near either end of the tabs a dragged tab scrolls them, and how far each frame.
 pub(crate) const EDGE: f32 = 32.;
 pub(crate) const EDGE_STEP: f32 = 8.;
@@ -106,9 +106,9 @@ impl TabState {
         }
     }
     /// What it shows, as `open_target` takes it back.
-    pub(crate) fn target(&self) -> Option<String> { target_of(self.view, &self.current, &self.folder_current).or_else(|| self.pending.clone()) }
+    pub(crate) fn target(&self) -> Option<String> { self.pending.clone().or_else(|| target_of(self.view, &self.current, &self.folder_current)) }
     /// What `save_tabs` writes for it: 设置 is never a startup page, so what stood behind it is kept.
-    fn saved_target(&self) -> Option<String> { saved_target_of(self.view, self.settings_from, &self.current, &self.folder_current).or_else(|| non_settings(self.pending.clone())) }
+    fn saved_target(&self) -> Option<String> { non_settings(self.pending.clone()).or_else(|| saved_target_of(self.view, self.settings_from, &self.current, &self.folder_current)) }
 }
 
 pub(crate) fn target_of(view: View, current: &Option<String>, folder: &Option<String>) -> Option<String> {
@@ -196,6 +196,8 @@ pub struct Closed { pub(crate) target: Option<String>, pub(crate) pane: u64, pub
 pub struct DividerDrag { pub(crate) path: Vec<bool>, pub(crate) axis: Axis, pub(crate) bounds: Bounds<Pixels> }
 
 pub struct Layout {
+    /// When every document opens in a tab, a visit can cross tab boundaries.
+    pub(crate) visits: crate::nav_history::NavHistory,
     pub panes: Vec<Pane>,
     pub root: Node,
     /// The pane in front: its tab in front is the one in the `Workspace`.
@@ -216,6 +218,8 @@ pub struct Layout {
     pub(crate) split_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<Vec<bool>, Bounds<Pixels>>>>,
     /// The width of the pane being drawn, and after the frame the pane in front's (0: not drawn yet).
     pub pane_w: std::cell::Cell<f32>,
+    /// A pane behind is being drawn: it has no 卡片墙, which is the front one's.
+    pub(crate) parked: std::cell::Cell<bool>,
     /// The page's header owns the window's top-left corner this frame (the traffic lights and the
     /// sidebar's button, with the sidebar closed): false under a strip, or in a pane to the right.
     pub corner: std::cell::Cell<bool>,
@@ -238,6 +242,15 @@ pub struct Layout {
 
 #[derive(Default)]
 pub(crate) struct Places { pub(crate) bodies: std::collections::HashMap<u64, Bounds<Pixels>>, pub(crate) strips: std::collections::HashMap<u64, Bounds<Pixels>>, pub(crate) tabs: std::collections::HashMap<u64, Bounds<Pixels>>, pub(crate) whole: Option<Bounds<Pixels>> }
+
+/// The left half inserts before the hovered tab, the right half after it.
+/// Both a dragged document and a dragged tab use this gap, including at either end.
+pub(crate) fn strip_gap(slots: &[(u64, Bounds<Pixels>)], x: Pixels, left: Pixels) -> (Option<u64>, Pixels) {
+    match slots.iter().find(|(_, b)| b.center().x > x) {
+        Some((id, b)) => (Some(*id), b.left() + px(OVERLAP / 2.)),
+        None => (None, slots.last().map_or(left + px(8.), |(_, b)| b.right() - px(SIDE - 3.))),
+    }
+}
 
 /// Where a page dragged from a list (the sidebar's rows, a folder page's cards and rows) opens: by a
 /// pane's edge, a pane split there with it; in a pane's middle, a tab of its own there; on a strip, a
@@ -274,13 +287,29 @@ pub(crate) struct StripScroll {
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
-            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true),
+        Layout { visits: Default::default(), panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
+            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), parked: Default::default(), corner: std::cell::Cell::new(true),
             hovered: None, strips: Default::default(), edge: None, edge_task: None, doc_drop: None, window_closed: false, places: Default::default() }
     }
 }
 
 impl Layout {
+    // Clicking the current page cancels a pending read without another visit.
+    // Don't let a later, ordinary click finish that abandoned Back or Forward.
+    pub(crate) fn cancel_other_read(&mut self, tab: &mut crate::nav_history::NavHistory, read: &mut Option<String>, id: &str) -> bool {
+        let Some(old) = read.take_if(|target| target.as_str() != id) else { return false };
+        tab.failed_step(&old, false);
+        self.visits.failed_step(&old, false);
+        true
+    }
+
+    // A parked pane can settle on its default folder while being drawn.
+    // It joins the window trail only when the pane actually comes forward.
+    pub(crate) fn visit_folder(&mut self, tab: &mut crate::nav_history::NavHistory, id: &str) {
+        tab.visit(id);
+        if !self.parked.get() { self.visits.visit(id); }
+    }
+
     pub(crate) fn id(&mut self) -> u64 { self.next += 1; self.next }
     /// The tab in front went on to another page since the last frame; the first frame only takes note.
     pub(crate) fn moved(&mut self, now: Option<String>) -> bool { let was = self.shown.replace(now); was.is_some() && was != self.shown }
@@ -364,17 +393,23 @@ pub(crate) struct SavedTab { #[serde(default, skip_serializing_if = "Option::is_
 
 // Keep the actual selected tab, even if another tab shows the same document (#932).
 pub(crate) fn restore_selection(tabs: &mut Vec<SavedTab>, active: usize, known: impl Fn(&Option<String>) -> bool) -> usize {
-    let (mut original, mut kept, mut selected) = (0, 0, 0);
+    let (mut original, mut kept, mut selected, mut gap) = (0, 0, None, 0);
     tabs.retain(|t| {
         let keep = known(&t.target);
-        if keep {
-            if original == active { selected = kept; }
-            kept += 1;
+        if original == active {
+            gap = kept;
+            selected = keep.then_some(kept);
         }
+        if keep { kept += 1; }
         original += 1;
         keep
     });
-    selected
+    // If the selected file is unavailable, don't strand the user on an
+    // empty tab or Trash while a saved page is still available.
+    // As when closing the active tab, try the one after it, then the
+    // preceding one. Do not jump back to a guide pinned at the far left.
+    selected.unwrap_or_else(|| (gap..tabs.len()).chain((0..gap).rev())
+        .find(|&i| tabs[i].target.as_deref().is_some_and(|id| id != TRASH && id != SETTINGS)).unwrap_or(0))
 }
 
 
@@ -418,13 +453,14 @@ pub use crate::shell::OpenIn;
 pub(crate) enum Landing { Front, Showing(u64), NewTab { front: bool }, Side, Window }
 
 /// Where `how` puts page `id`: the tabs drawn or not (a phone's width has one page), the tab in
-/// front pinned or not and what it shows, the tab already showing `id` if any.
-pub(crate) fn landing(how: OpenIn, tabs_on: bool, pinned: bool, front: Option<&str>, showing: Option<u64>, id: &str) -> Landing {
+/// front keeping its page or not (pinned, or 总是在新标签页打开文档) and what it shows, the tab
+/// already showing `id` if any. `jump`: a plain click goes to that one too, so a page is not open twice.
+pub(crate) fn landing(how: OpenIn, tabs_on: bool, pinned: bool, jump: bool, front: Option<&str>, showing: Option<u64>, id: &str) -> Landing {
     match how {
         OpenIn::Window => Landing::Window,
         _ if !tabs_on => Landing::Front,
         OpenIn::Here if pinned && front.is_some_and(|t| t != id) => showing.map_or(Landing::NewTab { front: true }, Landing::Showing),
-        OpenIn::Here => Landing::Front,
+        OpenIn::Here => showing.filter(|_| jump && front != Some(id)).map_or(Landing::Front, Landing::Showing),
         // a page a tab already shows brings that tab forward (Chrome's 切换到这个标签页)
         OpenIn::Tab | OpenIn::Behind => showing.map_or(Landing::NewTab { front: how == OpenIn::Tab }, Landing::Showing),
         OpenIn::Side => Landing::Side,
@@ -538,6 +574,55 @@ pub(crate) fn drop_bar() -> Hsla { crate::design::color::muted_foreground() }
 mod tests {
     use super::{Anchors, Axis, Landing, Layout, OpenIn, Pane, SETTINGS, SavedNode, SavedTab, TRASH, Tab, View, landing, non_settings, saved_target_of, target_of};
 
+    #[gpui::test]
+    fn parked_tab_restores_the_page_being_read_instead_of_its_predecessor(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut st = super::TabState::new(Some("large.md".into()), cx);
+            st.view = View::Doc;
+            st.current = Some("previous.md".into());
+            assert_eq!(st.target().as_deref(), Some("large.md"));
+            assert_eq!(st.saved_target().as_deref(), Some("large.md"));
+            st.pending = Some(SETTINGS.into());
+            assert_eq!(st.saved_target().as_deref(), Some("previous.md"));
+            st.pending = None;
+            assert_eq!(st.target().as_deref(), Some("previous.md"));
+        });
+    }
+
+    #[test]
+    fn restore_missing_active_tab_prefers_a_page_but_keeps_an_explicit_blank() {
+        let mut tabs = [None, Some(TRASH), Some("offline"), Some("available")].map(|id|
+            SavedTab { target: id.map(str::to_owned), pinned: false }).into_iter().collect::<Vec<_>>();
+        let active = super::restore_selection(&mut tabs, 2, |id| id.as_deref() != Some("offline"));
+        assert_eq!(tabs[active].target.as_deref(), Some("available"));
+        assert_eq!(super::restore_selection(&mut tabs, 0, |_| true), 0);
+        assert_eq!(super::restore_selection(&mut tabs, 1, |_| true), 1);
+        assert_eq!(super::restore_selection(&mut tabs, 2, |_| false), 0);
+        assert!(tabs.is_empty());
+    }
+
+    #[test]
+    fn restore_missing_active_tab_prefers_its_neighbour_over_the_first_guide() {
+        for (last, expected) in [("next", "next"), ("gone", "previous")] {
+            let mut tabs = ["guide", "previous", "gone", last].map(|id|
+                SavedTab { target: Some(id.into()), pinned: id == "guide" }).into_iter().collect::<Vec<_>>();
+            let i = super::restore_selection(&mut tabs, 2, |id| id.as_deref() != Some("gone"));
+            assert_eq!(tabs[i].target.as_deref(), Some(expected));
+            assert!(tabs[0].pinned);
+        }
+    }
+
+    #[test]
+    fn tab_drop_uses_the_nearest_gap_including_after_the_last_tab() {
+        use gpui::{Bounds, point, px, size};
+        let tabs = [1, 2, 3].map(|id| (id, Bounds::new(point(px((id - 1) as f32 * 100.), px(0.)), size(px(118.), px(48.)))));
+        for (x, target) in [(1., Some(1)), (58., Some(1)), (59., Some(2)), (158., Some(2)), (202., Some(3)), (291., None)] {
+            let (before, line) = super::strip_gap(&tabs, px(x), px(0.));
+            assert_eq!(before, target);
+            assert_eq!(line, px((target.unwrap_or(4) - 1) as f32 * 100. + 9.));
+        }
+    }
+
     #[test]
     fn restore_duplicate_tab_after_removing_missing_files() {
         let mut tabs = ["missing", "same", "other", "same"].map(|id| SavedTab { target: Some(id.into()), pinned: false }).into_iter().collect::<Vec<_>>();
@@ -564,7 +649,7 @@ mod tests {
     /// else it may still show itself (its own page again, the empty page it started on).
     #[test]
     fn a_pinned_tab_keeps_its_page() {
-        let open = |how, pinned, front: Option<&str>, showing| landing(how, true, pinned, front, showing, "b");
+        let open = |how, pinned, front: Option<&str>, showing| landing(how, true, pinned, true, front, showing, "b");
         assert_eq!(open(OpenIn::Here, false, Some("a"), None), Landing::Front);
         assert_eq!(open(OpenIn::Here, true, Some("a"), None), Landing::NewTab { front: true });
         assert_eq!(open(OpenIn::Here, true, Some("a"), Some(7)), Landing::Showing(7), "the tab already on it comes forward");
@@ -573,12 +658,31 @@ mod tests {
         assert_eq!(open(OpenIn::Here, true, Some(SETTINGS), None), Landing::NewTab { front: true }, "设置 over a pinned page");
     }
 
+    #[test]
+    fn finishing_a_read_keeps_its_slot_unless_another_page_was_pinned() {
+        let finish = |pinned, front, showing| landing(OpenIn::Here, true, pinned, false, front, showing, "loaded");
+        assert_eq!(finish(false, Some("previous"), Some(7)), Landing::Front);
+        assert_eq!(finish(true, None, None), Landing::Front);
+        assert_eq!(finish(true, Some("previous"), Some(7)), Landing::Showing(7));
+        assert_eq!(finish(true, Some("previous"), None), Landing::NewTab { front: true });
+    }
+
+    /// A plain click on a page open in another tab goes there; back and forward stay in their own tab.
+    #[test]
+    fn a_page_already_open_is_not_opened_twice() {
+        let open = |jump, front, showing| landing(OpenIn::Here, true, false, jump, front, showing, "b");
+        assert_eq!(open(true, Some("a"), Some(7)), Landing::Showing(7));
+        assert_eq!(open(true, Some("a"), None), Landing::Front);
+        assert_eq!(open(true, Some("b"), Some(1)), Landing::Front, "its own page");
+        assert_eq!(open(false, Some("a"), Some(7)), Landing::Front, "back and forward");
+    }
+
     /// ⌘-click and a middle click leave a new tab behind, 在新标签页中打开 brings it forward, a tab
     /// already on the page comes forward instead (Chrome's 切换到这个标签页); 在右侧打开 and
     /// 在新窗口中打开 do what they say; with no tabs drawn (a phone) everything opens in place but a window.
     #[test]
     fn held_keys_and_menu_items_pick_the_tab() {
-        let open = |how, showing| landing(how, true, false, Some("a"), showing, "b");
+        let open = |how, showing| landing(how, true, false, true, Some("a"), showing, "b");
         assert_eq!(open(OpenIn::Behind, None), Landing::NewTab { front: false });
         assert_eq!(open(OpenIn::Tab, None), Landing::NewTab { front: true });
         assert_eq!(open(OpenIn::Tab, Some(3)), Landing::Showing(3));
@@ -586,9 +690,9 @@ mod tests {
         assert_eq!(open(OpenIn::Side, None), Landing::Side);
         assert_eq!(open(OpenIn::Window, None), Landing::Window);
         for how in [OpenIn::Here, OpenIn::Tab, OpenIn::Behind, OpenIn::Side] {
-            assert_eq!(landing(how, false, true, Some("a"), None, "b"), Landing::Front, "{how:?} without tabs");
+            assert_eq!(landing(how, false, true, true, Some("a"), Some(3), "b"), Landing::Front, "{how:?} without tabs");
         }
-        assert_eq!(landing(OpenIn::Window, false, false, None, None, "b"), Landing::Window);
+        assert_eq!(landing(OpenIn::Window, false, false, true, None, None, "b"), Landing::Window);
         assert_eq!(OpenIn::held(true), OpenIn::Behind);
         assert_eq!(OpenIn::held(false), OpenIn::Here);
     }
@@ -630,12 +734,88 @@ mod tests {
             }
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // A later click can supersede either async request. Only resume the pending target.
+        let app = std::fs::read_to_string(root.join("app.rs")).unwrap();
+        for (name, pending) in [("download_then_open", "downloading"), ("load_then_open", "opening")] {
+            let body = app.split_once(&format!("fn {name}(")).unwrap().1.split("\n    }").next().unwrap();
+            let guard = format!("if w.{pending}.as_deref() != Some(target.as_str()) {{ return }}");
+            let after = body.split_once(&guard).expect("check the pending target before resuming").1;
+            assert_eq!(after.matches("w.resume_open(&target, window, cx)").count(), 1, "{name}");
+        }
         let mut found = vec![];
         walk(&root, &root, &mut found);
         found.sort();
         let mut want: Vec<(String, usize)> = ALLOWED.iter().map(|(f, n)| (f.to_string(), *n)).collect();
         want.sort();
         assert_eq!(found, want, "a page opened with `try_open` / `open_folder` would replace a pinned tab's: use `open_in`");
+    }
+
+    #[test]
+    fn cancelling_a_history_read_on_the_current_page_keeps_the_next_click_a_new_visit() {
+        use crate::nav_history::{Dir, NavHistory};
+        for dir in [Dir::Back, Dir::Forward] {
+            let mut layout = Layout::default();
+            let mut tab = NavHistory::default();
+            for trail in [&mut tab, &mut layout.visits] {
+                for id in ["folder", "A", "B", "C", "subfolder"] { trail.visit(id); }
+                for id in ["C", "B"] {
+                    assert_eq!(trail.target(Dir::Back, |_| true).as_deref(), Some(id));
+                    trail.visit(id);
+                }
+                trail.target(dir, |_| true).unwrap();
+            }
+            let target = if dir == Dir::Back { "A" } else { "C" };
+            let mut read = Some(target.to_string());
+            assert!(!layout.cancel_other_read(&mut tab, &mut read, target));
+            assert!(tab.going.is_some() && layout.visits.going.is_some());
+            assert!(layout.cancel_other_read(&mut tab, &mut read, "B"));
+            assert!(read.is_none());
+            for trail in [&mut tab, &mut layout.visits] {
+                assert!(trail.going.is_none());
+                assert_eq!(trail.at.as_deref(), Some("B"));
+                assert_eq!(trail.back, ["folder", "A"]);
+                assert_eq!(trail.forward, ["subfolder", "C"]);
+                trail.visit(target);
+                assert!(!trail.can_go(Dir::Forward));
+                assert_eq!(trail.target(Dir::Back, |_| true).as_deref(), Some("B"));
+            }
+        }
+    }
+
+    #[test]
+    fn abandoning_a_read_keeps_the_newer_history_step() {
+        use crate::nav_history::{Dir, NavHistory};
+        let mut layout = Layout::default();
+        let mut tab = NavHistory::default();
+        for id in ["folder", "B", "C"] { tab.visit(id); }
+        tab.target(Dir::Back, |_| true).unwrap();
+        tab.visit("B");
+        let mut read = tab.target(Dir::Back, |_| true);
+        let next = tab.target(Dir::Forward, |_| true).unwrap();
+        assert!(layout.cancel_other_read(&mut tab, &mut read, &next));
+        assert_eq!(tab.going, Some((Dir::Forward, next.clone())));
+        tab.visit(&next);
+        assert_eq!(tab.target(Dir::Back, |_| true).as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn a_parked_folder_keeps_the_focused_panes_forward_history() {
+        use crate::nav_history::{Dir, NavHistory};
+        let mut layout = Layout::default();
+        let mut tab = NavHistory::default();
+        for id in ["first", "folder", "linked"] { layout.visits.visit(id); }
+        assert_eq!(layout.visits.target(Dir::Back, |_| true).as_deref(), Some("folder"));
+        layout.visits.visit("folder");
+        layout.parked.set(true);
+        layout.visit_folder(&mut tab, "default");
+        assert_eq!(tab.at.as_deref(), Some("default"));
+        assert_eq!(layout.visits.at.as_deref(), Some("folder"));
+        assert_eq!(layout.visits.target(Dir::Forward, |_| true).as_deref(), Some("linked"));
+        layout.visits.visit("linked");
+        layout.parked.set(false);
+        layout.visit_folder(&mut tab, "default");
+        assert_eq!(layout.visits.target(Dir::Back, |_| true).as_deref(), Some("linked"));
+        assert_eq!(tab.target(Dir::Back, |_| true), None);
     }
 
     /// #692: pages opened one after another in the same tab are each written down, 设置 left for one too.

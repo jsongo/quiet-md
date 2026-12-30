@@ -462,6 +462,15 @@ impl Session {
                 v["all"] = json!(all);
                 v["missing"] = json!(missing);
                 if all { v["assets"] = json!(to.with_file_name(fdl_core::api::convert::markdown::EXPORT_ASSETS).display().to_string()); }
+                else {
+                    use fdl_core::api::doc::model::{BlockKind, Inline};
+                    let mut omitted = false;
+                    doc.for_each_block(|b| {
+                        omitted |= matches!(b.kind, BlockKind::Image { .. } | BlockKind::File(_))
+                            || b.text.runs.iter().any(|r| r.marks.inline.as_ref().and_then(Inline::file).is_some());
+                    });
+                    if omitted { v["warning"] = json!("text-only Markdown omits pictures or attachments; use --all to include them"); }
+                }
             }
             _ => return Err(fail("bad_args", format!("export to FILE.md: {ext:?} is not one Quiet writes")).hint("PDF and printing need the app (下载为 → PDF)")),
         }

@@ -89,17 +89,11 @@ Type: filesandordirs; Name: "{app}\.update-old-*"
 Name: "{userprograms}\Quiet"; Filename: "{app}\quiet_md.exe"; WorkingDir: "{app}"; Tasks: startmenu; Check: not IsStage
 Name: "{userdesktop}\Quiet"; Filename: "{app}\quiet_md.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: not IsStage
 
-; "Open with" for Markdown files and folders (not the default app): they are edited in place.
+; "Open with" for Markdown, PDFs, code and text, and folders (not the default app): they are opened in place.
 [Registry]
 ; 设置 › 通用's 登录时启动 Quiet (src/autostart.rs) writes this; uninstalling takes it away (none: never written here).
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Quiet"; Flags: uninsdeletevalue dontcreatekey; Check: not IsStage
-Root: HKA; Subkey: "Software\Classes\QuietMd.Markdown"; ValueType: string; ValueName: ""; ValueData: "Markdown"; Flags: uninsdeletekey; Check: not IsStage
-Root: HKA; Subkey: "Software\Classes\QuietMd.Markdown\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\quiet_md.exe,0"; Check: not IsStage
-Root: HKA; Subkey: "Software\Classes\QuietMd.Markdown\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\quiet_md.exe"" ""%1"""; Check: not IsStage
-Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "QuietMd.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Check: not IsStage
-Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "QuietMd.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Check: not IsStage
-Root: HKA; Subkey: "Software\Classes\Applications\quiet_md.exe\SupportedTypes"; ValueType: string; ValueName: ".md"; ValueData: ""; Flags: uninsdeletekey; Check: not IsStage
-Root: HKA; Subkey: "Software\Classes\Applications\quiet_md.exe\SupportedTypes"; ValueType: string; ValueName: ".markdown"; ValueData: ""; Check: not IsStage
+#include "file-types.iss"
 ; Folders: "Open with Quiet" in the Explorer's context menu, listed under 本机文件.
 Root: HKA; Subkey: "Software\Classes\Directory\shell\QuietMd"; ValueType: string; ValueName: ""; ValueData: "Open with Quiet"; Flags: uninsdeletekey; Tasks: contextmenu; Check: not IsStage
 Root: HKA; Subkey: "Software\Classes\Directory\shell\QuietMd"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\quiet_md.exe,0"; Tasks: contextmenu; Check: not IsStage

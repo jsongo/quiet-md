@@ -11,7 +11,7 @@
 //! Sending today too is what counts an install opened once and never again
 //! (docs/design/TELEMETRY.md, 批注 4b); quitting sends what is left without waiting. Off with 设置 › 网络与隐私 › 匿名使用统计 (untouched,
 //! it follows 自动检查更新), `DO_NOT_TRACK` or `QUIET_NO_TELEMETRY`; turning it
-//! off forgets the id and the days. Scripted, test and development runs never count.
+//! off forgets the id and the days, and sends one last count without the id (`switched_off`). Scripted, test and development runs never count.
 //! The `quiet` command line tool counts its own runs the same way (crates/cli/src/usage.rs).
 
 use gpui::App;
@@ -31,7 +31,10 @@ fn file() -> Option<PathBuf> {
 fn url() -> String { std::env::var("QUIET_TELEMETRY_URL").map(|u| u.replace("/v1/cli", "/v1/app")).unwrap_or_else(|_| URL.to_string()) }
 
 /// Whether this run may count: the switch on, and a real copy in real use.
-pub(crate) fn on() -> bool {
+pub(crate) fn on() -> bool { may() && crate::prefs::prefs().usage_stats() }
+
+/// A real copy in real use, whatever the switch says.
+fn may() -> bool {
     // The web: no data dir, no curl and no threads (the day's first open spawned one and the page died at start).
     if cfg!(target_family = "wasm") { return false }
     let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
@@ -42,8 +45,7 @@ pub(crate) fn on() -> bool {
         if std::env::var_os("FDL_SCRIPT").is_some() || std::env::var_os("QUIET_MD_HOME").is_some() || cfg!(debug_assertions) || cfg!(feature = "devtools") { return false }
         if std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains("dist-preview")) { return false }
     }
-    let p = crate::prefs::prefs();
-    p.usage_stats()
+    true
 }
 
 fn read() -> Value {
@@ -102,6 +104,37 @@ pub fn forget() {
     if let Some(f) = file() { let _ = std::fs::remove_file(f); }
 }
 
+/// The switches whose turning off is counted.
+#[derive(Clone, Copy)]
+pub enum Switch { Usage, Updates }
+
+/// 匿名使用统计 or 自动检查更新 was turned off here: one count, so the numbers can allow for the copies they
+/// miss (docs/design/TELEMETRY.md 第 12 节; both descriptions in 设置 say so). No id, so it can't be tied to
+/// what this computer sent before. Once per computer and switch, marked before it goes: turned on and off
+/// again, or offline at the time, nothing more is sent.
+pub fn switched_off(s: Switch) {
+    if !may() { return }
+    let name = match s { Switch::Usage => "usage", Switch::Updates => "updates" };
+    let Some(mark) = file().map(|f| f.with_file_name(format!("switch-off-{name}"))) else { return };
+    if !claim(&mark) { return }
+    let body = off_report(name, set_up().and_then(|t| t.elapsed().ok()));
+    std::thread::spawn(move || if let Some(mut c) = post(&url().replace("/v1/app", "/v1/off"), &body) { let _ = c.wait(); });
+}
+
+/// Leaves the mark; false when it was there already, or can't be left (then nothing may be sent).
+fn claim(mark: &std::path::Path) -> bool {
+    if let Some(dir) = mark.parent() { let _ = std::fs::create_dir_all(dir); }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(mark).is_ok()
+}
+
+/// When this computer's settings folder was made: about when Quiet was first opened here.
+fn set_up() -> Option<std::time::SystemTime> { std::fs::metadata(fdl_core::app_settings::settings_dir()).ok()?.created().ok() }
+
+fn off_report(switch: &str, age: Option<Duration>) -> Value {
+    let age = match age { Some(a) if a < Duration::from_secs(7 * 86400) => "new", Some(_) => "old", None => "unknown" };
+    json!({ "v": 1, "switch": switch, "age": age, "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS })
+}
+
 /// Opens of a day already accepted by the server.
 fn sent(d: &Value) -> u64 { d.get("sent").and_then(Value::as_u64).unwrap_or(0) }
 
@@ -121,10 +154,10 @@ fn pending() -> Option<(Value, Vec<(String, u64)>)> {
 }
 
 /// `curl` posting the report, started and fed; the caller waits for it or not.
-fn post(body: &Value) -> Option<std::process::Child> {
+fn post(url: &str, body: &Value) -> Option<std::process::Child> {
     let testing = std::env::var_os("QUIET_TELEMETRY_URL").is_some();
     let mut c = crate::curl::curl_command(testing);
-    c.args(["--max-time", "20", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", &url()])
+    c.args(["--max-time", "20", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", url])
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().ok()?;
     if let Some(mut stdin) = child.stdin.take() { use std::io::Write; let _ = stdin.write_all(body.to_string().as_bytes()); }
@@ -138,7 +171,7 @@ fn send() {
     let Ok(_one) = SENDING.try_lock() else { return };
     let today = today();
     let out = match pending() {
-        Some((body, out)) => { if !post(&body).is_some_and(|mut c| c.wait().is_ok_and(|s| s.success())) { return } out }
+        Some((body, out)) => { if !post(&url(), &body).is_some_and(|mut c| c.wait().is_ok_and(|s| s.success())) { return } out }
         None => vec![],
     };
     // Accepted: note what went out (opens counted meanwhile go next time); a past day all sent goes.
@@ -155,7 +188,7 @@ fn send() {
 /// which the server's larger-count rule makes harmless.
 pub fn quitting() {
     if !on() { return }
-    if let Some((body, _)) = pending() { let _ = post(&body); }
+    if let Some((body, _)) = pending() { let _ = post(&url(), &body); }
 }
 
 /// Counts this launch; sends what grew a minute after launch, then every six hours.
@@ -168,4 +201,24 @@ pub fn init(cx: &mut App) {
             cx.background_executor().timer(Duration::from_secs(6 * 3600)).await;
         }
     }).detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_off_counts_once_and_without_an_id() {
+        let dir = std::env::temp_dir().join(format!("quiet-switch-off-{}", uuid::Uuid::new_v4()));
+        let mark = dir.join("switch-off-usage");
+        assert!(claim(&mark) && !claim(&mark), "a second time off sends nothing");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let day = Duration::from_secs(86400);
+        let v = off_report("usage", Some(day));
+        // exactly what the server takes (services/stats offRow): no id, no arch, no day
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["age", "os", "switch", "v", "version"]);
+        assert_eq!((&v["age"], &off_report("updates", Some(day * 7))["age"], &off_report("updates", None)["age"]), (&json!("new"), &json!("old"), &json!("unknown")));
+    }
 }

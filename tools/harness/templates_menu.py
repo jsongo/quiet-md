@@ -42,7 +42,7 @@ q(full, "mkdir", "Kickoff {{date:YYYY-MM}}", "--in", "Templates")
 q(full, "new", "Plan {{date}}", "--in", "Templates/Kickoff {{date：YYYY-MM}}", "--md", "Starts {{date:DD/MM}}")
 lib = run("full", open_menu + "key up\nwait 150\nkey up\nwait 150\nkey right\nwait 300\nshot keys\nkey down\nwait 150\nkey up\nwait 150\nkey enter\nwait 1200\nshot folder\n"
           + open_menu + "row From Template\nwait 400\nrow Weekly {{date}}\nwait 1500\nshot doc\n"
-          + "rrow Notes\nwait 400\nrow Save as Template\nwait 800\n" + open_menu + "row From Template\nwait 400\nshot saved\n", full)
+          + "rrow Notes\nwait 400\nrow More\nwait 500\nrow Save as Template\nwait 800\n" + open_menu + "row From Template\nwait 400\nshot saved\n", full)
 
 today = datetime.date.today()
 kick = lib / f"Kickoff {today:%Y-%m}"

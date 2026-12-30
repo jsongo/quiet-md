@@ -77,7 +77,7 @@ impl<E: InteractiveElement> TitleBarExt for E {}
 
 pub(crate) const WINDOW_CONTROLS_W: f32 = if cfg!(any(target_os = "windows", target_os = "linux")) { 163. } else { 0. };
 pub(crate) fn header_right_inset() -> f32 {
-    if cfg!(any(target_os = "windows", target_os = "linux")) { WINDOW_CONTROLS_W } else { (crate::design::HEADER_H - crate::design::HEADER_ACTIONS_H) / 2. }
+    if cfg!(any(target_os = "windows", target_os = "linux")) { WINDOW_CONTROLS_W } else { crate::design::PAGE_INSET }
 }
 
 fn caption_corner(windows: bool, maximized: bool) -> bool { windows && maximized }
@@ -255,14 +255,16 @@ pub(crate) fn squircle_path(b: Bounds<Pixels>, radius: f32, i: f32, mut pb: Path
 }
 
 /// A squircle-cornered fill (see `squircle_points`).
-pub fn squircle_surface(radius: f32, color: Hsla) -> Div {
+pub fn squircle_surface(radius: f32, color: impl Into<Background>) -> Div {
+    let color = color.into();
     div().relative().child(canvas(|b, _, _| b, move |_, b, window, _| {
         if let Some(p) = squircle_path(b, radius, 0., PathBuilder::fill()) { window.paint_path(p, color); }
     }).absolute().inset_0())
 }
 
 /// A `width` line along the inside of the squircle edge.
-pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElement {
+pub fn squircle_outline(radius: f32, width: f32, color: impl Into<Background>) -> impl IntoElement {
+    let color = color.into();
     canvas(|b, _, _| b, move |_, b, window, _| {
         if let Some(p) = squircle_path(b, radius, width / 2., PathBuilder::stroke(px(width))) { window.paint_path(p, color); }
     }).absolute().inset_0()
@@ -385,6 +387,25 @@ mod truncate_tests {
         assert_eq!(&s[..cut], "العرب");
         assert_eq!(truncate_prefix_len(s, |_| false), 0);
         assert_eq!(truncate_prefix_len(s, |_| true), s.len());
+    }
+
+    /// macOS's system font trims CJK punctuation shaped alone: summed that way, 「打开链接」's line on the
+    /// update card kept a character too many and its ellipsis ran out of the box.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_cut_line_with_chinese_punctuation_fits_its_box() {
+        use gpui::{SharedString, TextRun, TextSystem, TruncateFrom, font, px};
+        let text = std::sync::Arc::new(TextSystem::new(std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new())));
+        let window = gpui::WindowTextSystem::new(text.clone());
+        let line = "支持本地文件、文件夹和应用，「标签页」（窗口）：都可以";
+        let run = |len| [TextRun { len, font: font(".SystemUIFont"), color: gpui::black(), background_color: None, underline: None, strikethrough: None }];
+        for w in 40..260 {
+            let w = px(w as f32);
+            let (cut, _) = text.line_wrapper(font(".SystemUIFont"), px(12.)).truncate_line(SharedString::from(line), w, "…", &run(line.len()), TruncateFrom::End);
+            assert!(cut.ends_with('…'));
+            let shaped = window.shape_line(cut.clone(), px(12.), &run(cut.len()), None).width;
+            assert!(shaped <= w + px(1.), "{cut}: {shaped:?} in {w:?}");
+        }
     }
 
     #[cfg(target_os = "macos")]

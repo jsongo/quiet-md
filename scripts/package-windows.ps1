@@ -54,8 +54,8 @@ try {
     $runtime = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64/Microsoft.VC*.CRT/vcruntime140.dll') | Select-Object -First 1
     if (!$runtime) { throw 'The redistributable x64 vcruntime140.dll was not found' }
     $runtimeNames = @('vcruntime140.dll', 'vcruntime140_1.dll')
-    foreach ($name in $runtimeNames) {
-        Copy-Item (Join-Path $runtime.DirectoryName $name) $stage -Force
+    foreach ($runtimeName in $runtimeNames) {
+        Copy-Item (Join-Path $runtime.DirectoryName $runtimeName) $stage -Force
     }
     $compilerArgs = @("/DAppVersion=$version", "/DAppSource=$stage", "/O$stage")
     if ($signed) {
@@ -96,8 +96,8 @@ try {
     Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zip
     $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
     try {
-        foreach ($name in $runtimeNames) {
-            if (!$archive.GetEntry($name)) { throw "Portable ZIP missing $name" }
+        foreach ($runtimeName in $runtimeNames) {
+            if (!$archive.GetEntry($runtimeName)) { throw "Portable ZIP missing $runtimeName" }
         }
     } finally { $archive.Dispose() }
     $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()

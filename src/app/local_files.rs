@@ -12,7 +12,7 @@ use crate::l10n::tr;
 use crate::ui::ToastKind;
 use gpui::*;
 use std::path::PathBuf;
-use crate::local_files::{Incoming, Landing, bring_forward, is_markdown_path, next_arrival, open_behind, pick};
+use crate::local_files::{Incoming, Landing, bring_forward, next_arrival, open_behind, opens_in_place, pick};
 
 /// The front window's workspace, which shows the asks.
 fn front(cx: &mut App) -> Option<crate::app::Win> {
@@ -38,7 +38,7 @@ pub(crate) fn follow(cx: &mut App, url: &str) -> bool {
 }
 
 impl Workspace {
-    /// 打开文件…: pick Markdown files and open them in place, each in a tab.
+    /// 打开文件…: pick files and open them in place, each in a tab.
     pub fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
         let paths = pick(cx);
@@ -49,13 +49,13 @@ impl Workspace {
         .detach();
     }
 
-    /// Open Markdown files and folders where they are: each file where `to` says, brought forward
+    /// Open files (Markdown, PDFs, HTML, boards, code) and folders where they are: each file where `to` says, brought forward
     /// (the tab already showing it, in this window or another, comes forward instead); a file
     /// outside the top-level folders is edited in place, never listed in the sidebar; anything else
     /// is imported as before.
     pub fn open_paths(&mut self, paths: &[PathBuf], to: Landing, window: &mut Window, cx: &mut Context<Self>) {
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| p.fs_is_dir());
-        let (md, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| is_markdown_path(p));
+        let (md, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| opens_in_place(p));
         if !other.is_empty() { self.import_paths(&other, None, true, window, cx); }
         if !dirs.is_empty() { self.add_folders(&dirs, window, cx); }
         let mut opened = vec![];
@@ -246,7 +246,8 @@ impl Workspace {
 
     /// A file or folder a link names, by its full path (a relative link's, resolved, too): a page
     /// of the library opens as that page, a Markdown file here, a folder in the system's file
-    /// manager, a file that would run a program asks first, any other file in its app.
+    /// manager, a file that would run a program asks first, an `.html` outside the library in the browser,
+    /// any other file in its app.
     pub(crate) fn open_local_path(&mut self, path: &Path, anchor: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = path.fs_canonicalize().ok().filter(|p| p.fs_exists()) else {
             return self.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx);
@@ -257,7 +258,8 @@ impl Workspace {
         if let Some(id) = folder { self.open_in(&id, how, window, cx); return; }
         let existing = self.entries.iter().find(|e| self.store.file_path(&e.id)
             .is_some_and(|p| p.file_name() == path.file_name() && p.fs_canonicalize().is_ok_and(|p| p == path))).map(|e| e.id.clone());
-        if existing.is_none() && !(crate::local_files::is_markdown_path(&path) && path.fs_is_file()) {
+        let web = path.file_name().and_then(|n| n.to_str()).is_some_and(fdl_core::html_page::is_html_name);
+        if existing.is_none() && (web || !(crate::local_files::opens_in_place(&path) && path.fs_is_file())) {
             if !path.fs_is_dir() && crate::local_files::runs_program(&path) { self.confirm = Some(Confirm::RunFile(path)); cx.notify(); }
             else if crate::devtools::scripted() { eprintln!("devtools: open {}", path.display()) }
             else { cx.open_with_system(&path) }
@@ -308,7 +310,7 @@ impl Incoming {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn push_args(&self, args: Vec<String>) {
         let (links, paths): (Vec<String>, Vec<String>) = args.into_iter().partition(|a| is_link(a) || a.starts_with("file://"));
-        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| (is_markdown_path(p) && p.fs_is_file()) || p.fs_is_dir()).collect();
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| (opens_in_place(p) && p.fs_is_file()) || p.fs_is_dir()).collect();
         let any = !paths.is_empty();
         self.push_urls(links);
         self.0.borrow_mut().0.extend(paths);
@@ -330,7 +332,7 @@ impl Incoming {
         let (links, files): (Vec<String>, Vec<String>) = urls.into_iter().partition(|u| is_link(u) || crate::home_shortcuts::is_shortcut(u));
         let paths = files.iter().filter_map(|u| u.strip_prefix("file://")).map(|p| PathBuf::from(fdl_core::paths::percent_decode(p.trim_end_matches('/'))));
         let mut q = self.0.borrow_mut();
-        let paths: Vec<PathBuf> = paths.filter(|p| is_markdown_path(p) || p.fs_is_dir()).collect();
+        let paths: Vec<PathBuf> = paths.filter(|p| opens_in_place(p) || p.fs_is_dir()).collect();
         if !paths.is_empty() || !links.is_empty() { BEHIND.set(paths.is_empty() && links.iter().all(|l| fdl_core::app_url::background(l))); }
         q.0.extend(paths);
         q.1.extend(links);

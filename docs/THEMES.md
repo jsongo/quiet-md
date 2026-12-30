@@ -49,6 +49,7 @@ Themes with `--theme-base: feishu` use Feishu block rendering. The base only sup
 | `em` (`i`) | `color` | Italic text. Inside bold text, the `strong` color applies. | ✓ |
 | `a` | `color` `text-decoration` (`underline` / `none`) `text-decoration-color` | Links. With `underline`, the line is always visible. | ✓ |
 | `a:hover` | `color` | Hovered link | ✓ |
+| `.mention-doc` | `font-weight` | Document mention links (`@`). Default `500`; headings heavier than this keep their weight. | ✓ |
 | `code` | `color` `background-color` `border-color` `border-radius` `padding-left` | Inline code. `padding-left` widens the background on both sides without moving the text. | ✓ |
 | `pre` | `font-family` `font-size` `line-height` `color` `background-color` `border-color` `border-radius` | Code blocks | ✓ |
 | `.line-numbers` | `display` (`block` / `none`) `color` `background-color` | Code block line numbers | `display` and `color` |

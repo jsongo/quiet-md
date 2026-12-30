@@ -1,6 +1,6 @@
 //! Quiet's PDF kernel. Opens a file (with its password), lists its pages, renders any region of a
 //! page at any scale, reads its text with positions (for selection and search), its outline, links
-//! and existing annotations. It never writes a file. No GPUI, and nothing of the engine underneath shows through: callers see this
+//! and existing annotations, and changes the file (`edit`: annotations, pages, forms, a password). No GPUI, and nothing of the engine underneath shows through: callers see this
 //! crate's types only, through `Reader`, so the engine can change without them knowing.
 //!
 //! The engine is hayro (hayro-interpret and hayro-syntax, MIT/Apache-2.0), chosen over zpdf and
@@ -31,9 +31,25 @@
 
 mod bidi;
 mod budget;
+#[cfg(not(target_family = "wasm"))]
+mod blackout;
+#[cfg(not(target_family = "wasm"))]
+pub mod clip;
+#[cfg(not(target_family = "wasm"))]
+pub mod edit;
+#[cfg(not(target_family = "wasm"))]
+mod faces;
 mod geometry;
 mod guard;
 mod objects;
+#[cfg(not(target_family = "wasm"))]
+mod picture;
+#[cfg(not(target_family = "wasm"))]
+pub mod rewrite;
+#[cfg(not(target_family = "wasm"))]
+mod sheet;
+#[cfg(not(target_family = "wasm"))]
+mod typeface;
 mod raster;
 mod repair;
 mod text;
@@ -163,6 +179,16 @@ pub enum Error {
     OutOfMemory,
     /// The worker process died or couldn't be started.
     Worker(String),
+    /// Something this kernel doesn't do (yet).
+    Unsupported(String),
+    /// A change that can't be made here, and why.
+    Refused(String),
+    /// Something taken out for good was still found in the file: the change wasn't made. Where.
+    Remains(String),
+    /// Looked for, and none found.
+    Nothing,
+    /// The file's owner doesn't let it be changed this way without the owner's password.
+    Forbidden,
 }
 
 impl std::fmt::Display for Error {
@@ -269,7 +295,8 @@ pub struct Hit { pub page: usize, pub rects: Vec<Rect> }
 
 /// One open PDF: in this process (`Document`) or in a worker process (`worker::Client`).
 pub trait Reader: Send + Sync {
-    fn pages(&self) -> &[PageInfo];
+    /// As the file is now: a change can add, take and turn pages.
+    fn pages(&self) -> Arc<[PageInfo]>;
     fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error>;
     fn text(&self, page: usize) -> Result<TextPage, Error>;
     fn outline(&self) -> Result<Vec<OutlineItem>, Error>;
@@ -281,6 +308,66 @@ pub trait Reader: Send + Sync {
     /// Whether the file couldn't be read as it is and was rebuilt from the pages left in it (a
     /// download cut short): some pages, links or the outline may be missing.
     fn repaired(&self) -> bool;
+
+    /// Makes a change; `with` is the picture or the file it speaks of. What the reader draws and says
+    /// from then on is the changed file. Only in a worker process (`worker::Client`).
+    #[cfg(not(target_family = "wasm"))]
+    fn edit(&self, _edit: &edit::Edit, _with: &[u8]) -> Result<Edited, Error> { Err(Error::Unsupported("changing a file outside a worker".into())) }
+    /// The page as it would look with `edit` made, which it isn't: what is under something being
+    /// dragged, a paragraph at the width it is being pulled to. And where the words it sets would be.
+    #[cfg(not(target_family = "wasm"))]
+    fn trial(&self, _edit: &edit::Edit, _with: &[u8], _req: &RenderRequest) -> Result<(Bitmap, Option<Rect>), Error> { Err(Error::Unsupported("changing a file outside a worker".into())) }
+    /// Something on a page taken off it: `remove` is the change that would delete it, which isn't made;
+    /// or something not on it yet, `Edit::Add` being the one that would put it there. Itself, clear all around and as see-through as it is, and what is under it.
+    #[cfg(not(target_family = "wasm"))]
+    fn lift(&self, _remove: &edit::Edit, _req: &RenderRequest) -> Result<(Bitmap, Bitmap), Error> { Err(Error::Unsupported("changing a file outside a worker".into())) }
+    /// Takes the last change back, or makes it again. `None`: there is none.
+    #[cfg(not(target_family = "wasm"))]
+    fn step(&self, _back: bool) -> Result<Option<Edited>, Error> { Ok(None) }
+    #[cfg(not(target_family = "wasm"))]
+    fn marks(&self) -> Result<Vec<edit::Mark>, Error> { Ok(Vec::new()) }
+    #[cfg(not(target_family = "wasm"))]
+    fn fields(&self) -> Result<Vec<edit::Field>, Error> { Ok(Vec::new()) }
+    fn about(&self) -> Result<edit::About, Error> { Ok(edit::About::default()) }
+    /// The words and pictures of the page itself that can be changed.
+    #[cfg(not(target_family = "wasm"))]
+    fn contents(&self, _page: usize) -> Result<edit::Contents, Error> { Ok(edit::Contents::default()) }
+    /// Things of a page as a file of their own, to be put on a page with `Edit::Paste`.
+    #[cfg(not(target_family = "wasm"))]
+    fn copy(&self, _page: usize, _things: &[clip::Thing]) -> Result<Vec<u8>, Error> { Err(Error::Unsupported("copying outside a worker".into())) }
+    /// Some of the pages as a file of their own.
+    #[cfg(not(target_family = "wasm"))]
+    fn extract(&self, _pages: &[usize]) -> Result<Vec<u8>, Error> { Err(Error::Unsupported("taking pages out outside a worker".into())) }
+    /// The file an annotation has attached to the page, and its name.
+    #[cfg(not(target_family = "wasm"))]
+    fn attached(&self, _at: (usize, usize)) -> Result<(String, Vec<u8>), Error> { Err(Error::Unsupported("taking a file out outside a worker".into())) }
+    /// The file as it is now, to be saved.
+    #[cfg(not(target_family = "wasm"))]
+    fn bytes(&self) -> Option<Bytes> { None }
+}
+
+/// After a change.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edited {
+    pub touched: edit::Touched,
+    pub pages: Vec<PageInfo>,
+    /// How many changes can be undone and redone.
+    pub undo: usize,
+    pub redo: usize,
+    /// Pages that had to become pictures of themselves for something to be taken out of them.
+    #[serde(default)]
+    pub pictured: Vec<usize>,
+}
+
+/// A file as the one it was opened as and what was written after it (all of it in `tail` when it was
+/// written anew).
+#[derive(Clone)]
+pub struct Bytes { pub base: Arc<Vec<u8>>, pub keep: usize, pub tail: Arc<Vec<u8>> }
+impl Bytes {
+    pub fn parts(&self) -> [&[u8]; 2] { [&self.base[..self.keep], &self.tail] }
+    pub fn len(&self) -> usize { self.keep + self.tail.len() }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 }
 
 /// Every place `query` occurs, page by page (case and runs of white space ignored).
@@ -297,7 +384,10 @@ pub fn search(doc: &dyn Reader, query: &str, cancel: Option<&Cancel>) -> Result<
 /// A PDF open in this process.
 pub struct Document {
     pdf: Pdf,
-    pages: Vec<PageInfo>,
+    /// What `pdf` reads: the file, or what it was rebuilt into.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    data: Arc<Vec<u8>>,
+    pages: Arc<[PageInfo]>,
     geometry: Vec<geometry::Geometry>,
     ids: HashMap<ObjectIdentifier, usize>,
     settings: InterpreterSettings,
@@ -319,16 +409,16 @@ impl Document {
         let data = Arc::new(data);
         let first = Self::load(data.clone(), password, &limits);
         // Rebuilt only when it can't be read as it is: a wrong password stays an error.
+        let mut data = data;
         let (pdf, geometry, ids, repaired) = match first {
             Err(Error::Invalid(e)) => match repair::rebuild(&data) {
-                Some(fixed) => { let (p, g, i) = Self::load(Arc::new(fixed), password, &limits).map_err(|_| Error::Invalid(e))?; (p, g, i, true) }
+                Some(fixed) => { data = Arc::new(fixed); let (p, g, i) = Self::load(data.clone(), password, &limits).map_err(|_| Error::Invalid(e))?; (p, g, i, true) }
                 None => return Err(Error::Invalid(e)),
             },
             r => { let (p, g, i) = r?; (p, g, i, false) }
         };
-        drop(data);
         let pages = geometry.iter().map(|g| PageInfo { width: g.size.0 as f32, height: g.size.1 as f32, rotation: g.rotation }).collect();
-        Ok(Document { pdf, pages, geometry, ids, settings: settings(&options.fonts), budget: (!isolated).then(budget::Budget::default), limits, repaired })
+        Ok(Document { pdf, data, pages, geometry, ids, settings: settings(&options.fonts), budget: (!isolated).then(budget::Budget::default), limits, repaired })
     }
 
     #[allow(clippy::type_complexity)]
@@ -355,16 +445,8 @@ impl Document {
         guard::Guard::new(&self.limits, None).run(|| b.page(page, p.raw(), self.limits.max_decoded))?
     }
 
-    fn page_geometry(&self, page: usize) -> Result<&geometry::Geometry, Error> {
-        self.geometry.get(page).ok_or(Error::NoPage(page))
-    }
-}
-
-impl Reader for Document {
-    fn pages(&self) -> &[PageInfo] { &self.pages }
-
-    fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error> {
-        use vello_cpu::color::palette::css::WHITE;
+    /// `render` on paper of another colour.
+    fn render_on(&self, req: &RenderRequest, cancel: Option<&Cancel>, paper: vello_cpu::color::AlphaColor<vello_cpu::color::Srgb>) -> Result<Bitmap, Error> {
         let g = self.page_geometry(req.page)?;
         if !(req.scale.is_finite() && req.scale > 0.) { return Err(Error::TooLarge) }
         let s = req.scale as f64;
@@ -385,11 +467,38 @@ impl Reader for Document {
             ctx.flush();
             let mut pm = vello_cpu::Pixmap::new(r.width as u16, r.height as u16);
             ctx.render_with(&mut pm, &mut vello_cpu::Resources::default(),
-                vello_cpu::RasterizerSettings { target_init: vello_cpu::TargetInit::Clear(WHITE), ..Default::default() });
+                vello_cpu::RasterizerSettings { target_init: vello_cpu::TargetInit::Clear(paper), ..Default::default() });
             pm
         })?;
         Ok(Bitmap { width: r.width, height: r.height, rgba: pixmap.take_rgba8(vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied), skipped_images: guard.skipped_images.get() })
     }
+
+    /// What this page has that `bare`, the same without something, hasn't (`Reader::lift`). Drawn on
+    /// white paper and on black: as much of the paper as still shows is how clear it is there.
+    #[cfg(not(target_family = "wasm"))]
+    fn lifted_off(&self, bare: &Document, req: &RenderRequest) -> Result<(Bitmap, Bitmap), Error> {
+        use vello_cpu::color::palette::css::{BLACK, WHITE};
+        let under = bare.render_on(req, None, WHITE)?;
+        let (dark, mut own, own_dark) = (bare.render_on(req, None, BLACK)?, self.render_on(req, None, WHITE)?, self.render_on(req, None, BLACK)?);
+        for (((o, od), u), ud) in own.rgba.as_chunks_mut::<4>().0.iter_mut().zip(own_dark.rgba.as_chunks::<4>().0).zip(under.rgba.as_chunks::<4>().0).zip(dark.rgba.as_chunks::<4>().0) {
+            let far = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
+            // how much of the paper shows through what is under, and through all of it
+            let (paper, left) = ((0..3).map(|i| u[i].saturating_sub(ud[i]) as u32).sum::<u32>(), (0..3).map(|i| o[i].saturating_sub(od[i]) as u32).sum::<u32>());
+            let a = if far(o, u) <= 1 && far(od, ud) <= 1 { 0. } else if paper >= 96 { 1. - (left as f32 / paper as f32).min(1.) } else { 1. };
+            *o = if a <= 0.004 { [0; 4] } else { let c = |i: usize| (o[i] as f32 - (1. - a) * u[i] as f32).clamp(0., 255. * a).round() as u8; [c(0), c(1), c(2), (a * 255.).round() as u8] };
+        }
+        Ok((own, under))
+    }
+
+    fn page_geometry(&self, page: usize) -> Result<&geometry::Geometry, Error> {
+        self.geometry.get(page).ok_or(Error::NoPage(page))
+    }
+}
+
+impl Reader for Document {
+    fn pages(&self) -> Arc<[PageInfo]> { self.pages.clone() }
+
+    fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error> { self.render_on(req, cancel, vello_cpu::color::palette::css::WHITE) }
 
     fn text(&self, page: usize) -> Result<TextPage, Error> {
         let g = self.page_geometry(page)?;

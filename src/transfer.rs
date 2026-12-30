@@ -128,12 +128,12 @@ fn importable(p: &Path) -> bool { crate::local_files::is_markdown_path(p) || p.e
 /// folder off this Mac (#352) and reading it would start a download, which
 /// can take hours. SF_DATALESS (<sys/stat.h>) says so without reading.
 #[cfg(target_os = "macos")]
-fn cloud_only(p: &Path) -> bool {
+pub(crate) fn cloud_only(p: &Path) -> bool {
     use std::os::macos::fs::MetadataExt;
     std::fs::symlink_metadata(p).is_ok_and(|m| m.st_flags() & 0x4000_0000 != 0)
 }
 #[cfg(not(target_os = "macos"))]
-fn cloud_only(_: &Path) -> bool { false }
+pub(crate) fn cloud_only(_: &Path) -> bool { false }
 
 /// While alive, files only in iCloud fail to read on this thread instead of
 /// downloading: around reading what a folder import brings in (a note's
@@ -169,8 +169,8 @@ impl Drop for NoCloudDownloads {
 /// A Markdown file as a new Markdown document inside `parent`; `root`: the
 /// folder being imported, where `![[picture.png]]` embeds are also looked up.
 pub(crate) fn import_markdown(store: &mut crate::store::Store, path: &Path, root: Option<&Path>, parent: Option<&str>) -> anyhow::Result<String> {
-    let (doc, front) = read_markdown(path, root, &fdl_core::library_paths::assets_in(store.top_dir()))?;
-    let id = store.create_markdown_in(&doc, &front, parent)?;
+    let (doc, source) = read_markdown(path, root, &fdl_core::library_paths::assets_in(store.top_dir()))?;
+    let id = store.import_markdown_in(&doc, &source, parent)?;
     settle(store, &id, &doc);
     Ok(id)
 }
@@ -183,21 +183,19 @@ fn settle(store: &mut crate::store::Store, id: &str, doc: &Document) {
     if let Err(e) = store.settle_files(id, &copied).map(drop) { store.warnings.push(format!("未能把图片放到文档旁：{e}")); }
 }
 
-/// `import_markdown`'s document and front matter, its pictures copied into
+/// `import_markdown`'s document and source, its pictures copied into
 /// `assets` (the importing library's: not whichever is in front meanwhile).
 fn read_markdown(path: &Path, root: Option<&Path>, assets: &Path) -> anyhow::Result<(Document, String)> {
     let bytes = fdl_core::vfs::read_bounded(path, IMPORT_FILE_LIMIT)?;
-    let text = String::from_utf8_lossy(&bytes);
-    let text = text.trim_start_matches('\u{feff}');
+    let source = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     // Markdown 思源 exported: its attribute lists, references, tags and embeds become plain Markdown.
-    let siyuan = fdl_core::siyuan::markdown_text(text);
-    let text = siyuan.as_deref().unwrap_or(text);
+    let source = fdl_core::siyuan::markdown_text(source.trim_start_matches('\u{feff}')).unwrap_or(source);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().trim().to_string();
-    let mut doc = crate::markdown::parse_file(text, &stem, path.parent());
+    let mut doc = crate::markdown::parse_file(&source, &stem, path.parent());
     if let Some(dir) = path.parent() { crate::markdown::wiki_images(&mut doc.blocks, dir, root); assets_above(&mut doc.blocks, dir, root); }
     crate::editor::image::localize_images_in(assets, &mut doc.blocks);
     if doc.blocks.is_empty() { doc.blocks.push(Block::text("")); }
-    Ok((doc, crate::markdown::front_matter(text).0.to_string()))
+    Ok((doc, source))
 }
 
 /// Pictures at `assets/…` that are not beside the file: 思源 exports a
@@ -238,7 +236,7 @@ pub(crate) fn tree(store: &mut crate::store::Store, t: &Scanned, root: &Path, pa
     for p in &t.docs {
         let made = if crate::local_files::is_markdown_path(p) {
             let read = { let _local = NoCloudDownloads::new(); read_markdown(p, Some(root), &fdl_core::library_paths::assets_in(store.top_dir())) };
-            read.and_then(|(doc, front)| { let made = store.create_markdown_in(&doc, &front, Some(&id))?; settle(store, &made, &doc); Ok(made) })
+            read.and_then(|(doc, source)| { let made = store.import_markdown_in(&doc, &source, Some(&id))?; settle(store, &made, &doc); Ok(made) })
         } else { store.import_into(p, Some(&id)) };
         match made { Ok(doc) => keep_times(store, &doc, p), Err(_) => *failed += 1 }
     }
@@ -575,6 +573,22 @@ mod tests {
             std::thread::spawn(move || assert_eq!(unsafe { getiopolicy_np(DATALESS, THREAD) }, before)).join().unwrap();
         }
         assert_eq!(unsafe { getiopolicy_np(DATALESS, THREAD) }, before);
+    }
+
+    #[test]
+    fn markdown_import_keeps_the_source_spacing() {
+        let (tmp, from, mut store) = places("source-spacing");
+        let text = "\u{feff}---\r\ncreated_at: 2024-03-05\r\n---\r\n\r\n甲  \r\n乙\r\n\r\n\r\n丙\r\n丁\r\n\r\n[[Link]]";
+        let path = from.join("note.md");
+        std::fs::write(&path, text).unwrap();
+        let single = super::import_file(&mut store, &path, None).unwrap();
+        let tree = super::scan_folder(&from, 0).unwrap();
+        let mut failed = 0;
+        store.batch(|s| super::import_tree(s, &tree, None, &mut failed)).unwrap().unwrap();
+        assert_eq!(failed, 0);
+        for copy in [store.file_path(&single).unwrap(), tmp.join("library/from/note.md"), path] {
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), text);
+        }
     }
 
     #[test]

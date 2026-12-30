@@ -115,6 +115,48 @@ mod tests {
     }
 
     #[test]
+    fn removed_pending_destination_is_a_new_visit_when_restored() {
+        for (dir, opposite) in [(Dir::Back, Dir::Forward), (Dir::Forward, Dir::Back)] {
+            let mut h = NavHistory::default();
+            h.visit("folder");
+            h.visit("note");
+            if dir == Dir::Forward {
+                assert_eq!(h.target(Dir::Back, all).as_deref(), Some("folder"));
+                h.visit("folder");
+            }
+            let old = h.at.clone().unwrap();
+            let target = h.target(dir, all).unwrap();
+            assert_eq!(h.target(opposite, all), None);
+            assert_eq!(h.going, Some((dir, target.clone())));
+            assert_eq!(h.target(dir, |id| id != target), None);
+            assert_eq!(h.going, None);
+            h.visit(&target);
+            assert!(!h.can_go(Dir::Forward));
+            assert_eq!(h.target(Dir::Back, all), Some(old));
+        }
+    }
+
+    #[test]
+    fn missing_file_after_history_lookup_does_not_trap_a_folder() {
+        for (dir, opposite) in [(Dir::Back, Dir::Forward), (Dir::Forward, Dir::Back)] {
+            let mut h = NavHistory::default();
+            for id in ["older", "missing", "folder"] { h.visit(id); }
+            if dir == Dir::Forward { std::mem::swap(&mut h.back, &mut h.forward); }
+            assert_eq!(h.target(dir, all).as_deref(), Some("missing"));
+            assert!(!h.failed_step("unrelated", true));
+            assert!(h.failed_step("missing", false));
+            assert!(h.going.is_none());
+            assert_eq!(h.target(dir, all).as_deref(), Some("missing"));
+            assert!(h.failed_step("missing", true));
+            assert_eq!(h.at.as_deref(), Some("folder"));
+            assert_eq!(h.target(opposite, all), None);
+            assert_eq!(h.target(dir, all).as_deref(), Some("older"));
+            h.visit("older");
+            assert_eq!(h.target(opposite, all).as_deref(), Some("folder"));
+        }
+    }
+
+    #[test]
     fn history_is_bounded() {
         let mut h = NavHistory::default();
         for i in 0..250 { h.visit(&i.to_string()); }

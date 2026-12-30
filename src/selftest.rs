@@ -196,6 +196,8 @@ impl Run {
         scenario!(self, "folder-card-hover", self.folder_hover());
         scenario!(self, "delete-open-folder", self.delete_open_folder());
         scenario!(self, "board-opens", self.board());
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        scenario!(self, "pdf-opens-and-is-marked", self.pdf());
         scenario!(self, "update-check-and-signature", self.update());
         self.carry.entries = self.ws(|w, _, _| w.entries.len()).unwrap_or(0);
         let _ = std::fs::write(self.dir.join("carry.json"), serde_json::to_vec(&self.carry).unwrap_or_default());
@@ -451,6 +453,33 @@ impl Run {
         Ok(())
     }
 
+    /// A PDF put in a folder of the library is listed, opens (read by a worker process), draws, and an
+    /// underline drawn with the keys lands in the file, which still opens.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    async fn pdf(&mut self) -> Step {
+        use quiet_pdf::Reader as _;
+        let file = crate::store::Store::active_dir().join("自检 Self-test.pdf");
+        std::fs::write(&file, one_page_pdf()).map_err(|e| e.to_string())?;
+        let find = |w: &mut Workspace| w.entries.iter().find(|e| e.meta.pdf()).map(|e| e.id.clone());
+        self.until("the PDF in the list", 20, move |w, _, _| find(w).is_some()).await?;
+        let id = self.ws(move |w, _, _| find(w))?.ok_or("no PDF")?;
+        self.ws(move |w, window, cx| w.open(&id, window, cx))?;
+        let mut got = Ok(None);
+        self.until("the PDF's first page", 20, |w, _, cx| { got = w.editor.as_ref().map_or(Ok(None), |e| e.read(cx).pdf_drawn(cx)); !matches!(got, Ok(None)) }).await?;
+        if !got.map_err(|e| format!("the PDF can't be read: {e}"))?.unwrap_or(false) { return Err("the PDF is read in the app's own process: no worker started".into()) }
+        self.render()?;
+        self.ws(|w, window, cx| if let Some(e) = &w.editor { let f = e.read(cx).focus.clone(); window.focus(&f, cx); })?;
+        let (all, line) = if crate::shortcuts::mac() { ("cmd-a", "cmd-u") } else { ("ctrl-a", "ctrl-u") };
+        self.key(all)?;
+        self.key(line)?;
+        let marked = |file: &Path| -> Result<bool, String> {
+            let d = quiet_pdf::worker::Local::open(std::fs::read(file).map_err(|e| e.to_string())?, None, Default::default()).map_err(|e| format!("the changed file: {e:?}"))?;
+            Ok(d.marks().map_err(|e| format!("{e:?}"))?.iter().any(|m| m.kind == "Underline"))
+        };
+        let mut on = Ok(false);
+        self.until("the underline in the file", 20, |_, _, _| { on = marked(&file); matches!(on, Ok(true)) }).await.map_err(|e| match &on { Err(why) => format!("{e}: {why}"), _ => e })
+    }
+
     /// Frames until nothing more is invalidated (images, layout), at most 2s.
     async fn settle(&mut self) -> Step {
         let end = Instant::now() + Duration::from_secs(2);
@@ -506,6 +535,27 @@ impl Run {
         self.render()?;
         Ok(())
     }
+}
+
+/// An A4 page with two lines of Helvetica.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+fn one_page_pdf() -> Vec<u8> {
+    let text = "BT /F1 20 Tf 72 760 Td 24 TL (A self-test page) Tj T* (with two lines) Tj ET";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+    ];
+    let (mut out, mut at) = (String::from("%PDF-1.7\n"), String::new());
+    for (i, o) in objs.iter().enumerate() {
+        at += &format!("{:010} 00000 n \n", out.len());
+        out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+    }
+    let x = out.len();
+    out += &format!("xref\n0 {n}\n0000000000 65535 f \n{at}trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", n = objs.len() + 1);
+    out.into_bytes()
 }
 
 // ---- the update server

@@ -353,6 +353,20 @@ fn recorded_cells_read_alike_from_search_and_list() {
 }
 
 #[test]
+fn idr_round_trips_the_picker_symbol_and_older_imports() {
+    let base = sample();
+    for symbol in ["Rp", "IDR"] {
+        let f = Field { id: 1, name: "Price".into(), ty: FieldType::Currency, opts: FieldOpts { currency: symbol.into(), precision: Some(0), ..Default::default() }, desc: String::new() };
+        let b = field_out(&f, &base, &base.tables[0], "", &NoNames).unwrap();
+        assert_eq!(b.property["currency_code"], "IDR");
+        let back = field_in(&b, "", &NoNames);
+        assert_eq!(back.ty, FieldType::Currency);
+        assert_eq!(back.opts.currency, "Rp");
+        assert_eq!(back.opts.precision, Some(0));
+    }
+}
+
+#[test]
 fn local_fields_go_up_and_come_back_the_same() {
     let base = sample();
     let t = &base.tables[0];

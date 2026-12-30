@@ -20,6 +20,9 @@ while it is on its way, and then checks the rows and the files on disk:
                 the renamed folder, and folders.json lists the new path
   top_taken     a top-level folder renamed to a taken name: back in its field with what was
                 typed; typed on to a free name, it is renamed
+  tab_behind    a page open in a tab behind (not in front) renamed from the sidebar: its row,
+                its tab and its file take the name, and typing in that tab saves in the renamed
+                file (its text keeps the new title, not the old one)
 
 Everything happens in a temporary library; no system clipboard or user
 library is accessed. Pass case names to run only those. Screenshots of each
@@ -222,7 +225,29 @@ def top_open():
     assert str(lib / "Uno") in folders.read_text(), folders.read_text()
 
 
-CASES = {"normal": normal, "open_inside": open_inside, "rename_twice": rename_twice, "edit_during": edit_during, "field_open": field_open, "title_typed": title_typed, "fails": fails, "move_dialog": move_dialog, "move_fails": move_fails, "top_open": top_open, "top_taken": top_taken}
+def tab_behind():
+    # Two Markdown pages, each opened in its own tab (`new_tab`): Alpha is in front at start,
+    # Bravo is the other tab. Alpha is renamed from the sidebar while it is behind: the tab
+    # behind, the row and the file take the name, and an edit typed in that tab saves there.
+    src = work / "src-tab-behind"
+    (src / ".quiet").mkdir(parents=True)
+    (src / ".quiet" / "preferences.json").write_text(json.dumps({"appearance": "light", "english": True, "language": "en", "seen_version": "9.9.9", "auto_update": False, "quick_hotkey": False, "new_tab": True}))
+    (src / "Alpha.md").write_text("# Alpha\n\nalpha body\n")
+    (src / "Bravo.md").write_text("# Bravo\n\nbravo body\n")
+    mod = "cmd" if sys.platform == "darwin" else "ctrl"
+    script = ("row Alpha\nwait 700\nrow Bravo\nwait 900\ntabbar *Bravo Alpha\n"
+              + RENAME.format("Alpha", "AlphaNew").replace("cmd-a", mod + "-a")
+              + "wait 300\ntabbar *Bravo AlphaNew\nwait 2800\nshot landed\ntabbar *Bravo AlphaNew\n"
+              + "key ctrl-tab\nwait 800\ntabbar Bravo *AlphaNew\nshowing AlphaNew\n"
+              + "click 700 400\nkey ctrl-end\ntype  edited\nwait 1800\nshot edited\n")
+    code, lib, log = run("tab_behind", script, src)
+    assert code == 0, log[-600:]
+    assert (lib / "AlphaNew.md").is_file() and not (lib / "Alpha.md").exists(), sorted(p.name for p in lib.iterdir())
+    text = (lib / "AlphaNew.md").read_text()
+    assert "edited" in text, f"the edit in the tab behind went elsewhere: {text}"
+
+
+CASES = {"normal": normal, "open_inside": open_inside, "rename_twice": rename_twice, "edit_during": edit_during, "field_open": field_open, "title_typed": title_typed, "fails": fails, "move_dialog": move_dialog, "move_fails": move_fails, "top_open": top_open, "top_taken": top_taken, "tab_behind": tab_behind}
 failed = []
 for name in sys.argv[1:] or CASES:
     try:

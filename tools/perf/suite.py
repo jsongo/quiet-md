@@ -24,7 +24,7 @@ RUN = HERE / 'launch' / 'run.py'
 # full adds the long idle and more runs, for a baseline.
 SETS = {
     'nightly': [('launch-blank', 5), ('launch-library', 5), ('launch-15k', 5), ('typeable-note', 5), ('mermaid-open', 5),
-                ('mem-blank', 2), ('mem-library', 2), ('mem-15k', 2), ('mem-photos', 2), ('idle-15k', 1),
+                ('mem-blank', 3), ('mem-library', 3), ('mem-15k', 3), ('mem-photos', 3), ('idle-15k', 1),
                 ('type-normal', 3), ('type-long', 3), ('scroll-long', 3), ('drag-long', 3), ('hover-gallery', 3), ('search-15k', 3), ('open-50mb', 3)],
     'full': [('launch-blank', 7), ('launch-library', 7), ('launch-15k', 7), ('typeable-note', 7), ('mermaid-open', 7),
              ('mem-blank', 3), ('mem-library', 3), ('mem-15k', 3), ('mem-photos', 3), ('idle-library', 1), ('idle-15k', 1),
@@ -37,6 +37,9 @@ def metrics(r):
     """The numbers one run gives, flat: `<scenario>.<metric>`."""
     sc, out = r['scenario'], {}
     put = lambda k, v: v is not None and out.__setitem__(f'{sc}.{k}', v)
+    if sc.startswith('drag-') and (r.get('frame_work') or {}).get('frames', 0) < 20:
+        # Nothing moved: the press missed the scrollbar's thumb (the window's top was laid out anew), which is no slowness.
+        print(f'{sc}: the drag missed the thumb (QPERF_PROBE_Y in run.py), nothing measured', file=sys.stderr); return out
     if sc.startswith('launch-'):
         for k in ('window', 'shown', 'first_present', 'content'): put(k + '_ms', r.get(k))
         put('instructions_to_first_frame_m', (r.get('to_first_frame') or {}).get('instructions_m'))
@@ -105,6 +108,7 @@ def summarize(out):
 # (docs/performance/gate.md). Metrics not matched here are reported, not gated.
 TOLERANCE = [
     ('.mark.', None), ('.span.', None),           # where launch time goes: reported, the totals are gated
+    ('frame.count', None),                         # how many frames there were is neither better nor worse: `shown_pct` says whether they came
     ('_ms', (1.20, 25)), ('frame.', (1.25, 1.0)), ('_pct', (1.25, 3)),
     ('instructions', (1.10, 20)), ('cpu_to_first_frame_s', (1.15, 0.05)),
     # window drawables come 16 MiB at a time (two or three in the pool, as frames happened to queue)

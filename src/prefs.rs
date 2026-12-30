@@ -19,6 +19,7 @@ static DOC_INFO: AtomicBool = AtomicBool::new(false);
 static DOC_PROPS: AtomicBool = AtomicBool::new(false);
 static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
 static INSERT_TILES: AtomicBool = AtomicBool::new(false);
+static LINK_REQUIRES_MODIFIER: AtomicBool = AtomicBool::new(false);
 static TITLE_MODE: AtomicU8 = AtomicU8::new(0);
 static PAGE_WIDTH: AtomicU8 = AtomicU8::new(0);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
@@ -55,6 +56,7 @@ pub fn paragraph_focus() -> bool { PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
 /// 编辑 › 插入菜单样式 › 平铺: the menus that list the blocks to insert (「/」, the "+" left of a
 /// block and 在下方添加) lay every block out in columns by kind (`menus::TILES`) rather than a list.
 pub fn insert_tiles() -> bool { INSERT_TILES.load(Ordering::Relaxed) }
+pub fn link_requires_modifier() -> bool { !cfg!(mobile) && LINK_REQUIRES_MODIFIER.load(Ordering::Relaxed) }
 
 /// Browsers 打开链接 can offer, by the name `open -a` takes. Only the ones
 /// this Mac actually has are listed; anything else is the system default.
@@ -174,7 +176,11 @@ pub struct Preferences {
     pub appearance: String,
     /// The last version that opened this library (changelog.rs).
     pub seen_version: String,
-    /// The last version whose ready package a toast offered (update.rs): once per version.
+    /// The update card's Star button (github_star.rs): starred, or the repository page opened from it. Never offered again.
+    pub star_done: bool,
+    /// How many versions' cards have offered it.
+    pub star_offers: u32,
+    /// The last version whose ready package the tray announced (update.rs): once per version.
     pub update_offered: String,
     /// 关闭窗口后在系统托盘中继续运行 (Windows, Linux; tray.rs).
     pub close_to_tray: bool,
@@ -197,9 +203,13 @@ pub struct Preferences {
     pub folder_name_unfolds: bool,
     /// 总是在新标签页打开文档 (#795): a page opened with a plain click comes up in a new tab (or the
     /// tab already showing it), as a pinned tab does, instead of replacing the one in front.
+    /// Off for a new install (the maintainer, 2026-12-27); on by default in 0.2.16, and kept where it was saved.
     pub new_tab: bool,
     /// Last explicit outline choice. Until then respect the page's saved state.
     pub outline_pinned: Option<bool>,
+    /// 打开文档时展开目录: every page opens with its outline shown, whatever was chosen last;
+    /// folding it lasts until the page is opened again.
+    pub outline_open: bool,
     /// 打开链接: the browser a link opens in ("Safari", "Microsoft Edge"…),
     /// empty for the system default.
     pub browser: String,
@@ -324,6 +334,7 @@ pub struct Preferences {
     /// (`external_link`). This computer's, never the library's, which a shared folder could carry.
     #[serde(default)]
     pub link_schemes: Vec<String>,
+    pub link_requires_modifier: bool,
     /// Vim 编辑模式 (src/editor/vim.rs, from #286): the editor takes Vim's keys. Off by default.
     pub vim: bool,
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
@@ -383,12 +394,16 @@ pub struct Preferences {
     /// 编辑 › 粘贴其他应用的内容: off keeps its formatting (the default), on pastes only its text,
     /// as ⌘⇧V does; copies from Quiet and pictures paste as they are either way.
     pub paste_plain: bool,
+    pub paste_url_as_link: bool,
     /// Colours of one's own (`#rrggbb`, #606) picked for text, highlights and block fills,
     /// the latest first: the colour panels' 最近使用 row.
     pub custom_colors: Vec<String>,
     /// The text colour and highlight last applied, in any note (⌘⌥H and the toolbar's A put them on
     /// again); None until one is, which means a yellow highlight. Colour names or `#rrggbb`.
     pub last_colors: Option<(Option<String>, Option<String>)>,
+    /// The colours last used on a PDF, `#rrggbb` by the kind of thing drawn (`editor::pdf`).
+    #[serde(default)]
+    pub pdf_colors: std::collections::BTreeMap<String, String>,
     /// 我的配色: text colour and highlight pairs kept to put on together (⌃⌥1…8), in order.
     pub color_presets: Vec<ColorPreset>,
     /// 画板: the color pickers' top picks pinned by dragging (upstream's per-browser
@@ -407,6 +422,15 @@ pub fn remember_color(hex: &str) {
     p.custom_colors.retain(|c| c != hex);
     p.custom_colors.insert(0, hex.into());
     p.custom_colors.truncate(CUSTOM_COLORS);
+    let _ = save(&p);
+}
+
+/// The colour a kind of thing (`of`) is drawn with on a PDF from now on.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub fn remember_pdf_color(of: &str, hex: String) {
+    let mut p = prefs();
+    if p.pdf_colors.get(of) == Some(&hex) { return }
+    p.pdf_colors.insert(of.into(), hex);
     let _ = save(&p);
 }
 
@@ -464,13 +488,15 @@ pub fn migrate_ask_due() -> bool { unix_now().saturating_sub(prefs().migrate_lat
 impl Default for Preferences {
     fn default() -> Self {
         let lang = crate::l10n::system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, new_tab: true, outline_pinned: None, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, three_pane: false, direct_notes_only: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), first_line_indent: false, title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), picgo_endpoint: String::new(), picgo_auto: false, typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, live_context: true, live_context_hinted: false, agent_open_on: String::new(), grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), star_done: false, star_offers: 0, update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, new_tab: false, outline_pinned: None, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, three_pane: false, direct_notes_only: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), first_line_indent: false, title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), picgo_endpoint: String::new(), picgo_auto: false, typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, live_context: true, live_context_hinted: false, agent_open_on: String::new(), grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, link_requires_modifier: false, paste_url_as_link: false, outline_open: false, custom_colors: vec![], last_colors: None, pdf_colors: Default::default(), color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
 impl Preferences {
     /// 匿名使用统计 on: its own switch, whatever 自动检查更新 says (#771; `settle_usage_stats`).
     pub fn usage_stats(&self) -> bool { self.usage_stats.unwrap_or(true) }
+    /// Whether a page opens with its outline shown; `saved` is the page's own state.
+    pub fn outline_at_open(&self, saved: bool) -> bool { self.outline_open || self.outline_pinned.unwrap_or(saved) }
     pub fn theme_id(&self) -> String {
         if !self.theme.is_empty() { self.theme.clone() } else if self.feishu { "feishu".into() } else { "craft".into() }
     }
@@ -574,6 +600,7 @@ pub(crate) fn apply(p: Preferences) {
     DOC_PROPS.store(p.doc_props, Ordering::Relaxed);
     PARAGRAPH_FOCUS.store(p.paragraph_focus, Ordering::Relaxed);
     INSERT_TILES.store(p.insert_menu == "tiles", Ordering::Relaxed);
+    LINK_REQUIRES_MODIFIER.store(p.link_requires_modifier, Ordering::Relaxed);
     TITLE_MODE.store(title_mode_of(&p.title_size), Ordering::Relaxed);
     PAGE_WIDTH.store(page_width_of(&p.page_width), Ordering::Relaxed);
     VIM.store(p.vim, Ordering::Relaxed);
@@ -814,6 +841,25 @@ mod tests {
         p.auto_update = false;
         let back: Preferences = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
         assert!(back.usage_stats() && p.usage_stats());
+    }
+
+    #[test]
+    fn the_outline_is_shown_on_opening_when_asked_whatever_was_chosen_last() {
+        // Off, also for settings from before the switch: the last choice, else the page's own state.
+        let mut p: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!p.outline_at_open(false) && p.outline_at_open(true));
+        p.outline_pinned = Some(false);
+        assert!(!p.outline_at_open(true));
+        p.outline_pinned = Some(true);
+        assert!(p.outline_at_open(false));
+        // On, a page folded last still opens with it, and the switch is kept in the file.
+        p.outline_open = true;
+        p.outline_pinned = Some(false);
+        let back: Preferences = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+        assert!(back.outline_at_open(false) && back.outline_at_open(true));
+        // Off again, the last choice counts as before.
+        p.outline_open = false;
+        assert!(!p.outline_at_open(true));
     }
 
     /// Spell checking is off until turned on, also for settings from 0.2.4–0.2.10, which wrote

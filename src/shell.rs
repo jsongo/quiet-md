@@ -36,6 +36,8 @@ pub struct RowMenu {
     pub corner: Anchor,
     /// 下载 submenu open.
     pub sub: bool,
+    /// A folder's 更多 submenu open (never with `sub`).
+    pub more: bool,
     /// The 批量操作 menu for the checked rows.
     pub batch: bool,
     /// The "…" button it hangs from (`design::hang`), by its bounds' slot; None: a right-click, at the pointer.

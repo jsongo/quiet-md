@@ -116,11 +116,31 @@ pub fn note_faces(entries: &[Entry]) -> Vec<(usize, String, Option<String>)> {
         .map(|(f, e)| (f, e.title.clone(), e.icon.clone())).collect()
 }
 
+/// A top-level folder inherits its newest child's timestamp for sorting. It can
+/// even be newer than every visible page if that child has since been hidden.
+pub(crate) fn last_read(entries: &[Entry]) -> Option<String> {
+    entries.iter().filter(|e| e.meta.opened > 0 && e.meta.folder.is_none())
+        .max_by_key(|e| e.meta.opened).map(|e| e.id.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn entry(id: &str) -> Entry { Entry { id: id.into(), meta: Default::default(), title: String::new(), icon: None, body: "".into(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] } }
+
+    #[test]
+    fn last_read_ignores_folder_times_including_a_hidden_childs_time() {
+        let mut doc = entry("doc");
+        let mut root = entry("top:library");
+        root.meta.folder = Some("Library".into());
+        root.meta.opened = 10;
+        assert_eq!(last_read(&[doc.clone(), root.clone()]), None);
+        doc.meta.opened = 10;
+        assert_eq!(last_read(&[doc.clone(), root.clone()]).as_deref(), Some("doc"));
+        root.meta.opened = 20;
+        assert_eq!(last_read(&[doc, root]).as_deref(), Some("doc"));
+    }
 
     #[test]
     fn every_change_moves_the_generation() {

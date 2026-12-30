@@ -482,8 +482,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 .on_mouse_down(MouseButton::Left, cx.listener(move |v, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     window.focus(&v.focus, cx);
-                    v.col_sel = vec![fid];
-                    v.sel = None;
+                    v.select_header(fid, false);
                     // hung from the glyph, as a button's menu is, not the pointer
                     v.hang_popup(&format!("tb-hdr-type-{fid}"), crate::design::Align::Start, |v, pos| menus::edit_field(v, fid, pos, window, cx));
                 })))
@@ -501,8 +500,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 .on_mouse_down(MouseButton::Left, cx.listener(move |v, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     v.commit_edit(true, window, cx);
-                    if !v.col_sel.contains(&fid) { v.col_sel = vec![fid]; }
-                    v.sel = None;
+                    v.select_header(fid, true);
                     // hung from the ▾ (its right edge), not the pointer
                     v.hang_popup(&format!("tb-hdr-menu-{fid}"), crate::design::Align::End, |v, pos| v.open_popup(pos, Popup::FieldMenu(fid), cx));
                 })))
@@ -511,7 +509,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 window.focus(&v.focus, cx);
                 // a double click edits the name in place (the type's icon opens the field's settings)
                 // (the name's box keeps the focus: the press must not reach the view's own track_focus)
-                if ev.click_count >= 2 { v.drag = None; v.col_sel = vec![fid]; v.begin_rename(Rename::Field(fid), window, cx); window.prevent_default(); return; }
+                if ev.click_count >= 2 { v.drag = None; v.select_header(fid, false); v.begin_rename(Rename::Field(fid), window, cx); window.prevent_default(); return; }
                 // ⇧: every column from the last picked one to this; ⌘ (Ctrl off the Mac): this one in or out
                 if ev.modifiers.shift || crate::shortcuts::secondary(&ev.modifiers) {
                     v.sel = None;
@@ -531,17 +529,14 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 if v.col_sel.contains(&fid) {
                     v.drag = Some(Drag::ColMove { field: fid, x0: x, x, off: x - f32::from(v.body.get().origin.x) - col_left, to: None, rename: v.col_sel == [fid] });
                 } else {
-                    v.col_sel = vec![fid];
-                    v.sel = None;
-                    v.rows_sel.clear();
+                    v.select_header(fid, false);
                     v.drag = Some(Drag::ColSelect { from: fid });
                 }
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
                 v.commit_edit(true, window, cx);
-                if !v.col_sel.contains(&fid) { v.col_sel = vec![fid]; }
-                v.sel = None;
+                v.select_header(fid, true);
                 v.open_popup(ev.position, Popup::FieldMenu(fid), cx);
             }))
             .when(renaming, |d| d.child(div().absolute().inset_0().border(px(RING_W)).border_color(ring())
@@ -561,9 +556,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
         .child(div().id("tb-hdr-check").relative().flex_none().w(px(GUTTER_W)).h_full().border_r_1().border_color(line()).cursor_control()
             .child(div().absolute().left(px(CHECK_X)).top_0().bottom_0().w(px(NUM_W)).flex().items_center().justify_center().child(checkbox(all_sel)))
             .on_click(cx.listener(|v, _, _, cx| {
-                let ids: Vec<RecId> = { let st = v.state.read(cx); st.doc.base.table(v.table).map(|t| v.result.records.iter().map(|i| t.records[*i].id).collect()).unwrap_or_default() };
-                if v.rows_sel.len() == ids.len() { v.rows_sel.clear(); } else { v.rows_sel = ids.into_iter().collect(); }
-                v.sel = None;
+                v.toggle_all_rows(cx);
                 cx.notify();
             })));
     // a column's place while it is dragged: empty, the rest sliding round it
@@ -1188,6 +1181,20 @@ const EXPAND_X: f32 = CHECK_X + NUM_W;
 const EXPAND_W: f32 = 16.;
 
 impl TableView {
+    // Copy prefers rows while Delete prefers columns. Never leave both picked after a header action.
+    fn select_header(&mut self, fid: FieldId, keep_group: bool) {
+        self.sel = None;
+        self.rows_sel.clear();
+        if !keep_group || !self.col_sel.contains(&fid) { self.col_sel = vec![fid]; }
+    }
+
+    fn toggle_all_rows(&mut self, cx: &App) {
+        let ids: Vec<RecId> = { let st = self.state.read(cx); st.doc.base.table(self.table).map(|t| self.result.records.iter().map(|i| t.records[*i].id).collect()).unwrap_or_default() };
+        if self.rows_sel.len() == ids.len() { self.rows_sel.clear(); } else { self.rows_sel = ids.into_iter().collect(); }
+        self.sel = None;
+        self.col_sel.clear();
+    }
+
     /// A row in or out of the ticked ones; ⇧, everything from the last ticked row to this one.
     pub(crate) fn tick_row(&mut self, rid: RecId, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(true, window, cx);
@@ -1240,6 +1247,28 @@ mod tests {
     fn edit(view: &Entity<TableView>, cx: &mut VisualTestContext, cell: CellId) {
         cx.update(|window, cx| view.update(cx, |v, cx| v.begin_edit(cell, None, window, cx)));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn header_menu_and_all_rows_never_leave_two_selection_targets(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, "保留");
+        cx.update(|window, cx| view.update(cx, |v, cx| {
+            v.tick_row(cell.0, false, window, cx);
+            v.select_header(cell.1, true);
+            assert!(v.rows_sel.is_empty());
+            assert_eq!(v.col_sel, vec![cell.1]);
+            v.toggle_all_rows(cx);
+            assert!(v.rows_sel.contains(&cell.0));
+            assert!(v.col_sel.is_empty());
+            v.clear_cells(cx);
+            assert_eq!(v.state.read(cx).doc.base.tables[0].records[0].get(cell.1), &Value::Text("保留".into()));
+            v.select_header(cell.1, false);
+            assert!(v.rows_sel.is_empty());
+            let second = v.state.read(cx).doc.base.tables[0].fields[1].id;
+            v.col_sel.push(second);
+            v.select_header(cell.1, true);
+            assert_eq!(v.col_sel, vec![cell.1, second]);
+        }));
     }
 
     #[gpui::test]

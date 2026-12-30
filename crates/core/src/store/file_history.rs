@@ -28,7 +28,7 @@ pub struct FileChanges(std::sync::Arc<std::sync::Mutex<Journal>>, bool);
 impl FileChanges {
     /// A journal nothing writes to (no library to watch).
     pub fn none() -> Self { FileChanges(Default::default(), true) }
-    /// Attachment folders moved by this write. Open editors still hold the old absolute paths.
+    /// Files and folders moved by this write, in order. Open editors still hold the old absolute paths.
     pub fn take_assets(&self) -> Vec<(PathBuf, PathBuf)> { std::mem::take(&mut self.0.lock().unwrap().assets) }
     pub fn take(self) -> Vec<FileDelta> {
         if self.1 { return vec![]; }
@@ -102,6 +102,15 @@ impl Store {
     /// only titles and tree fields are changed, never restored from old snapshots.
     /// Everything is checked before the first file moves.
     pub fn apply_file_history(&mut self, changes: &[FileDelta], redo: bool) -> Result<()> {
+        self.apply_history_checked(changes, redo, None)
+    }
+
+    /// 整理成图库 moves the pictures out before queuing the folder undo.
+    pub fn undo_empty_gallery(&mut self, changes: &[FileDelta], id: &str) -> Result<()> {
+        self.apply_history_checked(changes, false, Some(id))
+    }
+
+    fn apply_history_checked(&mut self, changes: &[FileDelta], redo: bool, gallery: Option<&str>) -> Result<()> {
         let _lock = self.begin_write()?;
         let mut projected = self.index.clone();
         let pairs: Vec<_> = changes.iter().map(|c| (c, if redo { (&c.before, &c.after) } else { (&c.after, &c.before) })).collect();
@@ -160,6 +169,16 @@ impl Store {
             }
         }
         let depth = |index: &HashMap<String, Meta>, id: &str| { let mut n = 0; let mut p = index.get(id).and_then(|m| m.parent.clone()); while let Some(q) = p.filter(|_| n < 64) { n += 1; p = index.get(&q).and_then(|m| m.parent.clone()); } n };
+        // Pictures and other loose files aren't in the index. Sync may have
+        // added one while the worker waited for this lock.
+        if let Some(id) = gallery {
+            let dir = self.folder_dir(Some(id)).ok_or_else(|| anyhow::anyhow!("图库位置已改变，无法撤销创建"))?;
+            anyhow::ensure!(dir.fs_symlink_metadata()?.is_dir(), "图库位置已改变，无法撤销创建");
+            for item in crate::vfs::read_dir(dir)? {
+                let item = item?;
+                anyhow::ensure!(item.file_name() == ".DS_Store" && item.file_type()?.is_file(), "文件夹里有后来新增的内容，不能撤销创建");
+            }
+        }
         let result = (|| -> Result<()> {
             // What comes back, folders first; then the moves, so a page can go
             // into a folder that just came back or out of one about to go.

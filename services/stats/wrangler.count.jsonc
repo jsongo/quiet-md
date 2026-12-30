@@ -1,0 +1,14 @@
+// quiet-md-count (src/count.js): counts active copies and downloads as they arrive; README "Own counts".
+// Deploy from this directory: ./deploy-count.sh, which also makes the routes fail open.
+{
+  "name": "quiet-md-count",
+  "main": "src/count.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "download.quiet.md/latest/a/*", "zone_id": "411c824a5a3ea80fcfd2d5551529366b" },
+    { "pattern": "download.quiet.md/latest/quiet-md-*", "zone_id": "411c824a5a3ea80fcfd2d5551529366b" },
+    { "pattern": "download.quiet.md/v*", "zone_id": "411c824a5a3ea80fcfd2d5551529366b" }
+  ],
+  "d1_databases": [{ "binding": "DB", "database_name": "quiet-md-stats", "database_id": "4b58cbda-8485-4861-8962-593e202803ea" }]
+}

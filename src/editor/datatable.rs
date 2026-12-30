@@ -290,8 +290,11 @@ impl Editor {
     /// The open table belongs to the page (not a standalone file).
     pub fn table_block_open(&self) -> bool { self.datatables.open.is_some() && !self.table_file }
 
-    pub(super) fn table_el(&self) -> Option<AnyElement> {
+    pub(super) fn table_el(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let view = self.datatables.views.get(&self.datatables.open?)?.0.clone();
+        // Search and tab switches return focus to the editor. Only the full-pane
+        // table is in the dispatch tree here, so hand it the keys as boards do.
+        if self.focus.is_focused(window) { window.focus(&view.focus_handle(cx), cx); }
         Some(view.into_any_element())
     }
 

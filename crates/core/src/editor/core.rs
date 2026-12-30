@@ -1396,10 +1396,17 @@ impl Core {
 
     /// Follow a library rename in the live document and undo snapshots (#899, #921).
     pub fn follow_assets(&mut self, moves: &[(std::path::PathBuf, std::path::PathBuf)]) -> bool {
-        let moved = |src: &str| moves.iter().find_map(|(from, to)| {
-            let tail = std::path::Path::new(src).strip_prefix(from).ok()?;
-            Some(if tail.as_os_str().is_empty() { to.clone() } else { to.join(tail) }.to_string_lossy().into_owned())
-        });
+        // A folder and its 正文 can be renamed in turn: A/A.assets → B/A.assets → B/B.assets.
+        let moved = |src: &str| {
+            let src = std::path::Path::new(src);
+            let mut path: Option<std::path::PathBuf> = None;
+            for (from, to) in moves {
+                if let Ok(tail) = path.as_deref().unwrap_or(src).strip_prefix(from) {
+                    path = Some(if tail.as_os_str().is_empty() { to.clone() } else { to.join(tail) });
+                }
+            }
+            path.map(|p| p.to_string_lossy().into_owned())
+        };
         let touches = |b: &Block| {
             let mut hit = false;
             each_block(std::slice::from_ref(b), &mut |b| {
@@ -1428,22 +1435,42 @@ impl Core {
     /// the disk, so without these a picture deleted a moment ago — still one
     /// Undo away — would be taken as unused (#237).
     pub fn asset_refs(&self) -> Vec<String> {
+        fn links(text: &RichText, out: &mut Vec<String>) {
+            // A file pasted into Markdown is an ordinary relative link, including
+            // while it lives only in an undo or redo snapshot.
+            let local = |s: &str| s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) || crate::paths::is_absolute_anywhere(s);
+            for r in &text.runs {
+                if let Some(s) = &r.marks.link && (crate::paste::relative_link(s) || local(s)) { out.push(s.clone()); }
+                if let Some(button) = r.marks.inline.as_ref().and_then(Inline::button)
+                    && button.action == ButtonAction::OpenLink && local(button.src.trim()) {
+                    out.push(button.src.trim().to_owned());
+                }
+                if let Some(f) = r.marks.inline.as_ref().and_then(Inline::file) { out.push(f.src.clone()); }
+            }
+        }
+        fn header(doc: &Document, out: &mut Vec<String>) {
+            out.extend(doc.cover.as_ref().map(|c| c.src.clone()));
+            links(&doc.title, out);
+            for thread in &doc.comments { for reply in &thread.replies { links(&reply.text, out); } }
+        }
         fn take(b: &Block, out: &mut Vec<String>) {
             each_block(std::slice::from_ref(b), &mut |b| {
                 match &b.kind {
                     BlockKind::Image { src, .. } | BlockKind::File(FileBlock { src, .. }) => out.push(src.clone()),
                     BlockKind::DataTable(t) => out.push(t.src.clone()),
+                    BlockKind::Board(board) => out.extend(board.files.values().filter_map(|f| f.path.clone())),
                     _ => {}
                 }
-                out.extend(b.text.runs.iter().filter_map(|r| r.marks.inline.as_ref().and_then(Inline::file)).map(|f| f.src.clone()));
+                links(&b.text, out);
             });
         }
-        let mut out: Vec<String> = self.doc.cover.iter().map(|c| c.src.clone()).collect();
+        let mut out = vec![];
+        header(&self.doc, &mut out);
         for b in &self.doc.blocks { take(b, &mut out) }
         // a block shared by steps once
         let mut seen = HashSet::default();
         for s in self.undo.iter().chain(self.redo.iter()) {
-            out.extend(s.doc.head.cover.as_ref().map(|c| c.src.clone()));
+            header(&s.doc.head, &mut out);
             for b in &s.doc.blocks { if seen.insert(std::sync::Arc::as_ptr(b) as usize) { take(b, &mut out) } }
         }
         out
@@ -2983,14 +3010,18 @@ impl Core {
     }
 
     pub fn set_ordered_number(&mut self, id: BlockId, value: u32, continue_previous: bool) {
-        if value == 0 || self.ordered_number_options(id).is_none() { return }
-        let seq = if continue_previous {
-            let Some(path) = self.path(id) else { return };
-            let Some((list, i)) = siblings_at(&self.doc.blocks, &path) else { return };
-            if i > 0 && matches!(list[i - 1].kind, BlockKind::Ordered { .. }) { None } else { Some(value) }
-        } else { Some(value) };
+        if value == 0 { return }
+        let Some(path) = self.path(id) else { return };
+        let Some((list, i)) = siblings_at(&self.doc.blocks, &path) else { return };
+        if !matches!(list[i].kind, BlockKind::Ordered { .. }) { return }
+        let old = ordered_number(list, i);
+        let follow = continue_previous && i > 0 && matches!(list[i - 1].kind, BlockKind::Ordered { .. });
+        let new = if follow { ordered_number(list, i - 1).saturating_add(1) } else { value };
         self.checkpoint(EditKind::Other);
-        if let Some(b) = self.block_mut(id) { b.kind = BlockKind::Ordered { seq }; }
+        self.generation += 1;
+        let Some((list, i)) = container_mut(&mut self.doc.blocks, &path) else { return };
+        if old != new { follow_numbering(list, i); }
+        list[i].kind = BlockKind::Ordered { seq: (!follow).then_some(value) };
         self.break_coalescing();
     }
 
@@ -5347,6 +5378,7 @@ impl Core {
             return self.paste_text(&s);
         }
         let empty_target = self.sel.is_collapsed() && self.block_sel.is_none() && self.len_of(id) == 0;
+        if (empty_target || self.cell_sel.is_some()) && self.paste_text_grid(&s) { return }
         if !empty_target {
             // Lines of Markdown with structure in them (an AI's answer copied with its 复制 button)
             // keep it wherever they go, split around the caret as HTML's blocks are; a line or
@@ -5575,6 +5607,19 @@ fn copy_markers(blocks: &[Block]) -> HashMap<BlockId, CopyMarker> {
     let mut out = HashMap::default();
     walk(blocks, 0, &mut out);
     out
+}
+
+// Imported lists can spell out every number. Only the old consecutive run
+// follows an edit. A gap, restart or different block is a boundary.
+fn follow_numbering(list: &mut [Block], i: usize) {
+    let mut old = ordered_number(list, i);
+    for b in &mut list[i + 1..] {
+        let BlockKind::Ordered { seq } = &mut b.kind else { break };
+        let Some(next) = old.checked_add(1) else { break };
+        if seq.is_some_and(|n| n != next) { break }
+        *seq = None;
+        old = next;
+    }
 }
 
 /// Ordered list numbering: number for each Ordered block given its siblings.
@@ -6282,6 +6327,53 @@ mod tests {
         // The cover is a file of the library's assets as much as a picture is.
         let c = doc("<title cover=\".assets/c.png\">T</title><p>x</p>");
         assert_eq!(c.asset_refs(), [".assets/c.png".to_string()]);
+    }
+
+    #[test]
+    fn asset_refs_keep_embedded_board_files_after_deletion_and_undo() {
+        let mut c = doc("<title>T</title><p>board</p><p>after</p>");
+        let mut board = crate::board_model::Board::default();
+        let src = ".assets/board-image.png";
+        board.files.insert("f".into(), crate::board_model::types::FileData { id: "f".into(), mime_type: "image/png".into(),
+            path: Some(src.into()), data_url: None, created: 0, last_retrieved: None, version: None, extra: Default::default() });
+        c.doc.blocks[0].kind = BlockKind::Board(std::sync::Arc::new(board));
+        assert!(c.asset_refs().iter().any(|s| s == src));
+        c.delete_block(id(&c, 1));
+        assert!(c.asset_refs().iter().any(|s| s == src));
+        assert!(c.undo());
+        assert!(c.asset_refs().iter().any(|s| s == src));
+    }
+
+    #[test]
+    fn asset_refs_keep_local_button_targets_through_redo() {
+        let mut c = doc("<title>T</title><p>Photo</p>");
+        c.sel = Selection::caret(Pos::new(c.doc.blocks[0].id, 0));
+        let mut button = InlineButton::new(ButtonAction::OpenLink);
+        button.src = "file:///library/.assets/button%20image.png".into();
+        c.insert_button(&button).unwrap();
+        assert!(c.undo());
+        assert!(c.asset_refs().contains(&button.src), "Redo still needs the local button target");
+        assert!(c.redo());
+        assert!(c.asset_refs().contains(&button.src));
+        let remote = doc(r#"<title>T</title><p><button action="OpenLink" src="https://example.org/other.png">web</button></p>"#);
+        assert!(remote.asset_refs().is_empty());
+        let local = doc(r#"<title>T</title><p><button action="OpenLink" src=" FILE:///C:/notes/photo.png ">local</button></p>"#);
+        assert_eq!(local.asset_refs(), ["FILE:///C:/notes/photo.png"]);
+    }
+
+    #[test]
+    fn asset_refs_keep_linked_attachments_across_undo() {
+        let mut c = doc(r#"<title>T</title><p><a href="../n.assets/files/abc12/a%20b.pdf">pdf</a></p><p>x</p>"#);
+        let linked = "../n.assets/files/abc12/a%20b.pdf";
+        let mut reply = RichText::default();
+        reply.push("图", Marks { link: Some(".assets/map.png".into()), ..Default::default() });
+        c.doc.comments.push(Thread::new(String::new(), true, "A", reply));
+        assert!(c.asset_refs().iter().any(|s| s == ".assets/map.png"));
+        assert!(c.asset_refs().iter().any(|s| s == linked));
+        c.delete_block(id(&c, 1));
+        assert!(c.asset_refs().iter().any(|s| s == linked));
+        assert!(c.undo());
+        assert!(c.asset_refs().iter().any(|s| s == linked));
     }
 
     #[test]
@@ -7143,6 +7235,22 @@ mod tests {
     }
 
     #[test]
+    fn changing_an_ordered_start_reflows_consecutive_explicit_values_only() {
+        let mut c = doc(r#"<title>T</title><ol><li seq="9">A</li><li seq="10">B</li><li>C</li><li seq="12">D</li><li seq="20">E</li><li seq="21">F</li><li seq="1">G</li></ol>"#);
+        let original = xml(&c);
+        let numbers = |c: &Core| (0..c.doc.blocks.len()).map(|i| ordered_number(&c.doc.blocks, i)).collect::<Vec<_>>();
+        c.set_ordered_number(c.doc.blocks[0].id, 8, false);
+        assert_eq!(numbers(&c), [8, 9, 10, 11, 20, 21, 1]);
+        let saved = xml(&c);
+        assert_eq!(numbers(&doc(&saved)), numbers(&c));
+        assert!(c.undo());
+        assert_eq!(xml(&c), original);
+        assert!(c.redo());
+        c.set_ordered_number(c.doc.blocks[4].id, 12, true);
+        assert_eq!(numbers(&c), [8, 9, 10, 11, 12, 13, 1]);
+    }
+
+    #[test]
     fn ordered_numbering() {
         let c = doc("<title>T</title><ol><li>a</li><li>b</li></ol><p>x</p><ol><li seq=\"5\">c</li><li>d</li></ol>");
         let bl = &c.doc.blocks;
@@ -7244,6 +7352,26 @@ mod tests {
         let src = crate::docxml::parse("<title>x</title><ul><li><b>a</b><ul><li>b</li></ul></li></ul><p>c</p>").unwrap();
         c.paste_blocks(src.blocks);
         assert_eq!(c.text_of(id(&c, 1)).unwrap().text, "a\n  b\nc");
+    }
+
+    #[test]
+    fn paste_grid_into_empty_cells_preserves_neighbours_and_undo() {
+        let blank = "<title>T</title><table><tr><td></td><td></td></tr><tr><td></td><td></td></tr></table>";
+        for (s, want) in [("一\r\n二\r\n", ["一", "", "二", ""]), ("a\tb\nc\td", ["a", "b", "c", "d"])] {
+            let mut c = doc(blank);
+            c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+            let before = c.doc.clone();
+            c.paste_markdown(s);
+            let t = c.table(c.doc.blocks[0].id).unwrap();
+            assert_eq!(t.cells().map(|(_, _, cell)| cell.blocks[0].text.text.as_str()).collect::<Vec<_>>(), want);
+            assert!(c.undo());
+            assert_eq!(c.doc.blocks, before.blocks);
+        }
+        let mut c = doc("<title>T</title><table><tr><td></td></tr><tr><td>keep</td></tr></table>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        assert!(!c.paste_text_grid("one\ntwo"));
+        assert!(!c.paste_text_grid("a\tb"));
+        assert!(!c.paste_text_grid("one\ntwo\nthree"));
     }
 
     #[test]

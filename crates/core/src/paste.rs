@@ -19,10 +19,13 @@ pub fn html_to_blocks(html: &str) -> Vec<Block> {
     let mut sizes = Sizes::default();
     sized_text(&root, None, &mut sizes);
     BODY.with(|b| b.set((sizes.most(), sizes.chars())));
-    container(&root, &Ctx::default(), &mut out);
+    let mut explicit_headings = false;
+    let lark_doc = has_lark_doc(&dom.document, &mut explicit_headings);
+    let explicit_headings = lark_doc || explicit_headings;
+    container(&root, &Ctx { explicit_headings, ..Ctx::default() }, &mut out);
     join_split_tables(&mut out);
     // Markdown typed into another app's rich text still converts (inline).
-    if !has_class(&dom.document, "lark-doc") {
+    if !lark_doc {
         reparse_markdown(&mut out);
     }
     out
@@ -44,8 +47,27 @@ fn join_split_tables(out: &mut Vec<Block>) {
     out.iter_mut().for_each(|b| join_split_tables(&mut b.children));
 }
 
-fn has_class(n: &Handle, class: &str) -> bool {
-    has_own_class(n, class) || n.children.borrow().iter().any(|c| has_class(c, class))
+// A clipped selection may keep only Feishu's line classes. Detect them before
+// walking the outer wrappers, which can also promote paragraphs by font size.
+// Only a full lark-doc suppresses Markdown reparsing.
+fn has_lark_doc(n: &Handle, explicit: &mut bool) -> bool {
+    if let Some(class) = attr(n, "class") {
+        let has = |name| class.split_whitespace().any(|c| c == name);
+        if has("lark-doc") { return true }
+        if !*explicit && has("ace-line") && (class.split_whitespace().any(|c| c.starts_with("old-record-id-"))
+            || (tag(n).as_deref() == Some("li") && attr(n, "data-list").as_deref() == Some("number"))) {
+            *explicit = true;
+        }
+        // A clipped numbered selection can lose the root and record IDs.
+        // The list still identifies the surrounding body, even before the list.
+        if !*explicit && tag(n).as_deref() == Some("ol")
+            && class.split_whitespace().filter_map(|c| c.strip_prefix("list-number")).any(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            && n.children.borrow().iter().any(|li| tag(li).as_deref() == Some("li") && attr(li, "data-list").as_deref() == Some("number")) {
+            *explicit = true;
+        }
+    }
+    if !*explicit && attr(n, "data-lark-html-role").as_deref() == Some("root") { *explicit = true; }
+    n.children.borrow().iter().any(|c| has_lark_doc(c, explicit))
 }
 
 fn has_own_class(n: &Handle, class: &str) -> bool {
@@ -126,6 +148,8 @@ const BLOCK: &[&str] = &[
 
 #[derive(Clone, Default)]
 struct Ctx {
+    // Feishu uses h1–h6 for headings. A larger font alone does not change a paragraph or list item.
+    explicit_headings: bool,
     marks: Marks,
     align: Option<Align>,
     /// The font size in px the elements around set, if any.
@@ -221,15 +245,29 @@ fn all_in_code(n: &Handle) -> bool {
     walk(n, &mut code) && code
 }
 
+// Only the effective declarations identify a code editor. A later font shorthand
+// also replaces font-family, unless the earlier declaration was important.
+fn code_style<'a>(st: &'a [(String, String)], keys: &[&str]) -> Option<&'a str> {
+    let mut last = None;
+    for (k, v) in st.iter().rev() {
+        if !keys.contains(&k.as_str()) || v.is_empty() { continue }
+        if let Some((value, priority)) = v.rsplit_once('!') && priority.trim() == "important" {
+            return Some(value.trim_end())
+        }
+        last.get_or_insert(v.as_str());
+    }
+    last
+}
+
 /// The box a code editor puts its copy in: `white-space: pre` in a monospace face.
 fn editor_code(st: &[(String, String)]) -> bool {
-    st.iter().any(|(k, v)| k == "white-space" && v == "pre") && mono(st)
+    code_style(st, &["white-space"]) == Some("pre") && mono(st)
 }
 
 /// A monospace face set in `font-family` or the `font` shorthand.
 fn mono(st: &[(String, String)]) -> bool {
     const FACES: [&str; 12] = ["monospace", "menlo", "consolas", "monaco", "courier", "sf mono", "jetbrains mono", "fira code", "cascadia", "roboto mono", "source code", "ubuntu mono"];
-    st.iter().any(|(k, v)| (k == "font-family" || k == "font") && FACES.iter().any(|m| v.contains(m)))
+    code_style(st, &["font-family", "font"]).is_some_and(|v| FACES.iter().any(|m| v.contains(m)))
 }
 
 /// A `<pre>` that is code: a language, all its text in `<code>`, or set in a monospace face of
@@ -674,7 +712,7 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     container(n, &bctx, out);
                     // Big text (a styled title) reads as a heading, by how big (#607).
                     // One paragraph only: a box holding a title and its byline isn't all title.
-                    if out.len() == before + 1 && let Some(level) = heading_for_size(n, ctx.font) {
+                    if !bctx.explicit_headings && out.len() == before + 1 && let Some(level) = heading_for_size(n, ctx.font) {
                         for b in &mut out[before..] {
                             if matches!(b.kind, BlockKind::Text) && b.children.is_empty() {
                                 b.kind = BlockKind::Heading { level, seq_auto: false };
@@ -895,7 +933,10 @@ fn list(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, ordered: bool) {
         match tag(c).as_deref() {
             Some("li") => {
                 let seq = if items.is_empty() { start } else { None };
-                items.push(item(c, ctx, ordered, seq));
+                // A clipped Feishu numbered list may have lost its root wrapper.
+                if ordered && !ctx.explicit_headings && attr(c, "data-list").as_deref() == Some("number") {
+                    items.push(item(c, &Ctx { explicit_headings: true, ..ctx.clone() }, ordered, seq));
+                } else { items.push(item(c, ctx, ordered, seq)); }
             }
             // A list nested straight in a list belongs to the item before it.
             Some(t @ ("ul" | "ol")) => {
@@ -1076,21 +1117,118 @@ fn web_url(s: &str) -> Option<String> {
     (l.starts_with("http://") || l.starts_with("https://")).then_some(s)
 }
 
-/// The picture an `<img>` shows once loaded: its lazy address first, then `src` unless that's a
-/// placeholder (an inline SVG or GIF, or nothing), then the largest of `srcset`.
+/// A URL can itself contain commas (CDN transformations, signed queries). Only a
+/// trailing comma or a comma after the descriptor separates candidates.
+fn largest_image(mut set: &str, address: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut best = None;
+    let mut largest = 0.;
+    while !set.is_empty() {
+        set = set.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        let end = set.find(|c: char| c.is_ascii_whitespace()).unwrap_or(set.len());
+        let (url, rest) = set.split_at(end);
+        set = rest;
+        let descriptor = if url.ends_with(',') { "" } else {
+            let (d, tail) = rest.split_once(',').unwrap_or((rest, ""));
+            set = tail;
+            d.trim()
+        };
+        let size = if descriptor.is_empty() { 1. } else {
+            let Some(value) = descriptor.strip_suffix(['w', 'x']).and_then(|v| v.parse::<f64>().ok()) else { continue };
+            value
+        };
+        if size.is_finite() && size >= largest && size > 0.
+            && let Some(u) = address(url.trim_end_matches(',')) {
+            best = Some(u);
+            largest = size;
+        }
+    }
+    best
+}
+
+// A copied <picture> can leave the <img> empty or with a browser-only blob URL.
+// Only consider its own preceding sources, after the img's usable addresses.
+fn picture_source(n: &Handle, address: impl Fn(&str) -> Option<String> + Copy) -> Option<String> {
+    let parent = n.parent.take();
+    let picture = parent.as_ref().and_then(|w| w.upgrade());
+    n.parent.set(parent);
+    let picture = picture?;
+    if tag(&picture).as_deref() != Some("picture") { return None }
+    for child in picture.children.borrow().iter() {
+        if std::rc::Rc::ptr_eq(child, n) { break }
+        if tag(child).as_deref() != Some("source") { continue }
+        if let Some(kind) = attr(child, "type") && !kind.trim().is_empty()
+            && !matches!(kind.trim().to_ascii_lowercase().as_str(), "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/svg+xml") { continue }
+        for key in ["data-srcset", "data-lazy-srcset", "srcset"] {
+            if let Some(url) = attr(child, key).and_then(|s| largest_image(&s, address)) { return Some(url) }
+        }
+    }
+    None
+}
+
+fn inline_picture(s: &str) -> bool {
+    if !s.get(..11).is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/")) { return false }
+    let Some((_, mut data)) = s.split_once(',') else { return false };
+    // Skip escaped whitespace without allocating or decoding a full image for each candidate.
+    loop {
+        data = data.trim_start();
+        if !data.starts_with('%') { return !data.is_empty() }
+        let Some(code) = data.get(1..3).and_then(|s| u8::from_str_radix(s, 16).ok()) else { return true };
+        if !code.is_ascii_whitespace() { return true }
+        data = &data[3..];
+    }
+}
+
+// A truncated placeholder (e.g. "data:image/png;base64,...") must not
+// displace a usable alternative. Check the alphabet and padding without
+// allocating a decoded image. Keep the original src as the final fallback.
+fn inline_candidate(s: &str) -> bool {
+    if !inline_picture(s) { return false }
+    let Some((head, payload)) = s.split_once(',') else { return false };
+    if !head.rsplit(';').next().is_some_and(|t| t.eq_ignore_ascii_case("base64")) { return true }
+    let mut bytes = payload.bytes().filter(|b| !b.is_ascii_whitespace());
+    let (mut symbols, mut padding) = (0usize, 0usize);
+    while let Some(mut b) = bytes.next() {
+        if b == b'%' {
+            let mut digit = || bytes.next().and_then(|c| (c as char).to_digit(16));
+            let (Some(a), Some(z)) = (digit(), digit()) else { return false };
+            b = (a * 16 + z) as u8;
+            if b.is_ascii_whitespace() { continue }
+        }
+        match b {
+            b'=' if padding < 2 => padding += 1,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if padding == 0 => symbols += 1,
+            _ => return false,
+        }
+    }
+    symbols > 0 && symbols % 4 != 1 && (padding == 0 || (symbols + padding).is_multiple_of(4))
+}
+
+/// A browser-only blob needs a portable alternative. Never treat a
+/// lazy attribute or a responsive source as a local file.
 fn image_src(n: &Handle) -> Option<String> {
     if let Some(u) = LAZY_SRC.iter().find_map(|k| attr(n, k).and_then(|v| web_url(&v))) { return Some(u) }
     let src = attr(n, "src").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let placeholder = src.as_deref().is_none_or(|s| { let l = s.to_ascii_lowercase(); l.starts_with("data:image/svg") || l.starts_with("data:image/gif") });
-    let set = || attr(n, "srcset").or_else(|| attr(n, "data-srcset")).and_then(|v| {
-        // "a.jpg 1x, b.jpg 2x" / "a.jpg 400w, b.jpg 800w": the last is the largest.
-        v.split(',').filter_map(|c| c.split_whitespace().next().and_then(web_url)).next_back()
-    });
-    match src {
-        Some(_) if placeholder => set().or(src),
-        Some(s) => Some(web_url(&s).unwrap_or(s)),
-        None => set(),
+    if let Some(s) = &src {
+        if let Some(web) = web_url(s) { return Some(web) }
+        if s.starts_with("file://") { return src }
+        if inline_candidate(s) {
+            let head = s.split(',').next().unwrap_or_default().to_ascii_lowercase();
+            if !head.starts_with("data:image/svg") && !head.starts_with("data:image/gif") { return src }
+        }
+        if !s.contains(':') && PAGE_DIR.with(|d| d.borrow().as_ref().is_some_and(|p| !p.as_os_str().is_empty())) { return src }
     }
+    let sets = ["data-srcset", "data-lazy-srcset", "srcset"];
+    if let Some(url) = sets.iter().find_map(|k| attr(n, k).and_then(|v| largest_image(&v, web_url)))
+        .or_else(|| picture_source(n, web_url)) { return Some(url) }
+    // A report may carry the actual bytes alongside a browser-only blob.
+    // Only use inline candidates when there is no usable address above.
+    let inline = |s: &str| {
+        let s = s.trim();
+        inline_candidate(s).then(|| s.to_owned())
+    };
+    LAZY_SRC.iter().find_map(|k| attr(n, k).and_then(|v| inline(&v)))
+        .or_else(|| sets.iter().find_map(|k| attr(n, k).and_then(|v| largest_image(&v, inline))))
+        .or_else(|| picture_source(n, inline)).or(src)
 }
 
 thread_local! {
@@ -1127,10 +1265,44 @@ fn count(n: &Handle, name: &str) -> usize {
 }
 
 fn image(n: &Handle) -> Option<Block> {
-    let src = image_src(n)?;
-    let l = src.to_ascii_lowercase();
+    let mut src = image_src(n)?;
     let page = PAGE_DIR.with(|d| d.borrow().clone());
-    let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
+    let src = if inline_picture(&src) {
+        // Reports may wrap base64 at 76 columns. Never fold the payload's
+        // case or strip spaces from an SVG written out as text.
+        let comma = src.find(',')?;
+        let header = &mut src[..comma];
+        let mime = header.find(';').unwrap_or(header.len());
+        header[..mime].make_ascii_lowercase();
+        let flag = header.len().saturating_sub(";base64".len());
+        if header.get(flag..).is_some_and(|s| s.eq_ignore_ascii_case(";base64")) {
+            header[flag..].make_ascii_lowercase();
+            if src[comma+1..].bytes().any(|b| b.is_ascii_whitespace()) {
+                let mut payload = false;
+                src.retain(|c| {
+                    payload |= c == ',';
+                    !payload || !c.is_ascii_whitespace()
+                });
+            }
+            // Data URLs escape bytes, not form fields. Keep literal '+' intact.
+            if src[comma+1..].contains('%') {
+                let decoded = percent_decode(&src[comma+1..]);
+                src.truncate(comma+1);
+                src.extend(decoded.chars().filter(|c| !c.is_ascii_whitespace()));
+            }
+            // Browsers accept omitted padding. The image store uses strict base64.
+            let data = &src[comma+1..];
+            if !data.contains('=') {
+                match data.len() % 4 {
+                    2 => src.push_str("=="),
+                    3 => src.push('='),
+                    _ => {}
+                }
+            }
+        }
+        src
+    } else if web_url(&src).is_some() || (page.is_none() && src.starts_with("file:///")) {
+        // Keep escaped delimiters until the clipboard file URL is resolved once.
         src
     } else if let Some(p) = src.strip_prefix("file://") {
         percent_decode(p)
@@ -1152,6 +1324,11 @@ fn image(n: &Handle) -> Option<Block> {
 pub fn percent_decode_str(s: &str) -> String { percent_decode(s) }
 
 fn percent_decode(s: &str) -> String {
+    String::from_utf8_lossy(&percent_decode_bytes(s)).into_owned()
+}
+
+/// Binary data URLs contain arbitrary octets. Decoding as text would replace non-UTF-8 bytes.
+pub fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -1168,7 +1345,7 @@ fn percent_decode(s: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 fn width_px(n: &Handle) -> Option<f32> {
@@ -1265,7 +1442,7 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
                 }
             }
             let mut blocks = vec![];
-            container(td, &Ctx { align: align_of(td, &style(td)).or(ctx.align), ..Ctx::default() }, &mut blocks);
+            container(td, &Ctx { explicit_headings: ctx.explicit_headings, align: align_of(td, &style(td)).or(ctx.align), ..Ctx::default() }, &mut blocks);
             // Cells hold no nested tables.
             blocks.retain(|b| !matches!(b.kind, BlockKind::Table(_)));
             if blocks.is_empty() {
@@ -1290,7 +1467,7 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
     }
     let head = trs.iter().take_while(|(_, h)| *h).count();
     let header_rows = if head > 0 { head } else { usize::from(all_th.first().copied().unwrap_or(false)) };
-    let mut t = Table { col_widths: col_widths(n, &trs, ncols), header_rows, header_col: false, caption: None, rows, nowrap: vec![] };
+    let mut t = Table { markdown_widths: None, col_widths: col_widths(n, &trs, ncols), header_rows, header_col: false, caption: None, rows, nowrap: vec![] };
     t.repair();
     Some(Block::new(BlockKind::Table(t), RichText::default()))
 }
@@ -1416,11 +1593,22 @@ fn drawn_table(group: &[String]) -> Option<Vec<String>> {
 
 /// Lines of code a terminal drew without their fences: most of them look like code.
 fn looks_code(group: &[String]) -> bool {
-    const LEADS: &[&str] = &["fn ", "pub ", "let ", "use ", "impl ", "struct ", "enum ", "match ", "if ", "} else", "for ", "while ", "return", "def ", "class ", "import ", "from ", "const ", "var ", "function ", "async ", "await ", "export ", "#include", "int ", "void ", "package ", "func ", "$ ", ">>> ", "//", "# ", "SELECT ", "try", "except", "catch"];
+    const LEADS: &[&str] = &["fn ", "pub ", "let ", "use ", "impl ", "struct ", "enum ", "match ", "if ", "} else", "for ", "while ", "def ", "class ", "import ", "from ", "const ", "var ", "function ", "async ", "await ", "export ", "#include", "int ", "void ", "package ", "func ", "$ ", ">>> ", "//", "# ", "SELECT "];
     if group.len() < 2 || md_block_start(group[0].trim_start()) { return false; }
+    // A wrapped sentence can start several lines with "if", "for" or "use".
+    // Keep the keyword heuristic for indented bodies and lines with code syntax.
+    if group.last().is_some_and(|l| l.trim_end().ends_with(['.', '?', '!', '。', '？', '！']))
+        && group.iter().all(|l| indent_of(l) == indent_of(&group[0]) && l.split_whitespace().nth(1).is_some()
+            && l.chars().all(|c| c.is_alphabetic() || c.is_whitespace() || ".,?!，。？！".contains(c))) { return false }
     let code = group.iter().filter(|l| {
         let t = l.trim();
-        t.ends_with(['{', '}', ';', '[', ']']) || t.starts_with(['}', ')', ']', '@']) || LEADS.iter().any(|k| t.starts_with(k)) || t.contains(" = ") || t.contains("=>") || t.contains("::") || t.contains("();")
+        // Match whole keywords, not wrapped prose such as "trying" and "returning" (#619).
+        let keyword = ["return", "try", "except", "catch"].iter().any(|k| {
+            t.strip_prefix(k).is_some_and(|rest| !rest.starts_with(|c: char| c == '_' || c.is_alphanumeric()))
+        });
+        keyword || t.ends_with(['{', '}', ';', '[', ']']) || t.starts_with(['}', ')', ']', '@']) || LEADS.iter().any(|k| t.starts_with(k))
+            // An inline example in an explanation is not a bare code line.
+            || [" = ", "=>", "::", "();"].iter().any(|op| next_delim(t, 0, op).is_some())
     }).count();
     code * 5 >= group.len() * 3
 }
@@ -1859,6 +2047,8 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
     let mut i = 0;
     // Ordered items continue the previous item's numbering.
     let mut last_list = false;
+    // Markdown break padding is ASCII. A full-width or non-breaking space is content.
+    let padding = |c: char| if off.file { matches!(c, ' ' | '\t') } else { c.is_whitespace() };
     // Each pass adds at most one block: (blocks, line) when the pass began.
     let mut mark = (0, 0);
     loop {
@@ -1869,7 +2059,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         // Blank lines only end a block, as in CommonMark, however many in a row: an AI's answer has
         // one between every two blocks and items (a loose list, still one list), and two or three
         // after a nested list; paragraphs are set apart by their spacing, not by empty ones.
-        if line.trim().is_empty() {
+        if line.trim_matches(padding).is_empty() {
             // (a file's list after one counts again, as written; `1.` / `3)` are two lists there)
             if off.file { last_list = false; }
             i += 1;
@@ -2009,7 +2199,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             children.extend(lazy.iter().map(|l| Block::new(BlockKind::Text, md_inline(&tabs(l)))));
             children.extend(md_blocks(&sub, off, None));
             // (the picture is the item's content, not words: the item keeps none of its own)
-            let words = if sole.is_some() { "" } else { text.trim() };
+            let words = if sole.is_some() { "" } else { text.trim_matches(padding) };
             out.push(Block::new(kind, md_inline(words)).with_children(children));
             last_list = true;
             i = j;
@@ -2017,10 +2207,11 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         }
         last_list = false;
         if let Some((done, rest)) = todo_prefix(body).filter(|_| !off.todo) {
-            out.push(Block::new(BlockKind::Todo { done }, md_inline(rest.trim())));
+            out.push(Block::new(BlockKind::Todo { done }, md_inline(rest.trim_matches(padding))));
             i += 1;
             continue;
         }
+        let body = line.trim_matches(padding);
         // `＃` as typed with a Chinese input method counts too.
         let hashes = body.chars().take_while(|&c| c == '#' || c == '＃').count();
         let hlen: usize = body.chars().take(hashes).map(char::len_utf8).sum();
@@ -2029,9 +2220,9 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         let empty = body.len() == hashes && !body.contains('＃');
         if (1..=if off.file { 6 } else { 9 }).contains(&hashes) && (body[hlen..].starts_with([' ', '\t']) || empty) {
             // Its closing `#`s come after a space (CommonMark): `C#`'s and an escaped one are words.
-            let t = body[hlen..].trim();
+            let t = body[hlen..].trim_matches(padding);
             let words = t.trim_end_matches(['#', '＃']);
-            let t = if words.len() < t.len() && (words.is_empty() || words.ends_with([' ', '\t'])) { words.trim_end() } else { t };
+            let t = if words.len() < t.len() && (words.is_empty() || words.ends_with([' ', '\t'])) { words.trim_end_matches(padding) } else { t };
             out.push(Block::new(BlockKind::Heading { level: hashes as u8, seq_auto: false }, md_inline(t)));
             i += 1;
             continue;
@@ -2044,13 +2235,16 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         if quote_line(body).is_some() && !off.quote {
             let mut sub = vec![];
             while i < lines.len() {
-                let Some(r) = quote_line(lines[i].trim()) else {
+                // Strip the quote marker before parsing its children. A file's
+                // fenced code can contain meaningful trailing spaces and tabs.
+                let line = lines[i].trim_start_matches(padding);
+                let Some(r) = quote_line(if off.file { line } else { line.trim_end_matches(padding) }) else {
                     // In a file, a line going on from a quote's words without `>` is still the quote's (CommonMark's lazy line).
                     let l = lines[i];
                     let lazy = off.file && sub.last().is_some_and(|s: &&str| !s.trim().is_empty()) && !l.trim().is_empty() && list_item(l).is_none()
                         && fence(l).is_none() && !divider(l) && !l.trim_start().starts_with(['#', '|']) && indent_of(l) < 4;
                     if !lazy { break }
-                    sub.push(l.trim());
+                    sub.push(l.trim_matches(padding));
                     i += 1;
                     continue;
                 };
@@ -2077,11 +2271,11 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             continue;
         }
         // Leading spaces stay literal; so do a file's tabs (a paste's runs of them are one space).
-        let line = line.trim_end();
+        let line = line.trim_end_matches(padding);
         // A file's `\` at the end of a line, the paragraph going on under it, is the break itself, not a character
         // (CommonMark's hard break, #676): each line is a paragraph here already.
         let goes_on = |l: &&str| matches!(&md_blocks(&[*l], off, None)[..], [b] if b.kind == BlockKind::Text);
-        let line = if off.file && escaped(line.as_bytes(), line.len()) && lines.get(i + 1).is_some_and(goes_on) { line[..line.len() - 1].trim_end() } else { line };
+        let line = if off.file && escaped(lines[i].as_bytes(), lines[i].len()) && lines.get(i + 1).is_some_and(goes_on) { line[..line.len() - 1].trim_end_matches(padding) } else { line };
         out.push(Block::new(BlockKind::Text, md_inline(&if off.file { line.to_string() } else { tabs(line) })));
         i += 1;
     }
@@ -2240,6 +2434,7 @@ fn image_line(s: &str) -> Option<(&str, &str)> {
 pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let Some((a, size)) = alt.rsplit_once('|') else { return (alt, None) };
+    if escaped(alt.as_bytes(), a.len()) { return (alt, None) }
     let (w, h) = size.split_once('x').map_or((size, None), |(w, h)| (w, Some(h)));
     if !digits(w) || h.is_some_and(|h| !digits(h)) { return (alt, None) }
     (a.trim_end(), w.parse::<f32>().ok().filter(|w| *w > 0.))
@@ -2349,22 +2544,26 @@ fn quote_line(s: &str) -> Option<&str> {
 
 /// A row's cells, split at `delim` (the pipe its table is drawn with).
 fn table_cells(line: &str, delim: char) -> Vec<String> {
-    let t = line.trim();
-    let t = t.strip_prefix(delim).unwrap_or(t);
-    let t = t.strip_suffix(delim).filter(|x| !x.ends_with('\\')).unwrap_or(t);
+    // Only spaces and tabs pad cell contents. Preserve authored nonbreaking
+    // and ideographic spaces, even when they are the entire cell (#846).
+    let cell = |s: &str| s.trim_matches([' ', '\t']).to_owned();
+    let t = line.trim_start().strip_prefix(delim).unwrap_or(line);
+    let t = t.trim_end().strip_suffix(delim).filter(|x| !x.ends_with('\\')).unwrap_or(t);
     let mut cells = vec![];
     let mut cur = String::new();
     let mut chars = t.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if chars.peek() == Some(&'|') || chars.peek() == Some(&'\u{ff5c}') => {
+            // Only unquote this table's separator. A backslash before the
+            // other pipe belongs to the cell, including inside code spans.
+            '\\' if chars.peek() == Some(&delim) => {
                 cur.push(chars.next().unwrap());
             }
-            c if c == delim => cells.push(std::mem::take(&mut cur).trim().to_string()),
+            c if c == delim => { cells.push(cell(&cur)); cur.clear(); }
             _ => cur.push(c),
         }
     }
-    cells.push(cur.trim().to_string());
+    cells.push(cell(&cur));
     cells
 }
 
@@ -2380,7 +2579,7 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     }
     let seps = table_cells(sep, delim);
     let ok = |c: &String| {
-        let c = c.trim_matches([':', '\u{ff1a}']);
+        let c = c.trim().trim_matches([':', '\u{ff1a}']);
         !c.is_empty() && c.chars().all(|x| x == '-' || x == '\u{ff0d}')
     };
     if !seps.iter().all(ok) || !sep.contains(['-', '\u{ff0d}']) {
@@ -2393,6 +2592,7 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     }
     let aligns: Vec<Align> = seps
         .iter()
+        .map(|c| c.trim())
         .map(|c| match (c.starts_with([':', '\u{ff1a}']), c.ends_with([':', '\u{ff1a}'])) {
             (true, true) => Align::Center,
             (false, true) => Align::Right,
@@ -2422,7 +2622,7 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
         })
         .collect();
     let col_widths = pipe_table_widths(&rows, ncols);
-    let mut t = Table { col_widths, header_rows: 1, header_col: false, caption: None, rows, nowrap: vec![] };
+    let mut t = Table { markdown_widths: Some(col_widths.as_slice().into()), col_widths, header_rows: 1, header_col: false, caption: None, rows, nowrap: vec![] };
     t.repair();
     Some((Block::new(BlockKind::Table(t), RichText::default()), n))
 }
@@ -2447,6 +2647,12 @@ fn cell_blocks(raw: &str) -> Vec<Block> {
     while let Some(c) = raw[i..].chars().next() {
         let rest = &raw[i..];
         if c == '\\' && rest[1..].chars().next().is_some_and(|n| n.is_ascii_punctuation()) { i += 2; continue; }
+        // Link destinations can contain literal <br> or backticks. Treat the link as
+        // one token, as md_inline does, before looking for the next cell line (#967).
+        if c == '[' && let Some((_, _, used)) = link_at(rest) {
+            i += used;
+            continue;
+        }
         if c == '`' {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
             i += find_run(&rest[n..], &rest[..n], b'`').map_or(n, |end| 2 * n + end);
@@ -2510,38 +2716,46 @@ fn has_equation(blocks: &[Block]) -> bool {
 /// Cells copied from a spreadsheet: rows on lines, cells split by tabs, a cell with a line break or
 /// a quote in `"…"` (`""` a quote), as Excel and WPS write them. At least two columns.
 pub fn tsv_table(text: &str) -> Option<Block> {
+    if !text.contains('\t') { return None }
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    if !text.contains('\t') {
-        return None;
-    }
+    let (rows, cols) = spreadsheet_rows(&text)?;
+    (cols >= 2).then(|| spreadsheet_table(rows, cols))
+}
+
+/// Already in a table, one column is meaningful too. Only interpret quotes
+/// without column separators when the clipboard actually escaped a field.
+pub(super) fn spreadsheet_rows(text: &str) -> Option<(Vec<Vec<String>>, usize)> {
+    if !text.contains('\t') && !text.contains('"') { return None }
+    let terminated = text.ends_with('\n');
+    let text = text.strip_suffix('\n').unwrap_or(text);
     let (mut rows, mut row, mut cell) = (vec![], vec![], String::new());
     let mut chars = text.chars().peekable();
-    let mut start = true;
+    let mut escaped = false;
     while let Some(c) = chars.next() {
         match c {
-            '"' if start => {
-                // A quoted cell, up to its closing quote.
-                while let Some(c) = chars.next() {
-                    match c {
-                        '"' if chars.peek() == Some(&'"') => { chars.next(); cell.push('"'); }
-                        '"' => break,
-                        c => cell.push(c),
+            '"' if cell.is_empty() => {
+                loop {
+                    match chars.next()? {
+                        '"' if chars.peek() == Some(&'"') => { chars.next(); cell.push('"'); escaped = true; }
+                        '"' if matches!(chars.peek(), None | Some('\t' | '\n')) => break,
+                        '"' => return None,
+                        c => { escaped |= matches!(c, '\n' | '\t'); cell.push(c); }
                     }
                 }
-                start = false;
             }
-            '\t' => { row.push(std::mem::take(&mut cell)); start = true; }
-            '\n' => { row.push(std::mem::take(&mut cell)); rows.push(std::mem::take(&mut row)); start = true; }
-            c => { cell.push(c); start = false; }
+            '\t' => row.push(std::mem::take(&mut cell)),
+            '\n' => { row.push(std::mem::take(&mut cell)); rows.push(std::mem::take(&mut row)); }
+            c => cell.push(c),
         }
     }
     row.push(cell);
     rows.push(row);
-    let ncols = rows.iter().map(Vec::len).max()?;
-    if ncols < 2 {
-        return None;
-    }
+    let cols = rows.iter().map(Vec::len).max()?;
+    if cols == 1 && !(escaped && (terminated || rows.len() > 1)) { return None }
+    Some((rows, cols))
+}
+
+pub(super) fn spreadsheet_table(rows: Vec<Vec<String>>, ncols: usize) -> Block {
     let rows: Vec<Vec<TableCell>> = rows
         .into_iter()
         .map(|r| (0..ncols).map(|c| {
@@ -2550,9 +2764,9 @@ pub fn tsv_table(text: &str) -> Option<Block> {
         }).collect())
         .collect();
     let col_widths = pipe_table_widths(&rows, ncols);
-    let mut t = Table { col_widths, header_rows: 0, header_col: false, caption: None, rows, nowrap: vec![] };
+    let mut t = Table { markdown_widths: Some(col_widths.as_slice().into()), col_widths, header_rows: 0, header_col: false, caption: None, rows, nowrap: vec![] };
     t.repair();
-    Some(Block::new(BlockKind::Table(t), RichText::default()))
+    Block::new(BlockKind::Table(t), RichText::default())
 }
 
 /// Initial Markdown widths; saved DocxXML widths and manual resizing stay intact.
@@ -2696,7 +2910,7 @@ pub fn md_inline(s: &str) -> RichText {
             let delim = &rest[..n];
             if let Some(end) = find_run(&rest[n..], delim, b'`') {
                 let inner = &rest[n..n + end];
-                let inner = if inner.len() > 2 && inner.starts_with(' ') && inner.ends_with(' ') { &inner[1..inner.len() - 1] } else { inner };
+                let inner = if inner.starts_with(' ') && inner.ends_with(' ') && !inner.trim_matches(' ').is_empty() { &inner[1..inner.len() - 1] } else { inner };
                 if !inner.is_empty() {
                     flush(&mut plain, &mut out);
                     out.push(inner, Marks { code: true, ..Marks::default() });
@@ -3148,6 +3362,98 @@ mod tests {
         assert_eq!((cell_text(t, 0, 1), cell_text(t, 1, 1)), ("常用中间件".into(), "12".into()));
     }
 
+    #[test]
+    fn clipboard_image_data_decodes_once_and_restores_missing_padding() {
+        for (src, expected) in [
+            ("DATA:IMAGE/PNG;BASE64,%2B%0A%2F8%3D", "data:image/png;base64,+/8="),
+            ("data:image/png;base64,%2&#10;B%2F8%3D", "data:image/png;base64,+/8="),
+            ("data:image/png;base64,+/8", "data:image/png;base64,+/8="),
+            ("data:image/png;base64,YQ", "data:image/png;base64,YQ=="),
+            ("data:image/png;base64,%252BYQ==", "data:image/png;base64,%2BYQ=="),
+            ("data:image/svg+xml,%3Csvg%3E", "data:image/svg+xml,%3Csvg%3E"),
+            ("https://cdn/a%2Bb.png", "https://cdn/a%2Bb.png"),
+        ] {
+            let blocks = html_to_blocks(&format!(r#"<img src="{src}">"#));
+            assert!(matches!(&blocks[0].kind, super::BlockKind::Image { src, .. } if src == expected), "{src}");
+        }
+    }
+
+    #[test]
+    fn clipboard_report_recovers_portable_sources_for_browser_blobs() {
+        let html = concat!(
+            r#"<figure><img src="blob:https://x/1" data-original="data:image/png;base64,iVBORw0KGgo="><figcaption>One</figcaption></figure>"#,
+            r#"<img src="blob:https://x/2" srcset="" data-srcset="//cdn.example.com/a.png 1x, //cdn.example.com/b.png 2x">"#,
+            r#"<picture><source srcset="https://example.org/src.png"><img src="blob:https://x/3"></picture>"#,
+            r#"<picture><source srcset="https://example.org/other.png"><img src="https://example.org/keep.png"></picture>"#,
+            r#"<figure><picture><source srcset="data:image/png;base64,YQ== 2x"><img src="blob:x"></picture><figcaption>Five</figcaption></figure>"#,
+            r#"<img src="blob:https://x/4"><img src="blob:https://x/5" data-original="data:text/plain,abc">"#,
+        );
+        let images = html_to_blocks(html).into_iter().filter_map(|b| match b.kind {
+            super::BlockKind::Image { src, caption, .. } => Some((src, caption)), _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(images.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), [
+            "data:image/png;base64,iVBORw0KGgo=", "https://cdn.example.com/b.png",
+            "https://example.org/src.png", "https://example.org/keep.png", "data:image/png;base64,YQ==",
+        ]);
+        assert_eq!(images[0].1.as_deref(), Some("One"));
+        assert_eq!(images[4].1.as_deref(), Some("Five"));
+    }
+
+    #[test]
+    fn inline_images_accept_wrapped_base64_without_changing_case_sensitive_data() {
+        let html = concat!(
+            r#"<img src="DATA:IMAGE/PNG;BASE64,YW&#13;&#10; Jj&#9;ZA==">"#,
+            r#"<img src="data:image/svg+xml;BASE64,PHN2 Zy8+">"#,
+            r#"<img src="DATA:IMAGE/SVG+XML;utf8,%3Csvg viewBox='0 0 1 2'/%3E">"#,
+            r#"<img src="https://example.com/Foo.png?Key=VaLue">"#,
+        );
+        let urls: Vec<_> = html_to_blocks(html).into_iter().filter_map(|b| match b.kind {
+            super::BlockKind::Image { src, .. } => Some(src), _ => None,
+        }).collect();
+        assert_eq!(urls, ["data:image/png;base64,YWJjZA==", "data:image/svg+xml;base64,PHN2Zy8+",
+            "data:image/svg+xml;utf8,%3Csvg viewBox='0 0 1 2'/%3E", "https://example.com/Foo.png?Key=VaLue"]);
+    }
+
+    #[test]
+    fn invalid_report_placeholders_yield_to_real_pictures() {
+        let html = concat!(
+            r#"<img src="data:image/png;base64,..." srcset="data:image/png;base64,YQ== 1x">"#,
+            r#"<img src="blob:x" data-src="data:image/png;base64,Y" data-original="data:image/png;base64,Yg">"#,
+            r#"<picture><source srcset="data:image/png;base64,Y=Q= 2x, data:image/png;base64,Yw== 1x"><img src="blob:y"></picture>"#,
+            r#"<img src="DATA:IMAGE/PNG;BASE64,%2&#10;B%2F8%3D" srcset="//cdn/alternative 1x">"#,
+            r#"<img src="data:image/png;base64,%2E%2E%2E" srcset="//cdn/fallback 1x">"#,
+        );
+        let urls: Vec<_> = html_to_blocks(html).into_iter().filter_map(|b| match b.kind {
+            super::BlockKind::Image { src, .. } => Some(src), _ => None,
+        }).collect();
+        assert_eq!(urls, ["data:image/png;base64,YQ==", "data:image/png;base64,Yg==", "data:image/png;base64,Yw==",
+            "data:image/png;base64,+/8=", "https://cdn/fallback"]);
+    }
+
+    #[test]
+    fn clipboard_inline_responsive_images_are_last_resorts() {
+        let html = concat!(
+            r#"<picture><source srcset="data:image/png;base64,YQ== 2x"><img src="blob:one"></picture>"#,
+            r#"<img srcset="data:image/jpeg;base64,Yg== 1x, data:image/png;base64,Yw== 2x">"#,
+            r#"<img src="https://cdn/d" data-original="data:image/gif;base64,ZA==">"#,
+            r#"<img src="blob:e" srcset="data:image/gif;base64,ZQ== 3x, //cdn/e 1x">"#,
+            r#"<img src="blob:f" data-src="data:text/plain,test" data-lazy-srcset="file:///tmp/foo.png">"#,
+        );
+        let urls: Vec<_> = html_to_blocks(html).into_iter().filter_map(|b| match b.kind {
+            super::BlockKind::Image { src, .. } => Some(src), _ => None,
+        }).collect();
+        assert_eq!(urls, ["data:image/png;base64,YQ==", "data:image/png;base64,Yw==", "https://cdn/d", "https://cdn/e"]);
+    }
+
+    #[test]
+    fn report_images_do_not_promote_native_paths_or_file_alternatives() {
+        let images = html_to_blocks(r#"<img src="C:\Photos\local.png"><img src="/Users/me/photo.png">
+            <img src="blob:x" data-original="file:///tmp/local.png">
+            <img src="file:///C:/Photos/a%20b%23%2520.png?lastModify=1">"#);
+        assert_eq!(images.len(), 1);
+        assert!(matches!(&images[0].kind, super::BlockKind::Image { src, .. } if src == "file:///C:/Photos/a%20b%23%2520.png?lastModify=1"));
+    }
+
     /// #607: copied from a lazy-loading page, the pictures not yet scrolled to carry a placeholder in
     /// `src` and the picture in a data- attribute (公众号 `data-src`, 知乎 `data-actualsrc` /
     /// `data-original`), or only a `srcset`.
@@ -3257,6 +3563,78 @@ mod tests {
              <div class=\"callout-block\" style=\"background-color:rgb(255,245,235);border-color:rgb(254,212,164);\"><div>c</div></div></div></div>");
         assert!(x.contains("<checkbox done=\"true\">t</checkbox>"), "{x}");
         assert!(x.contains("<callout emoji=\"🌰\" background-color=\"light-orange\" border-color=\"orange\">"), "{x}");
+    }
+
+    #[test]
+    fn feishu_numbered_body_keeps_its_role_despite_large_text() {
+        let list = r#"<ol><li><h3>项目进展</h3></li><li><div style="font-size:20px">有序正文</div></li></ol>"#;
+        let body = r#"<p style="font-size:20px">普通正文</p><p style="font-size:14px">这是一段较长的说明用于模拟飞书文档中占正文多数的默认字号</p>"#;
+        for marker in [r#"class="lark-doc""#, r#"data-lark-html-role="root""#] {
+            let x = xml(&format!("<div {marker}>{list}{body}</div>"));
+            assert!(x.contains(r#"<h3 seq="auto">项目进展</h3>"#), "{x}");
+            assert!(x.contains("<li>有序正文</li>") && x.contains("<p>普通正文</p>"), "{x}");
+        }
+        let wrapped = xml(r#"<div><div data-lark-html-role="root"><p style="font-size:28px">普通正文</p></div></div>"#);
+        assert!(wrapped.contains("<p>普通正文</p>"), "{wrapped}");
+        let x = xml(r#"<ol><li data-list="number"><div style="font-size:24px">编号</div></li></ol>"#);
+        assert!(x.contains("<li>编号</li>") && !x.contains("<h"), "{x}");
+        // Generic web pages still infer headings from large text (#607).
+        assert!(xml(body).contains("<h2>普通正文</h2>"));
+    }
+
+    #[test]
+    fn feishu_clipped_numbered_selection_keeps_sibling_paragraphs() {
+        let other = xml(r#"<div class="ace-line" style="font-size:24px">大标题</div><div style="font-size:14px">较长的正文用于模拟非飞书的普通网页。</div>"#);
+        assert!(other.contains("<h2>大标题</h2>"), "{other}");
+        let x = xml(r#"<ol class="list-number1"><li class="ace-line old-record-id-A" data-list="number"><div>编号</div></li></ol>
+            <div class="ace-line old-record-id-B" style="font-size:24px">普通正文</div>
+            <div class="ace-line old-record-id-C" style="font-size:14px">其余普通正文用于模拟默认字号占大多数的情况。</div>
+            <h2>实际标题</h2>"#);
+        assert!(x.contains("<li>编号</li>") && x.contains("<p>普通正文</p>") && x.contains("<h2>实际标题</h2>"), "{x}");
+    }
+
+    #[test]
+    fn feishu_numbered_lines_without_record_ids_keep_sibling_roles() {
+        let x = xml(r#"<div style="font-size:24px">前言</div>
+            <ol><li class="ace-line" data-list="number"><h3>进展</h3></li>
+            <li class="ace-line" data-list="number"><div>编号正文</div></li></ol>
+            <div style="font-size:24px">后记</div>
+            <div style="font-size:14px">这段普通正文占大多数字符，以便在缺少飞书标记时触发字号推断。</div>"#);
+        for expected in ["<p>前言</p>", r#"<h3 seq="auto">进展</h3>"#, "<li>编号正文</li>", "<p>后记</p>"] {
+            assert!(x.contains(expected), "{x}");
+        }
+    }
+
+    #[test]
+    fn feishu_numbered_clip_keeps_coloured_body_and_explicit_heading_across_units() {
+        // select.html's list-numberN and data-list pair, without the outer div
+        // and per-record classes. All five sizes describe 24px on a 16px page.
+        for size in ["24px", "18pt", "1.5em", "150%", "1.5rem"] {
+            let x = xml(&format!(r#"<div style="font-size:16px">
+                <p><span style="font-size:{size};color:rgb(0 128 128)">前言</span></p>
+                <ol class="list-number2"><li data-list="number"><h3>第三层</h3></li>
+                <li data-list="number"><div style="font-size:{size}"><span style="color:rgb(255 0 102)">编号正文</span></div></li></ol>
+                <p style="font-size:{size}">后记</p><p>这是一段较长的普通正文用于确定默认字号，前后段落都应保留。</p>
+                </div>"#));
+            for expected in [r##"<p><span text-color="#008080">前言</span></p>"##, r#"<h3 seq="auto">第三层</h3>"#,
+                r##"<li><span text-color="#ff0066">编号正文</span></li>"##, "<p>后记</p>"] {
+                assert!(x.contains(expected), "{size}: {x}");
+            }
+        }
+        // An ordinary site's list class alone must not turn off size inference.
+        let other = xml(r#"<ol class="list-number2"><li>项目</li></ol><p style="font-size:18pt">标题</p><p>一段较长的网页正文用于确定字号。</p>"#);
+        assert!(other.contains("<h2>标题</h2>"), "{other}");
+    }
+
+    #[test]
+    fn feishu_numbered_table_cell_keeps_large_body_as_text() {
+        let blocks = html_to_blocks(r#"<div class="lark-doc"><table><tr>
+            <td><ol><li><div style="font-size:28px">编号正文</div></li></ol></td>
+            <td><p style="font-size:24px">普通正文</p><p>较长的说明用于确定默认字号，表格内也不应按字号提升标题。</p></td>
+            </tr></table></div>"#);
+        let t = table_of(&blocks).unwrap();
+        assert!(matches!(t.rows[0][0].blocks[0].kind, super::BlockKind::Ordered { .. }));
+        assert!(matches!(t.rows[0][1].blocks[0].kind, super::BlockKind::Text));
     }
 
     #[test]
@@ -3649,6 +4027,21 @@ mod tests {
     }
 
     #[test]
+    fn cell_attachments_keep_markup_inside_links() {
+        let raw = "![map](./a<br>b.png)<br>[one](./x`1.pdf)<br>[two](./y`2.pdf)<br>[doc](./hello<br>world.pdf)<br>[x] done";
+        let blocks = super::cell_blocks(raw);
+        assert_eq!(blocks.len(), 5, "{blocks:?}");
+        assert!(matches!(&blocks[0].kind, crate::model::BlockKind::Image { src, .. } if src == "./a<br>b.png"));
+        for (block, href) in blocks[1..4].iter().zip(["./x`1.pdf", "./y`2.pdf", "./hello<br>world.pdf"]) {
+            assert_eq!(block.text.runs[0].marks.link.as_deref(), Some(href));
+        }
+        assert!(matches!(blocks[4].kind, crate::model::BlockKind::Todo { done: true }));
+        let other = super::cell_blocks("[x] item<br>[invalid](two words<br>next");
+        assert_eq!(other.len(), 3);
+        assert_eq!(other[2].text.text, "next");
+    }
+
+    #[test]
     fn fullwidth_pipe_inside_ascii_table_cell_is_text() {
         // #882: an ASCII table's cell keeps a fullwidth `｜` as text, bold spanning it intact,
         // and the cells after it stay in their columns.
@@ -3753,6 +4146,47 @@ mod code_paste_tests {
         assert_eq!(html("<p><code>inline</code> 正文</p>"), [false]);
         // White space kept, but not in a monospace face (a chat app's message).
         assert_eq!(html("<div style=\"white-space: pre\">一\n二</div>"), [false]);
+    }
+
+    #[test]
+    fn overridden_pre_whitespace_does_not_make_web_prose_a_code_block() {
+        let paste = |ws: &str| super::html_to_blocks(&format!("<div style='font-family:monospace;{ws}'>Keep this text</div>"));
+        for ws in ["white-space:pre-wrap", "white-space:pre; white-space:pre-wrap", "white-space:pre-wrap!important; white-space:pre"] {
+            let blocks = paste(ws);
+            assert_eq!(kinds(&blocks), [false], "{ws}");
+            assert_eq!(blocks[0].text.text, "Keep this text");
+        }
+        assert_eq!(kinds(&paste("white-space:pre-wrap; white-space:pre")), [true]);
+        assert_eq!(kinds(&paste("white-space:pre ! important; white-space:pre-wrap")), [true]);
+        assert_eq!(kinds(&paste("white-space:pre; font: 14px Arial")), [false]);
+        assert_eq!(kinds(&paste("white-space:pre; font-family: Arial !important; font-family: Menlo")), [false]);
+        assert_eq!(kinds(&paste("white-space:pre; font:14px Arial; font-family:Menlo")), [true]);
+    }
+
+    #[test]
+    fn terminal_inline_code_examples_do_not_fence_the_explanation() {
+        let text = "• Compare `foo = bar` with\n  the ``a::b`` example.";
+        let md = super::terminal_text(text).unwrap();
+        assert_eq!(md, "Compare `foo = bar` with the ``a::b`` example.");
+        let blocks = super::markdown_to_blocks(&md, super::Off::default());
+        assert_eq!(kinds(&blocks), [false]);
+        assert_eq!(blocks[0].text.text, "Compare foo = bar with the a::b example.");
+        assert_eq!(blocks[0].text.runs.iter().filter(|r| r.marks.code).count(), 2);
+        let code = "• name = `value`\n  log();";
+        assert_eq!(super::terminal_text(code).unwrap(), "```\nname = `value`\nlog();\n```");
+    }
+
+    #[test]
+    fn terminal_prose_with_keyword_prefixes_stays_text() {
+        use super::terminal_text as t;
+        let prose = "• trying to avoid\n  catching colds while\n  returning home";
+        assert_eq!(t(prose).unwrap(), "trying to avoid catching colds while returning home");
+        let wrapped = "• if you need help,\n  use the example\n  from the guide.";
+        assert_eq!(t(wrapped).unwrap(), "if you need help, use the example from the guide.");
+        let imports = "• from os import path\n  import sys";
+        assert_eq!(t(imports).unwrap(), "```\nfrom os import path\nimport sys\n```");
+        let code = "• try:\n      return result\n  except Exception:\n      return None";
+        assert_eq!(t(code).unwrap(), "```\ntry:\n    return result\nexcept Exception:\n    return None\n```");
     }
 
     #[test]

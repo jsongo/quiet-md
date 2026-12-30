@@ -1,0 +1,2 @@
+<!-- 本项目绘制 (project artwork, MIT): a five-pointed star, filled, its corners softened by a round-joined stroke; the update card's 已 Star. Drawn on the Nucleo UI Outline 18 grid (docs/ICONS.md). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M9.00 2.00L11.12 6.34L15.90 7.01L12.42 10.36L13.26 15.12L9.00 12.85L4.74 15.12L5.58 10.36L2.10 7.01L6.88 6.34Z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"></path></svg>

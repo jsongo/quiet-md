@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for Codex's thread side panel, for working on the panel in a browser (development only;
 // it listens on 127.0.0.1). It runs `quiet mcp --app` over stdio as Codex would, reads ui://quiet/panel
-// and frames it the way an MCP Apps host does (a sandboxed srcdoc iframe), then plays the host's part:
+// and frames it the way an MCP Apps host does (a sandboxed srcdoc iframe, under a policy as strict as
+// Codex's: no blob: pictures, nothing but this computer's servers), then plays the host's part:
 // ui/initialize, ui/message into a stand-in composer, ui/update-model-context into a context box,
 // tools/call forwarded to the server, tool-input / tool-result to show a document.
 //
@@ -125,7 +126,7 @@ window.addEventListener('message', async (ev) => {
       if (m.id !== undefined) { const r = await fetch('/rpc', { method: 'POST', body: JSON.stringify({ method: m.method, params: p }) }).then((r) => r.json()); reply(r.error ? { error: r.error } : { result: r.result }) }
   }
 })
-fetch('/page').then((r) => r.text()).then((html) => { f.srcdoc = html })
+fetch('/page').then((r) => r.text()).then((html) => { f.srcdoc = html.replace('<head>', '<head><meta http-equiv="Content-Security-Policy" content="' + "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' http://127.0.0.1:*; style-src 'unsafe-inline' http://127.0.0.1:*; img-src 'self' data: http://127.0.0.1:*; font-src data: http://127.0.0.1:*; connect-src http://127.0.0.1:*" + '">') })
 </script>`
 
 const body = async (req) => { let b = ''; for await (const c of req) b += c; return b }

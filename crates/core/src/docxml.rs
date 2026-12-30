@@ -791,7 +791,7 @@ fn parse_table(e: &Element) -> Table {
             }
         }
     }
-    let mut t = Table { col_widths, header_rows, header_col, caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string), rows, nowrap };
+    let mut t = Table { markdown_widths: None, col_widths, header_rows, header_col, caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string), rows, nowrap };
     t.repair();
     t
 }
@@ -1809,6 +1809,24 @@ mod tests {
         let BlockKind::Table(t3) = &blank.blocks[0].kind else { panic!() };
         assert_eq!(t3.caption, None);
         assert!(!serialize(&blank).contains("caption="));
+    }
+
+    #[test]
+    fn image_alignment_survives_quiet_file_reopen() {
+        let dir = crate::vfs::TestDir::new("quiet-image-alignment");
+        let page = dir.join("page.xml");
+        let mut doc = parse(r#"<title>T</title><img path="a.png" caption="说明" width-ratio="0.5"/><img path="b.png" align="right"/>"#).unwrap();
+        assert_eq!(doc.blocks[0].align, Align::Center);
+        for side in [Align::Left, Align::Right, Align::Center] {
+            doc.blocks[0].align = side;
+            let saved = serialize(&doc);
+            crate::vfs::write(&page, &saved).unwrap();
+            doc = parse(&crate::vfs::read_to_string(&page).unwrap()).unwrap();
+            assert_eq!(doc.blocks[0].align, side);
+            assert_eq!(doc.blocks[1].align, Align::Right);
+            assert!(matches!(&doc.blocks[0].kind, BlockKind::Image { caption: Some(c), share: Some(r), .. } if c == "说明" && *r == 0.5));
+            assert_eq!(serialize(&doc), saved);
+        }
     }
 
     #[test]

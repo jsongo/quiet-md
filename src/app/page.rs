@@ -15,6 +15,9 @@ impl Workspace {
     pub fn set_mode(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.mode_menu = false;
         cx.notify();
+        // Window shortcuts also reach settings (with a parked editor) and version previews.
+        // Neither shows the live page whose reading preference would be changed.
+        if self.view != crate::shell::View::Doc || self.previewing(cx) { return }
         let Some(id) = self.current.clone() else { return };
         // A PDF is only read, and offers no editing (#715).
         if !reading && self.entries.iter().any(|e| e.id == id && e.meta.pdf()) { return }
@@ -24,6 +27,11 @@ impl Workspace {
         if !reading && crate::lock_ui::refuse(&self.store, &id, self.window, cx) { return }
         if self.reading() == reading {
             return;
+        }
+        // Ctrl+Alt+V bypasses the editor action guard. Never flush the primary
+        // caret's temporary preedit along with an earlier unsaved change.
+        if reading && let Some(ed) = &self.editor {
+            ed.update(cx, |e, cx| if e.restore_multi_ime() { cx.notify(); });
         }
         // The snapshot reading mode keeps must be what is on disk.
         if !self.save_before(cx, move |w, window, cx| w.set_mode(reading, window, cx)) {
@@ -35,7 +43,7 @@ impl Workspace {
         let _ = self.store.update_meta(&id, |m| m.reading = reading);
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| { let locked = e.locked; e.set_read_only(reading || locked, cx) });
-            { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+            if !self.search_open { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         self.show_toast_kind(ToastKind::Info, if reading { crate::l10n::text("已切换为阅读模式") } else { crate::l10n::text("已切换为编辑模式") }, cx);
     }
@@ -187,7 +195,7 @@ impl Workspace {
         if !self.doc_menu { return vec![]; }
         let Some(id) = self.current.clone() else { return vec![] };
         let entry = self.entries.iter().find(|e| e.id == id);
-        let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.pdf_file.is_some() { Page::Pdf } else if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
+        let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.pdf_file.is_some() { Page::Pdf } else if e.code_file.is_some() { Page::Code } else if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
         let shown = Shown {
             title: entry.map(|e| crate::l10n::display_title(&e.title).to_string()).unwrap_or_default().into(),
             pinned: entry.is_some_and(|e| e.meta.pinned),
@@ -195,6 +203,7 @@ impl Workspace {
             refs_shown: !entry.is_some_and(|e| e.meta.refs_hidden),
             read_only_file: entry.is_some_and(|e| e.meta.read_only_file()),
             takes_children: self.takes_children(&id),
+            no_comments: self.editor.as_ref().is_some_and(|e| e.read(cx).no_comments),
             reading: self.reading(),
             on_top: self.on_top,
             focus: self.focus_mode.switch(),
@@ -259,8 +268,8 @@ impl Workspace {
                 }
             }
             Act::CopyPath { id, rel } => { self.close_doc_menu(cx); crate::copy_path::copy(&id, rel, window, cx); }
-            Act::Print(id) => { self.close_menus(); let d = self.page_now(&id, cx); crate::export::print(d, window, cx) }
-            Act::Pdf(id) => { self.close_menus(); cx.notify(); let d = self.page_now(&id, cx); crate::export::pdf(d, window, cx) }
+            Act::Print(id) => { self.close_menus(); let d = self.print_page_now(&id, cx); crate::export::print(d, window, cx) }
+            Act::Pdf(id) => { self.close_menus(); cx.notify(); let d = self.print_page_now(&id, cx); crate::export::pdf(d, window, cx) }
             Act::ExportMd(id) => self.open_export_md(&id, window, cx),
             Act::BoardFiles(scene) => self.board_files(scene, window, cx),
             Act::IndentAll => {

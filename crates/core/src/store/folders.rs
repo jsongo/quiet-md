@@ -153,8 +153,8 @@ impl Store {
             copies.push((id.to_string(), new.clone()));
             return Ok(new);
         }
-        // a PDF: its file, as it is
-        if m.pdf() && !self.flat {
+        // a PDF, code: its file, as it is
+        if m.raw() && !self.flat {
             let own = title.map_or_else(|| stem_of(base_name(&m.rel)).to_string(), str::to_string);
             let new = self.copy_file_in(id, &own, parent)?;
             copies.push((id.to_string(), new.clone()));

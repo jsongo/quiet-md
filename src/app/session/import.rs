@@ -297,7 +297,7 @@ impl Workspace {
         }).detach();
     }
 
-    /// 设置 › 关于 › 导入最新的开始指南: this build's guides as a new folder at the top of the
+    /// 设置 › 通用 › 开始指南: this build's guides as a new folder at the top of the
     /// default top-level folder (the one the first launch put them in, `default_folder`), named
     /// for the interface language and numbered when taken; written off the window's thread
     /// on its own store as `import_siyuan` does, then shown in the sidebar with its first page

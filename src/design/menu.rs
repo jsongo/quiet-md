@@ -123,6 +123,7 @@ thread_local! {
     /// The window's height, as last laid out (`set_viewport`): `hang` and `room` are asked where no
     /// window is at hand (a click handler, a state change).
     static VIEWPORT: Cell<f32> = const { Cell::new(f32::MAX) };
+    static WIDTH: Cell<f32> = const { Cell::new(f32::MAX) };
     /// The safe area's top and bottom insets (zero on a desktop).
     static INSETS: Cell<(f32, f32)> = const { Cell::new((0., 0.)) };
 }
@@ -132,8 +133,11 @@ pub fn set_viewport(window: &Window) {
     let safe = window.insets().safe_area;
     INSETS.with(|i| i.set((f32::from(safe.top), f32::from(safe.bottom))));
     VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height - safe.bottom)));
+    WIDTH.with(|v| v.set(f32::from(window.viewport_size().width)));
 }
 pub(crate) fn window_room() -> f32 { (f32::from(viewport()) - INSETS.with(|i| i.get()).0 - 2. * EDGE).max(ROW_H_MIN) }
+/// The window's width: whether a submenu has room beside its menu (`theme::compact`).
+pub fn width() -> f32 { WIDTH.with(|v| v.get()) }
 fn viewport() -> Pixels { px(VIEWPORT.with(|v| v.get())) }
 /// A capped menu still shows a row or two.
 const ROW_H_MIN: f32 = 64.;

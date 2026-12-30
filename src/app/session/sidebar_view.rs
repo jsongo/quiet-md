@@ -28,9 +28,9 @@ impl Workspace {
     pub(crate) fn row_menu_at(&self, id: String, at: Point<Pixels>, batch: bool, window: &Window) -> RowMenu {
         crate::design::menu::set_viewport(window);
         // A context menu hangs from a point, with the same gap on whichever side fits.
-        let h = if batch { row_menu_height(6, 0) } else { self.row_menu_h(&id) };
+        let h = if batch { row_menu_height(6, 0) } else if self.on_wall(&id) { row_menu_height(crate::sidebar_tree::row_menu::CARD_ITEMS, 1) } else { self.row_menu_h(&id) };
         let (pos, corner) = crate::design::hang(Bounds::new(at, size(px(0.), px(0.))), crate::design::Align::Start, Some(h));
-        RowMenu { id, pos, corner, sub: false, batch, from: None }
+        RowMenu { id, pos, corner, sub: false, more: false, batch, from: None }
     }
 
     /// The sidebar header's 排序 button: opens the global order's menu (`sidebar_sort_menu`) under it.
@@ -169,7 +169,7 @@ impl Workspace {
                     })).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sidebar.read(cx).list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.sidebar.read(cx).list_scroll, 0.)), cx).into_any_element()
             })
             // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
-            .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
+            .when(!self.drawer(window), |d| d.children(crate::changelog::card(self.sidebar_w(window), cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
             .child(foot)
             .into_any_element()
     }
@@ -440,7 +440,7 @@ impl Workspace {
                     crate::design::menu::set_viewport(window);
                     let menu_h = w.row_menu_h(&id);
                     let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
-                    w.row_menu = Some(RowMenu { id: id.clone(), pos, corner, sub: false, batch: false, from: Some(from.clone()) });
+                    w.row_menu = Some(RowMenu { id: id.clone(), pos, corner, sub: false, more: false, batch: false, from: Some(from.clone()) });
                     window.focus(&w.focus, cx);
                     cx.notify();
                 }),
@@ -452,7 +452,7 @@ impl Workspace {
                 crate::design::menu::set_viewport(window);
                 let menu_h = w.row_menu_h(&kid);
                 let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
-                w.row_menu = Some(RowMenu { id: kid.clone(), pos, corner, sub: false, batch: false, from: Some(kfrom.clone()) });
+                w.row_menu = Some(RowMenu { id: kid.clone(), pos, corner, sub: false, more: false, batch: false, from: Some(kfrom.clone()) });
                 cx.notify();
             })))
     }
@@ -473,7 +473,7 @@ impl Workspace {
             .has_popup().selected(open)
             .icon("plus")
             .child({ let slot = slot.clone(); canvas(move |b, _, _| { record.borrow_mut().insert(slot.clone(), b); }, |_, _, _, _| {}).absolute().inset_0() })
-            .tip(crate::l10n::tr("新建", "New"), None)
+            .tip(if e.meta.is_gallery() { crate::folder_page::add_label() } else { crate::l10n::tr("新建", "New") }, None)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |w, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -661,10 +661,10 @@ impl Workspace {
                     _ if folder => {
                         let s = if key == "doc" { self.sidebar.read(cx).drag.pop(&e.id) } else { 1. };
                         // Open, the open folder's icon, crossfading with the closed one as it opens and closes (#750).
-                        let o = if drop_target || !toggle { 0. } else if key == "doc" { self.sidebar.read(cx).drag.open_icon(&e.id, open) } else if open { 1. } else { 0. };
+                        let o = if drop_target || !toggle || e.meta.is_gallery() { 0. } else if key == "doc" { self.sidebar.read(cx).drag.open_icon(&e.id, open) } else if open { 1. } else { 0. };
                         let face = |name: &'static str, a: f32| div().absolute().inset_0().flex().items_center().justify_center().opacity((1. - chevron) * a)
                             .child(icon(name, ROW_ICON, Theme::icon()).with_transformation(Transformation::scale(size(s, s))));
-                        d.when(o < 0.995, |d| d.child(face(if drop_target { "folder-input" } else if archived { "bin" } else { "folder" }, 1. - o)))
+                        d.when(o < 0.995, |d| d.child(face(if drop_target { "folder-input" } else if archived { "bin" } else { crate::search::folder_glyph(&e.meta) }, 1. - o)))
                             .when(o > 0.005, |d| d.child(face(if archived { "bin" } else { "folder-open" }, o)))
                         .when(chevron > 0.005, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(chevron)
                             .child(icon("disclosure", ROW_ICON, Theme::icon())

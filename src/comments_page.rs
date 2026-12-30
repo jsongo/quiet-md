@@ -1,4 +1,4 @@
-//! 所有评论 (comments.md 6): every thread in a folder, or a top-level folder, by document — the
+//! 所有评论 (comments.md 6), from a document's 历史评论: every thread of every document, by document — the
 //! last touched first — in a dialog; 未解决 / 已解决 / 全部 above. A row opens its document with the
 //! thread picked in the column (`Editor::show_comment`).
 
@@ -10,7 +10,6 @@ use gpui::{prelude::FluentBuilder, *};
 
 /// What the dialog lists, read as it opened.
 pub struct CommentsPage {
-    pub name: String,
     pub docs: Vec<DocThreads>,
     /// 0 未解决, 1 已解决, 2 全部.
     pub filter: usize,
@@ -32,7 +31,7 @@ impl Render for CommentsPage {
             tabs = tabs.child(Segment::new(("cp-filter", i), format!("{l} {}", count(i))).selected(p.filter == i)
                 .on_click(cx.listener(move |p, _, _, cx| { p.filter = i; p.scroll.set_offset(point(px(0.), px(0.))); cx.notify() })));
         }
-        let title = if p.name.is_empty() { tr("所有评论", "All comments").to_string() } else { format!("{} · {}", tr("所有评论", "All comments"), p.name) };
+        let title = tr("所有评论", "All comments");
         let head = div().flex_none().px(px(24.)).pt(px(20.)).pb(px(12.)).flex().flex_col().gap(px(12.))
             .child(div().pr(px(40.)).text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground())
                 .overflow_hidden().text_ellipsis().whitespace_nowrap().child(title))

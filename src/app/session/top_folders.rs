@@ -21,13 +21,19 @@ impl Workspace {
     /// 添加文件夹…: pick folders and add them to the sidebar where they are.
     pub fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
-        if self.still_loading(cx) { return }
+        if self.picking_folders || self.still_loading(cx) { return }
         // The web has no folders to pick: 新建文件夹, named in a dialog (`crate::cloud::web::new_folder`).
         if cfg!(target_family = "wasm") { return self.new_folder_dialog(window, cx) }
+        // A second click can arrive before the native picker disables its owner.
+        // Share the guard across Settings, the sidebar and the shortcut (#1020).
+        self.picking_folders = true;
         let paths = pick(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Some(paths) = paths.await else { return };
-            let _ = this.update_in(cx, |w, window, cx| w.add_folders(&paths, window, cx));
+            let paths = paths.await;
+            let _ = this.update_in(cx, |w, window, cx| {
+                w.picking_folders = false;
+                if let Some(paths) = paths { w.add_folders(&paths, window, cx); }
+            });
         })
         .detach();
     }
@@ -349,7 +355,8 @@ impl Workspace {
             held: crate::cloud::sync_first() && cx.try_global::<crate::cloud::Cloud>().is_some_and(|_| crate::cloud::Cloud::folder(key, cx).is_some()),
             pos: m.pos, corner: m.corner,
         };
-        let mut out = vec![crate::folder_tops::menu(shown, self.sort_sub_shut(sub.clone(), cx), &self.tops_to(cx))];
+        let more = self.sub_set(crate::app::session::row_more_sub(), cx);
+        let mut out = crate::folder_tops::menu(shown, (m.more, more), self.row_subs_shut(cx), &self.tops_to(cx));
         out.extend(self.folder_sort_sub(&m.id, m.sub && !missing, sub, cx));
         out
     }
@@ -406,7 +413,6 @@ impl Workspace {
             }
             Act::Open(id, crate::shell::OpenIn::Window) => { self.open_in(&id, crate::shell::OpenIn::Window, window, cx); }
             Act::Open(id, how) => { close(self); self.open_in(&id, how, window, cx); }
-            Act::Comments(id) => self.open_comments_page(Some(id), window, cx),
             Act::Assets(k) => self.open_assets_page(k, window, cx),
             Act::History(k) => { close(self); self.folder_history(&k, window, cx) }
             Act::Rename(id) => { close(self); self.start_rename(&id, window, cx); }

@@ -126,6 +126,7 @@ impl SettingsView {
             let is_custom = customized.contains(&id);
             let (rec, reset, clear) = (id.clone(), id.clone(), id.clone());
             let shown_key = if recording { self.shortcut_strokes.join(" ") } else { key.clone() };
+            let probe = cfg!(feature = "devtools") && g == 0 && groups[g].is_empty();
             groups[g].push(div().group("shortcut-row").w_full().px(px(16.)).py(px(7.)).flex().flex_col().gap(px(2.))
                 .child(div().w_full().min_h(px(28.)).flex().items_center().gap(px(12.))
                     .child(div().flex_1().min_w_0().text_size(px(13.)).line_height(px(20.)).child(title))
@@ -133,6 +134,7 @@ impl SettingsView {
                         .on_click(cx.listener(move |w, _, _, cx| w.reset_shortcut(&reset, cx)))))
                     .when(!recording && !key.is_empty(), |d| d.child(clear_button(SharedString::from(format!("clear-{clear}"))).on_click(cx.listener(move |w, _, _, cx| w.clear_shortcut(&clear, cx)))))
                     .child(crate::settings::keycap(SharedString::from(id.clone()), &shown_key, recording)
+                        .when(probe, |d| d.children(crate::devtools::anchor_probe(if recording { "shortcut-recording" } else { "shortcut-key" })))
                         .on_click(cx.listener(move |w, _, window, cx| w.start_recording(&rec, window, cx)))))
                 .when(recording, |d| d.child(self.shortcut_recorder(cx)))
                 .children(error.map(|e| div().text_size(px(12.)).line_height(px(17.)).text_color(Theme::danger()).child(e)))

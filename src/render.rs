@@ -121,6 +121,13 @@ fn open(req: std::rc::Rc<Req>, cx: &mut App) -> anyhow::Result<()> {
             let mut e = Editor::new(doc.clone(), crate::time::now(), None, window, cx);
             e.markdown = r0.s("kind") == "md";
             e.core.markdown = e.markdown;
+            // Reveal the requested range only in this disposable render copy.
+            for key in ["block", "block_end"] {
+                if let Some(n) = r0.v[key].as_u64()
+                    && let Some(id) = fdl_core::block_ref::items(&doc).get(n as usize).map(|it| it.block.id) {
+                    e.core.unfold_to(id);
+                }
+            }
             e.focus_mode = true; // no outline, nor its button
             e.set_read_only(true, cx);
             // the documents it mentions by their titles; no 反向引用 panel under it
@@ -159,10 +166,11 @@ async fn settled(handle: AnyWindowHandle, cx: &mut AsyncApp) -> anyhow::Result<i
     for _ in 0..60 {
         cx.background_executor().timer(Duration::from_millis(150)).await;
         let now = frame(handle, cx)?;
-        if now.dimensions() == last.dimensions() && now.as_raw() == last.as_raw() { same += 1 } else { same = 0 }
+        if !crate::mermaid::drawing() && now.dimensions() == last.dimensions() && now.as_raw() == last.as_raw() { same += 1 } else { same = 0 }
         last = now;
         if same >= 4 { break }
     }
+    anyhow::ensure!(!crate::mermaid::drawing(), "timed out waiting for a Mermaid diagram");
     Ok(last)
 }
 
@@ -187,22 +195,28 @@ async fn draw_page(req: &Req, editor: &Entity<Editor>, handle: AnyWindowHandle, 
     let last = req.v["block_end"].as_u64().map(|n| n as usize).or(block);
     let mut warning = None;
     let img = match (block, last) {
-        // a block (or a section, its heading to its last block): brought to the window's top
-        // when the page is taller than the window, then cut out of that one frame
+        // Bring the requested range into view. A long section can span several frames.
         (Some(n), Some(e)) => {
-            let first = block_id(editor, n, cx).ok_or_else(|| anyhow::anyhow!("block {n} is not in this document"))?;
+            let label = req.v["ref"].as_str().map(str::to_owned).unwrap_or_else(|| format!("#{}", n + 1));
+            let first = block_id(editor, n, cx).ok_or_else(|| anyhow::anyhow!("block {label} is not in this document"))?;
             let end = block_id(editor, e, cx).unwrap_or(first);
-            if tall > cap { cx.update(|cx| editor.update(cx, |ed, cx| ed.scroll_to_block(first, cx))); }
+            // Virtual rows may still be unmeasured even when the estimated height fits.
+            if tall > cap || rect(editor, first, handle, cx)?.is_none() {
+                cx.update(|cx| editor.update(cx, |ed, cx| ed.scroll_to_block(first, cx)));
+            }
             let img = settled(handle, cx).await?;
-            let (Some(a), b) = (rect(editor, first, handle, cx)?, rect(editor, end, handle, cx)?) else { anyhow::bail!("block {n} is not drawn in this document") };
-            let b = b.unwrap_or(a);
-            let m = MARGIN;
-            let (top, bottom) = (a.top().as_f32().min(b.top().as_f32()), a.bottom().as_f32().max(b.bottom().as_f32()));
-            let (left, right) = (a.left().as_f32().min(b.left().as_f32()), a.right().as_f32().max(b.right().as_f32()));
+            let (Some(a), b) = (rect(editor, first, handle, cx)?, rect(editor, end, handle, cx)?) else { anyhow::bail!("block {label} is not drawn in this document") };
             let shown = img.height() as f32 / scale;
-            if bottom > shown + 0.5 { warning = Some(format!("the section is taller than one picture ({} points): it is cut at the window's foot", cap as u32)); }
-            let (x, y) = ((left - m).max(0.), (top - m).max(0.));
-            crop(&img, x * scale, y * scale, (right - left + 2. * m).min(width - x) * scale, (bottom.min(shown) - y + m) * scale)
+            if first != end && b.is_none_or(|b| b.bottom().as_f32() > shown + 0.5) {
+                long_section(editor, handle, cx, img, a, end, req.f("scale", 2.)).await?
+            } else {
+                let b = b.unwrap_or(a);
+                let (top, bottom) = (a.top().as_f32().min(b.top().as_f32()), a.bottom().as_f32().max(b.bottom().as_f32()));
+                let (left, right) = (a.left().as_f32().min(b.left().as_f32()), a.right().as_f32().max(b.right().as_f32()));
+                if bottom > shown + 0.5 { warning = Some(format!("block {label} is taller than one picture ({} points): it is cut at the window's foot", cap as u32)); }
+                let (x, y) = ((left - MARGIN).max(0.), (top - MARGIN).max(0.));
+                crop(&img, x * scale, y * scale, (right - left + 2. * MARGIN).min(width - x) * scale, (bottom.min(shown) - y + MARGIN) * scale)
+            }
         }
         _ if tall <= cap => trim_foot(settled(handle, cx).await?, scale),
         _ => {
@@ -230,6 +244,68 @@ async fn draw_page(req: &Req, editor: &Entity<Editor>, handle: AnyWindowHandle, 
         image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3)
     };
     save(req, img, want, warning)
+}
+
+/// Append only newly exposed rows. The last scroll often moves less than a viewport,
+/// and a virtual list's estimated total height may change as each row is measured.
+async fn long_section(editor: &Entity<Editor>, handle: AnyWindowHandle, cx: &mut AsyncApp, mut img: image::RgbaImage,
+    first: Bounds<Pixels>, end: fdl_core::model::BlockId, want: f32) -> anyhow::Result<image::RgbaImage> {
+    let scale = handle.update(cx, |_, w, _| w.scale_factor())?;
+    let offset = |cx: &mut AsyncApp| cx.update(|cx| f32::from(-editor.read(cx).list.scroll_px_offset_for_scrollbar().y));
+    let mut from = ((first.top().as_f32() - MARGIN) * scale).max(0.) as u32;
+    let x = ((first.left().as_f32() - MARGIN) * scale).max(0.) as u32;
+    let w = (((first.size.width.as_f32() + 2. * MARGIN) * scale) as u32).min(img.width().saturating_sub(x));
+    anyhow::ensure!(w > 0, "section is outside the window");
+    let mut data = vec![];
+    let mut height = 0;
+    for _ in 0..40 {
+        let bottom = rect(editor, end, handle, cx)?.map(|b| b.bottom().as_f32() * scale);
+        let done = bottom.is_some_and(|y| y <= img.height() as f32 + 0.5);
+        // Cut at a measured block rather than at the estimated scrollbar offset.
+        // Align that same block in the next frame, including when the last scroll is clamped.
+        let anchor = if done { None } else { cx.update(|cx| {
+            let e = editor.read(cx);
+            e.block_bounds.borrow().iter().filter_map(|(&id, r)| {
+                let y = (r.top().as_f32() * scale).round() as u32;
+                (y > from + 8 && y < img.height() * 9 / 10).then_some((id, y))
+            }).max_by_key(|&(_, y)| y)
+        }) };
+        let to = if let Some((_, y)) = anchor { y } else {
+            bottom.map_or(img.height(), |y| ((y + MARGIN * scale).ceil() as u32).min(img.height()))
+        };
+        anyhow::ensure!(from < to && x + w <= img.width(), "could not measure the end of this section");
+        height += to - from;
+        // Bound the working and requested images even for an unexpectedly large section.
+        let pixels = f64::from(w) * f64::from(height) * f64::from((want / scale).max(1.)).powi(2);
+        anyhow::ensure!(pixels <= 80_000_000., "section too large to render at this scale; render a smaller range");
+        let stride = w as usize * 4;
+        data.try_reserve_exact(stride * (to - from) as usize)?;
+        for y in from..to {
+            let i = (y as usize * img.width() as usize + x as usize) * 4;
+            data.extend_from_slice(&img.as_raw()[i..i + stride]);
+        }
+        if done { return image::RgbaImage::from_raw(w, height, data).ok_or_else(|| anyhow::anyhow!("invalid section dimensions")) }
+        let shown = img.height() as f32 / scale;
+        drop(img);
+        let top = offset(cx);
+        cx.update(|cx| editor.update(cx, |e, cx| {
+            if let Some((id, _)) = anchor { e.scroll_to_block(id, cx); }
+            else { e.list.scroll_by(px(shown * 0.8)); cx.notify(); }
+        }));
+        img = settled(handle, cx).await?;
+        from = if let Some((id, y)) = anchor {
+            let r = rect(editor, id, handle, cx)?.ok_or_else(|| anyhow::anyhow!("lost section anchor at {y}"))?;
+            let at = (r.top().as_f32() * scale).round();
+            anyhow::ensure!(at >= 0. && at < y as f32, "section anchor did not advance ({y} to {at})");
+            at as u32
+        } else {
+            // A single item can itself be taller than the window.
+            let moved = offset(cx) - top;
+            anyhow::ensure!(moved > 0.5 && moved <= shown + 0.5, "could not scroll to the end of this section ({moved} of {shown})");
+            ((shown - moved) * scale).round().max(0.) as u32
+        };
+    }
+    anyhow::bail!("section exceeds 40 slices; render a smaller range")
 }
 
 /// Block `n` of `block_ref::items`.

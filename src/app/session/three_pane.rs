@@ -324,7 +324,7 @@ impl Workspace {
                     if w.row_menu.as_ref().is_some_and(|m| m.from.as_deref() == Some("notes")) { w.row_menu = None; return cx.notify() }
                     crate::design::menu::set_viewport(window);
                     let (pos, corner) = crate::design::hang(b, crate::design::Align::End, Some(w.row_menu_h(&id)));
-                    w.row_menu = Some(crate::shell::RowMenu { id, pos, corner, sub: false, batch: false, from: Some("notes".into()) });
+                    w.row_menu = Some(crate::shell::RowMenu { id, pos, corner, sub: false, more: false, batch: false, from: Some("notes".into()) });
                     cx.notify();
                 })));
         let body = if count == 0 {
@@ -460,7 +460,7 @@ impl Workspace {
                         // after the date, fainter, as Notes shows it
                         let date = if when > 0 { crate::ui::format_visit(when) } else { String::new() };
                         let folder = if manual { "" } else { r.path.rsplit(" / ").next().unwrap_or("") };
-                        let body = if excerpt.is_empty() && e.meta.pdf() { "PDF".to_string() } else if excerpt.is_empty() { tr("没有正文", "No text").to_string() } else { excerpt };
+                        let body = if excerpt.is_empty() && e.meta.pdf() { "PDF".to_string() } else if e.meta.code() { crate::rich_text::file_kind::ext_of(e.meta.file_name()).to_uppercase() } else if excerpt.is_empty() { tr("没有正文", "No text").to_string() } else { excerpt };
                         let head = [date.as_str(), folder].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
                         let text = if head.is_empty() { body } else { format!("{head}  {body}") };
                         let at = date.len() + if date.is_empty() { 0 } else { 2 };

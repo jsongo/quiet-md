@@ -27,9 +27,15 @@ with open(sys.argv[1], "rb") as f:
     info = plistlib.load(f)
 uti = "net.daringfireball.markdown"
 kind = next(t for t in info["UTImportedTypeDeclarations"] if t["UTTypeIdentifier"] == uti)
-editor = next(t for t in info["CFBundleDocumentTypes"] if uti in t["LSItemContentTypes"])
+editor = next(t for t in info["CFBundleDocumentTypes"] if uti in t.get("LSItemContentTypes", []))
 assert editor["CFBundleTypeRole"] == "Editor"
-assert set(kind["UTTypeTagSpecification"]["public.filename-extension"]) == set(editor["CFBundleTypeExtensions"]) == {"md", "markdown", "mdown"}
+assert set(kind["UTTypeTagSpecification"]["public.filename-extension"]) == set(editor["CFBundleTypeExtensions"]) == {"md", "markdown", "mdown", "mdx"}
+types = info["CFBundleDocumentTypes"]
+assert any("com.adobe.pdf" in t.get("LSItemContentTypes", []) for t in types)
+assert any("public.html" in t.get("LSItemContentTypes", []) for t in types)
+assert any("excalidraw" in t.get("CFBundleTypeExtensions", []) for t in types)
+assert any({"rs", "go", "toml"} <= set(t.get("CFBundleTypeExtensions", [])) for t in types)
+assert all(t["LSHandlerRank"] == "Alternate" for t in types)
 PYTHON
 # A notarized package also passes Gatekeeper as downloaded.
 if codesign -dv "$app" 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]'; then

@@ -232,6 +232,90 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn pc_shortcuts_reach_the_window_after_search_returns_to_a_full_table(cx: &mut gpui::TestAppContext) {
+        use gpui::{div, Entity, Focusable, Window, prelude::*};
+        use crate::editor::view::Editor;
+        use crate::input::TextField;
+        use crate::model::{Block, BlockKind, Document, RichText};
+        use crate::table::TableRef;
+        struct Probe { editor: Entity<Editor>, search: Entity<TextField>, actions: Vec<&'static str> }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.editor.clone()).child(self.search.clone())
+                    .on_action(cx.listener(|p, _: &crate::shell::FocusSearch, window, cx| {
+                        p.actions.push("search");
+                        let field = p.search.focus_handle(cx);
+                        let focus = if field.is_focused(window) { p.editor.read(cx).focus.clone() } else { field };
+                        window.focus(&focus, cx);
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|p, _: &crate::shell::ReadMode, _, _| p.actions.push("read")))
+            }
+        }
+        cx.update(|cx| {
+            crate::input::bind_keys(cx);
+            crate::app::bind_keys(cx);
+            let keys = crate::shortcuts::for_pc(cx.key_bindings().borrow().bindings().cloned().collect());
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        let dir = fdl_core::vfs::TestDir::new("table-focus");
+        let path = dir.join("grid.sqlite");
+        if crate::table::sqlite::available() { crate::table::sqlite::create(&path, &crate::table::Base::blank(0)).unwrap(); }
+        let block = Block::new(BlockKind::DataTable(TableRef::new(path.to_string_lossy())), RichText::default());
+        let doc = Document { blocks: vec![block], ..Default::default() };
+        let (probe, mut vcx) = crate::design::kit::test_window(cx, move |window, cx| {
+            let editor = cx.new(|cx| Editor::new(doc, 0, None, window, cx));
+            editor.update(cx, |e, cx| { e.table_file = true; e.open_table_file(window, cx); });
+            let search = cx.new(|cx| TextField::new("", cx));
+            cx.new(|_| Probe { editor, search, actions: vec![] })
+        });
+        vcx.run_until_parked();
+        for (key, searching) in [("ctrl-j", true), ("ctrl-j", false), ("ctrl-alt-v", false), ("ctrl-j", true)] {
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                let p = probe.read(cx);
+                assert_eq!(p.search.focus_handle(cx).is_focused(window), searching);
+                let e = p.editor.read(cx);
+                assert!(e.table_open());
+                assert!(!e.focus.is_focused(window));
+                assert_eq!(e.holds_focus(window, cx), !searching);
+            });
+        }
+        assert_eq!(probe.read_with(&vcx, |p, _| p.actions.clone()), ["search", "search", "read", "search"]);
+    }
+
+    // #955 #990: resolve against the editor's bindings as well as the window's.
+    #[gpui::test]
+    fn pc_search_and_read_mode_reach_the_window_from_the_editor(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, FocusHandle, Render, Window, div, prelude::*};
+        struct Probe { focus: FocusHandle, context: &'static str, actions: Vec<&'static str> }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(div().key_context(self.context).track_focus(&self.focus).size_full())
+                    .on_action(cx.listener(|p, _: &crate::shell::FocusSearch, _, _| p.actions.push("search")))
+                    .on_action(cx.listener(|p, _: &crate::shell::ReadMode, _, _| p.actions.push("read")))
+                    .on_action(cx.listener(|p, _: &crate::shell::EditMode, _, _| p.actions.push("edit")))
+            }
+        }
+        cx.update(|cx| {
+            crate::editor::keymap::bind_keys(cx);
+            crate::app::bind_keys(cx);
+            let keys = super::for_pc(cx.key_bindings().borrow().bindings().cloned().collect());
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        for context in ["Editor", "EditorRO", "EditorVim"] {
+            let (probe, vcx) = cx.add_window_view(|_, cx| Probe { focus: cx.focus_handle(), context, actions: vec![] });
+            vcx.update(|window, cx| { let f = probe.read(cx).focus.clone(); window.focus(&f, cx); });
+            vcx.simulate_keystrokes("ctrl-j ctrl-alt-v ctrl-alt-e ctrl-j");
+            assert_eq!(probe.read_with(vcx, |p, _| p.actions.clone()), ["search", "read", "edit", "search"], "{context}");
+        }
+    }
+
     #[test]
     fn copy_and_inline_code_keep_distinct_pc_shortcuts() {
         use crate::editor::keymap::{Copy, InlineCode};
@@ -484,7 +568,7 @@ pub(crate) fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "ToggleShortcuts" => (0, "查看快捷键", "Show shortcuts"),
         "FocusNextPart" => (0, "焦点移到下一个区域", "Focus next part"),
         "FocusPrevPart" => (0, "焦点移到上一个区域", "Focus previous part"),
-        "OpenFile" => (1, "打开 Markdown 文件", "Open Markdown file"),
+        "OpenFile" => (1, "打开文件", "Open file"),
         "OpenFolder" => (1, "添加文件夹", "Add folder"),
         "ImportDoc" => (1, "导入文档", "Import documents"),
         "Save" => (1, "保存文档", "Save document"),
