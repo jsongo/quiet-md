@@ -67,7 +67,7 @@ impl<'a> Tree<'a> {
         roots.extend(lifted.into_iter().filter(|(_, p)| !seen[*p]).map(|(e, _)| e));
         // `Meta::place`, then the id: the list is re-read often (each time the
         // window comes back) and must come out the same every time.
-        let place = |a: &Entry, b: &Entry| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id));
+        let place = |a: &Entry, b: &Entry| crate::page_order::archived_last(a, b).then_with(|| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)));
         // `sort_by` hands out `&&Entry`; the comparisons take `&Entry`.
         let cmp = |a: &&Entry, b: &&Entry| match order {
             Some(o) => o.cmp(a, b),
@@ -370,6 +370,45 @@ mod tests {
         assert_eq!((t.notes_under("b"), t.docs_inside(&["b".to_string()])), (3, 2));
         // a page no folder holds is nobody's
         assert_eq!(t.notes_under("z"), 0);
+    }
+
+    /// `archived` 目录沉底：在所有排序（含手动）、升降序、文件夹优先/非文件夹优先、
+    /// 文件夹内置顶下，都排在同级所有目录和文件的最后，且侧边栏与文件夹页一致。
+    #[test]
+    fn archived_folder_sorts_last_everywhere() {
+        let named = |id: &str, folder: bool, parent: Option<&str>, title: &str, place: u64| {
+            let mut e = entry(id.into(), folder, parent.map(str::to_string), place);
+            e.title = title.into();
+            e.meta.order = place;
+            e
+        };
+        let mut entries = vec![
+            named("r", true, None, "工作", 1),
+            named("zd", true, Some("r"), "z-dir", 10),
+            named("amd", false, Some("r"), "a.md", 11),
+            named("arc", true, Some("r"), "archived", 12),
+            named("bmd", false, Some("r"), "B.md", 13),
+            named("top-arc", true, None, "archived", 99),
+        ];
+        entries[3].meta.folder_pinned = true;
+        let orders = [
+            Order { field: PageSort::Manual, dir: SortDir::Asc, folders_first: true },
+            Order { field: PageSort::Title, dir: SortDir::Asc, folders_first: true },
+            Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false },
+            Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false },
+        ];
+        let tree_manual = Tree::with_order(&entries, None);
+        assert_eq!(tree_manual.children(None).last().unwrap().id, "top-arc");
+        assert_eq!(tree_manual.children(Some("r")).last().unwrap().id, "arc");
+        for o in orders {
+            let tree = Tree::with_order(&entries, Some(o));
+            for level in [None, Some("r")] {
+                let side: Vec<String> = tree.children(level).iter().map(|e| e.id.clone()).collect();
+                let page: Vec<String> = crate::folder_page::level_of(&entries, level, o).into_iter().map(|e| e.id).collect();
+                assert_eq!(side, page, "sidebar and folder page agree for {o:?} level {level:?}");
+                assert_eq!(side.last().map(String::as_str), Some(if level.is_some() { "arc" } else { "top-arc" }), "{o:?} level {level:?}");
+            }
+        }
     }
 
     /// 子文档: a document with child pages lists its folder's pages in the sidebar's order, not
