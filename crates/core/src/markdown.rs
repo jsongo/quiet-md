@@ -2042,9 +2042,10 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
         }
         let hold = std::mem::take(&mut hold_next);
         if p.para && &out[end..] == "\n" { out.insert_str(end, &hold); }
-        let m_eff = m.filter(|&k| { let (rs, re) = shared_group(k); re - rs <= 1 || intact.is_some() });
+        let is_shared = |k: usize| { let (rs, re) = shared_group(k); re - rs > 1 };
+        let m_eff = m.filter(|&k| !is_shared(k) || intact.is_some());
         match m_eff {
-            Some(k) if breaks(k) => {
+            Some(k) if intact.is_none() && breaks(k) => {
                 let t = text_of(old[k].1);
                 let words = t[..t.len() - 1].trim_end_matches([' ', '\t']);
                 out.push_str(words);
@@ -2055,7 +2056,7 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
             Some(k) if strict && p.text == BLANK && lines[old[k].1.0].trim().is_empty() => out.push_str(BLANK),
             Some(k) => out.push_str(&text_of(old[k].1)),
             None => {
-                let was = at[j].map(|k| text_of(old[k].1)).unwrap_or_default();
+                let was = at[j].filter(|&k| !is_shared(k)).map(|k| text_of(old[k].1)).unwrap_or_default();
                 let edited = |text: &str, was: &str| if least { least_escaped(&as_written(text, was, opts), text, was, opts) } else { text.to_string() };
                 match p.nest.as_deref().and_then(|(head, kids)| nested_kept(head, kids, &was, at[j].map(|k| old[k].0.as_str()), opts, strict, least, &edited)) {
                     Some(s) => out.push_str(&s),

@@ -3851,6 +3851,18 @@ mod tests {
         ).text;
         assert_eq!(out, src, "unedited mixed line should stay byte-for-byte");
 
+        // Editing one block of a mixed line rewrites the split blocks cleanly on separate lines.
+        let mut edited_doc = doc.clone();
+        edited_doc.blocks[0].text = crate::model::RichText::plain("Alice：");
+        let edited_out = crate::markdown::write_file_with(
+            &edited_doc,
+            "",
+            &crate::markdown::Options { in_place: true, original: Some(src), ..Default::default() },
+        ).text;
+        assert!(edited_out.contains("Alice："), "{edited_out}");
+        assert!(edited_out.contains("![图_e4a1b98a](assets/%5B微信%5D冷面杀手生活群/e4a1b98a01e5d0974317a829493853d7.jpg)"), "{edited_out}");
+        assert!(!edited_out.contains("Peggy"), "{edited_out}");
+
         // Multiple images on one line.
         let multi = super::markdown_to_blocks("a ![1](x.png) b ![2](y.png)\n", off);
         assert_eq!(multi.len(), 4, "{multi:?}");
