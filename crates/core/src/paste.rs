@@ -2055,10 +2055,12 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
     let mut last_list = false;
     // Markdown break padding is ASCII. A full-width or non-breaking space is content.
     let padding = |c: char| if off.file { matches!(c, ' ' | '\t') } else { c.is_whitespace() };
-    // Each pass adds at most one block: (blocks, line) when the pass began.
+    // A pass may add more than one block (e.g. splitting inline images): (blocks, line) when the pass began.
     let mut mark = (0, 0);
     loop {
-        if let Some(s) = spans.as_deref_mut() && out.len() > mark.0 { s.push((mark.1, i)); }
+        if let Some(s) = spans.as_deref_mut() && out.len() > mark.0 {
+            for _ in mark.0..out.len() { s.push((mark.1, i)); }
+        }
         mark = (out.len(), i);
         if i >= lines.len() { break; }
         let line = lines[i];
@@ -2202,11 +2204,26 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 }
                 None => vec![],
             };
+            // Mixed text + inline image(s) in a list item (file mode): keep the leading words on
+            // the item itself and attach the image(s) (and any trailing segments) as children.
+            let mut item_words = if sole.is_some() { "" } else { text.trim_matches(padding) };
+            let mut item_rich = None;
+            if sole.is_none() && off.file && let Some(parts) = split_inline_images(item_words, off.alt) {
+                let mut it = parts.into_iter();
+                if let Some(first) = it.next() {
+                    if first.kind == BlockKind::Text {
+                        item_rich = Some(first.text);
+                    } else {
+                        children.push(first);
+                    }
+                    children.extend(it);
+                    item_words = "";
+                }
+            }
             children.extend(lazy.iter().map(|l| Block::new(BlockKind::Text, md_inline(&tabs(l)))));
             children.extend(md_blocks(&sub, off, None));
-            // (the picture is the item's content, not words: the item keeps none of its own)
-            let words = if sole.is_some() { "" } else { text.trim_matches(padding) };
-            out.push(Block::new(kind, md_inline(words)).with_children(children));
+            let rich = item_rich.unwrap_or_else(|| md_inline(item_words));
+            out.push(Block::new(kind, rich).with_children(children));
             last_list = true;
             i = j;
             continue;
@@ -2282,6 +2299,11 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         // (CommonMark's hard break, #676): each line is a paragraph here already.
         let goes_on = |l: &&str| matches!(&md_blocks(&[*l], off, None)[..], [b] if b.kind == BlockKind::Text);
         let line = if off.file && escaped(lines[i].as_bytes(), lines[i].len()) && lines.get(i + 1).is_some_and(goes_on) { line[..line.len() - 1].trim_end_matches(padding) } else { line };
+        if off.file && let Some(parts) = split_inline_images(line, off.alt) {
+            out.extend(parts);
+            i += 1;
+            continue;
+        }
         out.push(Block::new(BlockKind::Text, md_inline(&if off.file { line.to_string() } else { tabs(line) })));
         i += 1;
     }
@@ -2426,14 +2448,86 @@ fn ref_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
     Some((md_inline(alt).text, src, width))
 }
 
-/// `![alt](src "title")` filling the whole line: its alt and src.
-fn image_line(s: &str) -> Option<(&str, &str)> {
+/// `![alt](src "title")` at the start of `s`: its alt, src, and bytes used.
+fn image_at(s: &str) -> Option<(&str, &str, usize)> {
     let rest = s.strip_prefix("![")?;
     // (the first `](` not escaped: `\]` is the alt's own bracket, as the writer escapes it)
     let at = rest.match_indices("](").map(|(k, _)| k).find(|&k| !escaped(rest.as_bytes(), k))?;
     let (alt, tail) = (&rest[..at], &rest[at + 1..]);
     let (src, used) = link_parens(tail)?;
-    (!src.is_empty() && used == tail.len()).then_some((alt, src))
+    (!src.is_empty()).then_some((alt, src, 2 + at + 1 + used))
+}
+
+/// `![alt](src "title")` filling the whole line: its alt and src.
+fn image_line(s: &str) -> Option<(&str, &str)> {
+    let (alt, src, used) = image_at(s)?;
+    (used == s.len()).then_some((alt, src))
+}
+
+/// Split a single line containing one or more inline Markdown images (`![alt](src)`) into
+/// alternating `BlockKind::Text` and `BlockKind::Image` blocks. Skips escaped `\![`, inline
+/// code spans, `![[wiki]]` embeds, and links wrapping images (`[![alt](img)](url)`).
+/// Returns `None` if no inline image is found.
+fn split_inline_images(line: &str, caption_alt: bool) -> Option<Vec<Block>> {
+    if !line.contains("![") { return None; }
+    let mut parts: Vec<Block> = vec![];
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut found = false;
+    let push_text = |seg: &str, parts: &mut Vec<Block>| {
+        let trimmed = seg.trim_matches([' ', '\t']);
+        if !trimmed.is_empty() {
+            parts.push(Block::new(BlockKind::Text, md_inline(trimmed)));
+        }
+    };
+    while let Some(c) = line[i..].chars().next() {
+        let rest = &line[i..];
+        if c == '\\' && let Some(next) = rest[1..].chars().next().filter(|n| n.is_ascii_punctuation()) {
+            i += 1 + next.len_utf8();
+            continue;
+        }
+        if c == '`' {
+            let n = rest.bytes().take_while(|&b| b == b'`').count();
+            let delim = &rest[..n];
+            if let Some(end) = find_run(&rest[n..], delim, b'`') {
+                i += n + end + n;
+                continue;
+            }
+            i += n;
+            continue;
+        }
+        if let Some(body) = rest.strip_prefix("![[") && let Some((inner, _)) = body.split_once("]]")
+            && !inner.contains(['[', ']', '\n']) {
+            i += inner.len() + 5;
+            continue;
+        }
+        if c == '[' && (i == 0 || !line[..i].ends_with('!')) {
+            if let Some(used) = link_at(rest).map(|l| l.2).or_else(|| ref_link_at(rest).map(|l| l.2)) {
+                i += used;
+                continue;
+            }
+        }
+        if c == '!' && let Some((alt, src, used)) = image_at(rest) {
+            push_text(&line[start..i], &mut parts);
+            let (alt, width) = alt_width(alt);
+            let alt = md_inline(alt).text;
+            let caption = (caption_alt && !alt.is_empty()).then_some(alt);
+            let mut b = Block::new(
+                BlockKind::Image { src_kind: "src".into(), src: src.to_string(), width, height: None, caption, crop: None, share: None },
+                RichText::default(),
+            );
+            b.align = crate::model::Align::Center;
+            parts.push(b);
+            i += used;
+            start = i;
+            found = true;
+            continue;
+        }
+        i += c.len_utf8();
+    }
+    if !found { return None; }
+    push_text(&line[start..], &mut parts);
+    Some(parts)
 }
 
 /// Obsidian's `![alt|300](…)` / `![alt|300x200](…)`: the alt without its size, and the width.
@@ -3700,13 +3794,17 @@ mod tests {
             },
             _ => panic!("expected a bullet block: {:?}", blocks[0]),
         }
-        // With text before the image: stays words in the bullet.
+        // With text before the image (file mode): text stays in the bullet, image becomes a child block.
         let blocks = super::markdown_to_blocks("- 小考拉：![宝宝湖边](assets/x.jpg)\n", off);
         assert_eq!(blocks.len(), 1, "{blocks:?}");
         match &blocks[0].kind {
             BlockKind::Bullet => {
-                assert!(!blocks[0].text.text.is_empty(), "bullet should have text: {:?}", blocks[0].text);
-                assert!(blocks[0].children.is_empty(), "no children when text precedes image: {:?}", blocks[0].children);
+                assert_eq!(blocks[0].text.text, "小考拉：", "bullet should keep its text: {:?}", blocks[0].text);
+                assert_eq!(blocks[0].children.len(), 1, "image should be attached as a child: {:?}", blocks[0].children);
+                match &blocks[0].children[0].kind {
+                    BlockKind::Image { src, .. } => assert_eq!(src, "assets/x.jpg"),
+                    other => panic!("expected an image child: {other:?}"),
+                }
             },
             _ => panic!("expected a bullet block: {:?}", blocks[0]),
         }
@@ -3723,6 +3821,60 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn inline_images_split_mixed_lines() {
+        use crate::model::BlockKind;
+        let off = crate::paste::Off { file: true, alt: true, ..Default::default() };
+
+        // Bold text followed by percent-encoded image path.
+        let src = "**Peggy**：![图_e4a1b98a](assets/%5B微信%5D冷面杀手生活群/e4a1b98a01e5d0974317a829493853d7.jpg)\n";
+        let blocks = super::markdown_to_blocks(src, off);
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+        assert_eq!(blocks[0].kind, BlockKind::Text);
+        assert_eq!(blocks[0].text.text, "Peggy：");
+        assert!(blocks[0].text.spans().any(|(r, m)| m.bold && &blocks[0].text.text[r] == "Peggy"));
+        match &blocks[1].kind {
+            BlockKind::Image { src, caption, .. } => {
+                assert_eq!(src, "assets/%5B微信%5D冷面杀手生活群/e4a1b98a01e5d0974317a829493853d7.jpg");
+                assert_eq!(caption.as_deref(), Some("图_e4a1b98a"));
+            }
+            other => panic!("expected image block: {other:?}"),
+        }
+
+        // Preserving an unedited mixed line keeps it byte-for-byte on disk.
+        let doc = crate::markdown::parse_file(src, "note", None);
+        let out = crate::markdown::write_file_with(
+            &doc,
+            "",
+            &crate::markdown::Options { in_place: true, original: Some(src), ..Default::default() },
+        ).text;
+        assert_eq!(out, src, "unedited mixed line should stay byte-for-byte");
+
+        // Multiple images on one line.
+        let multi = super::markdown_to_blocks("a ![1](x.png) b ![2](y.png)\n", off);
+        assert_eq!(multi.len(), 4, "{multi:?}");
+        assert_eq!(multi[0].text.text, "a");
+        assert!(matches!(&multi[1].kind, BlockKind::Image { src, .. } if src == "x.png"));
+        assert_eq!(multi[2].text.text, "b");
+        assert!(matches!(&multi[3].kind, BlockKind::Image { src, .. } if src == "y.png"));
+
+        // Code span must stay code, not an image.
+        let code = super::markdown_to_blocks("before `![not-an-image](x.png)` after\n", off);
+        assert_eq!(code.len(), 1, "{code:?}");
+        assert_eq!(code[0].kind, BlockKind::Text);
+        assert!(code[0].text.spans().any(|(r, m)| m.code && code[0].text.text[r].contains("![not-an-image](x.png)")));
+
+        // Escaped `![` and link wrapping image must not split.
+        let esc = super::markdown_to_blocks("\\![not-an-image](x.png)\n", off);
+        assert_eq!(esc.len(), 1, "{esc:?}");
+        assert_eq!(esc[0].kind, BlockKind::Text);
+
+        let wrapped = super::markdown_to_blocks("[![alt](img.png)](https://example.com)\n", off);
+        assert_eq!(wrapped.len(), 1, "{wrapped:?}");
+        assert_eq!(wrapped[0].kind, BlockKind::Text);
+        assert!(wrapped[0].text.runs.iter().any(|r| r.marks.link.as_deref() == Some("https://example.com")));
+    }
 
     #[test]
     fn markdown() {

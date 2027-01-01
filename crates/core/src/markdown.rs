@@ -1988,8 +1988,29 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
     // What goes after the line just written if the paragraph goes on under it: the break's `\` it had, or one that
     // keeps a `\` ending its words a character. Elsewhere a break would be a character shown, so it isn't written.
     let mut hold_next = String::new();
+    // Where multiple blocks came from one split line (text + inline images), preserve the raw line
+    // once if the whole group is still matched in order; otherwise rewrite each block on its own line.
+    let shared_group = |k: usize| -> (usize, usize) {
+        let sp = old[k].1;
+        let mut rs = k;
+        while rs > 0 && old[rs - 1].1 == sp { rs -= 1; }
+        let mut re = k + 1;
+        while re < old.len() && old[re].1 == sp { re += 1; }
+        (rs, re)
+    };
+    let group_intact = |j: usize, k: usize| -> Option<(usize, usize)> {
+        let (rs, re) = shared_group(k);
+        if re - rs <= 1 { return None; }
+        let start_j = j.checked_sub(k - rs)?;
+        if start_j + (re - rs) > pieces.len() { return None; }
+        (0..re - rs).all(|off| matched[start_j + off] == Some(rs + off)).then_some((rs, re))
+    };
     for (j, p) in pieces.iter().enumerate() {
         let m = matched[j];
+        let intact = m.and_then(|k| group_intact(j, k));
+        if let Some((rs, _)) = intact && m != Some(rs) {
+            continue;
+        }
         let end = out.len();
         // A changed paragraph after a paragraph, where the file's are tight:
         // the gap it took over, the one after its neighbour, or at the end
@@ -1999,7 +2020,7 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
         match (j, at[j]) {
             (0, Some(0)) => out.push_str(&lines[..old[0].1.0].iter().map(|l| format!("{l}\n")).collect::<String>()),
             (0, _) => {}
-            (_, Some(k)) if k > 0 && at[j - 1] == Some(k - 1) => {
+            (_, Some(k)) if k > 0 && at[j - 1] == Some(k - 1) && old[k - 1].1 != old[k].1 => {
                 // The file's spacing, when it means the same: tight (one
                 // line break) where the written form is tight, loose (a blank
                 // line or more) where it is loose. Otherwise `- a` and a new
@@ -2021,7 +2042,8 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
         }
         let hold = std::mem::take(&mut hold_next);
         if p.para && &out[end..] == "\n" { out.insert_str(end, &hold); }
-        match m {
+        let m_eff = m.filter(|&k| { let (rs, re) = shared_group(k); re - rs <= 1 || intact.is_some() });
+        match m_eff {
             Some(k) if breaks(k) => {
                 let t = text_of(old[k].1);
                 let words = t[..t.len() - 1].trim_end_matches([' ', '\t']);
