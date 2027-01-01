@@ -181,7 +181,7 @@ fn page(doc: &Document, opts: &Options, diagrams: &Diagrams, pictures: &Pictures
         let _ = write!(out, "<div class=\"icon\">{}</div>", esc(i));
     }
     let _ = write!(out, "<h1 class=\"title\" dir=\"auto\">{}</h1>", esc(&title));
-    let w = Writer { opts, diagrams, pictures, headings: fdl_core::editor::core::heading_orders(&doc.blocks), toc: crate::editor::catalogue::entries(doc) };
+    let w = Writer { opts, diagrams, pictures, headings: crate::editor::catalogue::heading_orders(&doc.blocks), toc: crate::editor::catalogue::entries(doc) };
     w.blocks(&doc.blocks, 0, &mut out);
     out.push_str("</body></html>\n");
     out
@@ -277,6 +277,11 @@ impl Values<'_> {
         }
         rule("strong", vec![("font-weight", (st.num("strong.weight") != 700.).then(|| css_num(st.num("strong.weight")))), ("color", color("strong.color"))]);
         rule("em", vec![("color", color("em.color"))]);
+        for (sel, c) in [("th", st.table.header), ("td", st.table.body)] {
+            let align = c.align.map(|a| match a { crate::model::Align::Center => "center", crate::model::Align::Right => "right", _ => "left" }.to_string());
+            rule(sel, vec![("font-weight", c.weight.map(css_num)), ("text-align", align), ("vertical-align", c.vertical.map(str::to_string))]);
+        }
+        rule("table", vec![("margin-left", st.table.left_auto.then(|| "auto".into())), ("margin-right", (st.table.left_auto && st.table.right_auto).then(|| "auto".into()))]);
         // inline code's stack is the template's own; with 第二字体 it takes it as `pre` does
         let code_font = themes::fallback_font().map(|_| font_stack(st.font("pre.font"), true));
         rule("code", vec![("color", color("code.color")), ("font-family", code_font)]);
@@ -538,9 +543,12 @@ impl Writer<'_> {
                 let _ = write!(out, "<col style=\"width:{:.4}%\">", 100. / t.ncols() as f32);
             }
         } else {
-            let _ = write!(out, "<table style=\"width:{total:.0}px\"><colgroup>");
+            // a Markdown table at the widths its text gives it follows a theme that fills the page
+            let css = &self.opts.style.table;
+            let fill = css.fill && t.markdown_widths.is_some() && fdl_core::markdown::uses_content_widths(t) && total > 0.;
+            let _ = if fill { write!(out, "<table style=\"width:100%\"><colgroup>") } else { write!(out, "<table style=\"width:{total:.0}px\"><colgroup>") };
             for w in &t.col_widths {
-                let _ = write!(out, "<col style=\"width:{w:.0}px\">");
+                let _ = if fill { write!(out, "<col style=\"width:{:.4}%\">", if css.equal { 100. / t.ncols() as f32 } else { w * 100. / total }) } else { write!(out, "<col style=\"width:{w:.0}px\">") };
             }
         }
         out.push_str("</colgroup>");
@@ -559,6 +567,7 @@ impl Writer<'_> {
                 if let Some(v) = cell.valign.as_ref().filter(|v| matches!(v.as_str(), "top" | "center" | "middle" | "bottom")) {
                     let _ = write!(style, "vertical-align:{};", if v == "center" { "middle" } else { v.as_str() });
                 }
+                if cell.explicit_left && (if head { self.opts.style.table.header } else { self.opts.style.table.body }).align.is_some() { style.push_str("text-align:left;"); }
                 let _ = write!(out, "<{tag} dir=\"auto\"");
                 if cell.rowspan > 1 {
                     let _ = write!(out, " rowspan=\"{}\"", cell.rowspan);
@@ -776,6 +785,18 @@ mod tests {
         assert!(html("[TOC]\n\ntext\n").contains("[TOC]"));
     }
 
+    /// A theme's table rules reach the export: cells, the grid's width and place; a column set to `:---` keeps it (#977).
+    #[test]
+    fn table_theme_reaches_the_export() {
+        let st = crate::themes::parse("table{width:100%;margin-left:auto;margin-right:auto}th,td{text-align:center;vertical-align:middle}th{font-weight:bold}", &[]).unwrap().0;
+        let doc = crate::markdown::parse_file("| A | B |\n| :--- | --- |\n| x | 1234567 |\n", "t", None);
+        let h = to_html(&doc, &Options { sub_pages: &[], style: &st });
+        for want in ["th{font-weight:700;text-align:center;vertical-align:middle}", "td{text-align:center;vertical-align:middle}", "table{margin-left:auto;margin-right:auto}", "<table style=\"width:100%\">"] { assert!(h.contains(want), "{want}: {h}"); }
+        assert_eq!(h.matches("style=\"text-align:left;\"").count(), 2, "{h}");
+        let plain = to_html(&doc, &Options { sub_pages: &[], style: crate::themes::active() });
+        assert!(!plain.contains("text-align:left") && plain.contains("<table style=\"width:130px\">"), "{plain}");
+    }
+
     /// Two `[TOC]` lines list the same headings; one in a code block is the code it is; a heading's markup is never spliced in.
     #[test]
     fn toc_lines_print_safely_wherever_they_stand() {
@@ -867,7 +888,7 @@ mod tests {
     /// the four it can be, never text spliced into the style.
     #[test]
     fn exports_forbid_scripts_and_odd_vertical_align() {
-        let cell = |v: &str| TableCell { blocks: vec![Block::new(BlockKind::Text, RichText::plain("x"))], bg: None, valign: Some(v.into()), colspan: 1, rowspan: 1 };
+        let cell = |v: &str| TableCell { explicit_left: false, blocks: vec![Block::new(BlockKind::Text, RichText::plain("x"))], bg: None, valign: Some(v.into()), colspan: 1, rowspan: 1 };
         let table = Table { markdown_widths: None, col_widths: vec![100., 100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![cell("center"), cell("top\"><img src=x onerror=alert(1)><x \"")]], nowrap: vec![] };
         let doc = Document { title: RichText::plain("T"), blocks: vec![Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
         let h = to_html(&doc, &Options { sub_pages: &[], style: crate::themes::active() });

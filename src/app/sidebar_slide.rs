@@ -31,9 +31,10 @@ impl Workspace {
     /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
     /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
     pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        // Saving preferences syncs the file. Start the slide clock after that wait.
+        if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
         self.begin_slide(open);
         self.sidebar_open = open;
-        if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
     }
 
     /// Sidebar width for the current window: the dragged width, kept between

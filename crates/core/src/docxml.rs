@@ -758,6 +758,7 @@ fn parse_table(e: &Element) -> Table {
                     }
                 }
                 rows[r][c] = TableCell {
+                    explicit_left: false,
                     blocks: non_empty(parse_blocks(&td.children)),
                     bg: td.attr("background-color").map(|s| ColorName(s.into())),
                     valign: td.attr("vertical-align").filter(|v| matches!(*v, "top" | "center" | "middle" | "bottom")).map(str::to_string),

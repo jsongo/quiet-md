@@ -63,6 +63,8 @@ Themes with `--theme-base: feishu` use Feishu block rendering. The base only sup
 | `hr` | `border-top` (or `border-top-style` `-width` `-color`) | Divider (`dotted` / `solid` / `dashed`) | ✓ |
 | `table` (`td`) | `font-size` `line-height` `border-color` `border-radius` | Table text and rules | ✓ |
 | `th` | `background-color` | Header background | ✓ |
+| `th` `td` | `font-weight` `text-align` (`left` / `center` / `right`) `vertical-align` (`top` / `middle` / `bottom`) | Header and body cells, each on its own. Alignment set in the note (`:---`, `:---:`, `---:`, or a cell's own) comes first. In a rich-text document a cell left at the default alignment follows the theme. | ✓ |
+| `table` | `width` (`100%` / `auto`) `table-layout` (`auto` / `fixed`) `margin-left` `margin-right` (`auto` / `0`) | `width: 100%` stretches tables whose columns nobody resized to the page, in proportion, or equally with `table-layout: fixed`. Auto margins place a narrower table. Columns resized by hand keep their widths. | ✓ |
 | `.callout` | `border-radius` `border-width` `padding` (top / left) | Callout blocks | ✓ |
 
 ### Named colors in `:root`

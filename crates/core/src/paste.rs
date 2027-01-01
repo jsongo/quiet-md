@@ -1979,6 +1979,12 @@ fn divider(line: &str) -> bool {
     n == 3 || (first == '-' && n > 3)
 }
 
+/// Prefer a Mermaid fence to the syntax-highlighted HTML a browser copies with it.
+pub fn has_mermaid_fence(text: &str) -> bool {
+    text.lines().any(|line| fence(line).is_some_and(|(_, _, info)|
+        info.split_whitespace().next().is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))))
+}
+
 fn fence(line: &str) -> Option<(char, usize, &str)> {
     let t = line.trim_start();
     let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
@@ -2616,7 +2622,7 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
                     let mut blocks = cell_blocks(r.get(c).map_or("", String::as_str));
                     // Images carry their own alignment, independent of the text column.
                     for b in &mut blocks { if !matches!(b.kind, BlockKind::Image { .. }) { b.align = aligns[c]; } }
-                    TableCell { blocks, ..TableCell::empty() }
+                    TableCell { blocks, explicit_left: aligns[c] == Align::Left && seps[c].trim().starts_with([':', '：']), ..TableCell::empty() }
                 })
                 .collect()
         })
