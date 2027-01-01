@@ -67,27 +67,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Quiet.md 把文档库放在「文稿」里的 Quiet Notes 文件夹。</string>
-  <key>UTImportedTypeDeclarations</key><array><dict>
-    <key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>
-    <key>UTTypeDescription</key><string>Markdown</string>
-    <key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
-    <key>UTTypeTagSpecification</key><dict>
-      <key>public.filename-extension</key><array><string>md</string><string>markdown</string><string>mdown</string></array>
-      <key>public.mime-type</key><string>text/markdown</string>
-    </dict>
-  </dict></array>
-  <key>CFBundleDocumentTypes</key><array><dict>
-    <key>CFBundleTypeName</key><string>Markdown</string>
-    <key>CFBundleTypeRole</key><string>Editor</string>
-    <key>LSHandlerRank</key><string>Alternate</string>
-    <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
-    <key>CFBundleTypeExtensions</key><array><string>md</string><string>markdown</string><string>mdown</string></array>
-  </dict><dict>
-    <key>CFBundleTypeName</key><string>Folder</string>
-    <key>CFBundleTypeRole</key><string>Editor</string>
-    <key>LSHandlerRank</key><string>Alternate</string>
-    <key>LSItemContentTypes</key><array><string>public.folder</string></array>
-  </dict></array>
+$(cat packaging/macos/file-types.xml)
 </dict></plist>
 PLIST
 # No CFBundleURLTypes: quietmd:// links (`quiet open`) go to the installed Quiet.md only, never to

@@ -70,13 +70,14 @@ pub fn startup(existed: bool) {
     if p.seen_version == v { return }
     let upgraded = existed && (p.seen_version.is_empty() || crate::update::newer(v, &p.seen_version));
     PENDING.store(upgraded && notes().is_some(), Ordering::Relaxed);
+    if PENDING.load(Ordering::Relaxed) { crate::github_star::offer(&mut p) }
     p.seen_version = v.into();
     if let Err(e) = crate::prefs::save(&p) { log::warn!("changelog: {e:#}"); }
 }
 
 /// The card, while it has not been closed: this version's notes, and the
-/// move to real folders when it happened this launch.
-pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Option<AnyElement> {
+/// move to real folders when it happened this launch. `sidebar`: its width.
+pub fn card(sidebar: f32, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Option<AnyElement> {
     // the site's live demo is not an update anyone installed
     if cfg!(target_family = "wasm") { return None }
     let notes = notes().filter(|_| PENDING.load(Ordering::Relaxed));
@@ -136,9 +137,11 @@ pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_
             // A line cut by the card's bottom edge fades out instead; gone once the list is at its end.
             .when(more, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(24.))
                 .bg(linear_gradient(180., linear_color_stop(face.opacity(0.), 0.), linear_color_stop(face, 1.))))))
-        .when(more_link, |c| c.child(div().flex_none().pt(px(6.)).child(Button::link("changelog-more").label(crate::l10n::tr("查看完整更新日志", "See the full changelog")).sized(ButtonSize::Xs)
+        // the link's own padding and clear border (8 + 1) hang out, so its words start where the title does
+        .when(more_link, |c| c.child(div().flex_none().pt(px(6.)).ml(px(-9.)).flex().child(Button::link("changelog-more").label(crate::l10n::tr("查看完整更新日志", "See the full changelog")).sized(ButtonSize::Xs)
             .relative().children(crate::devtools::anchor_probe("changelog-more"))
-            .on_click(move |e, w, cx| { PENDING.store(false, Ordering::Relaxed); on_more(e, w, cx); }))))
+            .on_click(move |e, w, cx| { PENDING.store(false, Ordering::Relaxed); on_more(e, w, cx); })))
+            .children(crate::github_star::row(body, sidebar)))
         .into_any_element())
 }
 

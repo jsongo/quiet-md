@@ -20,6 +20,8 @@ web-sqlite = ["dep:rusqlite", "dep:sqlite-wasm-rs"]
 # What the tests make end-to-end encrypted libraries with, as 0.2.8–0.2.13 did (the keys set up, a
 # folder encrypted): for the web client's tests of making them plaintext. Goes with the migration.
 e2ee-fixtures = []
+# `kept`: what the app's `hotpatch` development build keeps while its own code is replaced.
+hotpatch = []
 
 # Needs the fixtures that make an encrypted library (`--features e2ee-fixtures`).
 [[test]]
@@ -64,7 +66,7 @@ getrandom = "0.3"
 # Mermaid flowcharts as board elements (`board::mermaid`): the vendored renderer the app draws
 # Mermaid blocks with (vendor/pele-rs/README.md); the types the app draws, as the ones not
 # converted are inserted as their picture.
-pele-rs = { path = "../../vendor/pele-rs", optional = true, default-features = false, features = ["flowchart", "sequence", "class", "state", "er", "gantt", "pie", "mindmap", "journey", "timeline", "git", "quadrantchart", "xychart"] }
+pele-rs = { path = "../../vendor/pele-rs", optional = true, default-features = false, features = ["flowchart", "sequence", "class", "state", "er", "gantt", "pie", "mindmap", "journey", "timeline", "git", "quadrantchart", "xychart", "sankey", "kanban", "packet", "block", "architecture", "requirement", "c4", "radar", "treemap", "railroad"] }
 
 
 # Cloud sync's HTTP (`remote::UreqHttp`): connections kept open between
@@ -73,6 +75,9 @@ pele-rs = { path = "../../vendor/pele-rs", optional = true, default-features = f
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "socks-proxy"] }
 [target.'cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))'.dependencies]
 keyring = "=4.2.0"
+# Code and text files (`text_file`): which encoding an old one is in, and back.
+chardetng = "1"
+encoding_rs = "0.8"
 # Android: the app sets keyring-core's default store to the Android Keystore's (src/android.rs).
 [target.'cfg(target_os = "android")'.dependencies]
 keyring-core = "=1.1.0"
@@ -95,7 +100,7 @@ sha2 = "0.10.9"
 
 # file_ids: a file's NTFS index (GetFileInformationByHandle), what an inode is elsewhere.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time"] }
 # Which agent runs the CLI: the processes above it (`provenance::ancestors`); whether an app runs (`control`).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

@@ -3,7 +3,7 @@
 use crate::app::Workspace;
 use crate::theme::{self, Theme};
 use crate::ui::{TipExt, TitleBarExt};
-use crate::sidebar::{LIST_LIFT, SB_X, TOUCH_BUTTON_X, toggle_glyph};
+use crate::sidebar::{LIST_TOP, SB_X, TOUCH_BUTTON_X, toggle_glyph};
 #[cfg(target_family = "wasm")]
 use crate::{shell::View, sidebar::SNAP_FOOT};
 use gpui::{prelude::FluentBuilder, *};
@@ -31,9 +31,10 @@ impl Workspace {
     /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
     /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
     pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        // Saving preferences syncs the file. Start the slide clock after that wait.
+        if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
         self.begin_slide(open);
         self.sidebar_open = open;
-        if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
     }
 
     /// Sidebar width for the current window: the dragged width, kept between
@@ -113,7 +114,7 @@ impl Workspace {
             .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
         let head = div()
             .h(px(crate::design::HEADER_H))
-            .mb(px(-LIST_LIFT))
+            .mb(px(LIST_TOP))
             .flex_none()
             .flex()
             .items_center()
@@ -126,19 +127,17 @@ impl Workspace {
                 .children(crate::app::settings::update_pill(cx).map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
                 .child(div().flex_1());
         }
-        // macOS: the toggle right after the traffic lights (Finder, Notes), the very spot where the
-        // page's 展开侧栏 waits with the sidebar hidden (`sidebar_opener`, 4 past the lights), so it
-        // stays put as the sidebar opens and closes; `first` keeps the sidebar's right end.
-        let toggle = crate::ui::sidebar_opener("collapse-sidebar").ml(px(4.)).icon(toggle_glyph(true))
+        // macOS: 收起侧栏排在右侧按钮组（排序、添加文件夹、标签）的最后面。
+        let toggle = crate::ui::header_icon("collapse-sidebar", toggle_glyph(true))
             .tip(crate::l10n::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
             .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
         head.pl(px(theme::traffic_lights_w()))
             .pr(px(SB_X + 4.))
-            .child(toggle)
             .child(div().flex_1())
             .children(crate::app::settings::update_pill(cx))
             .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP))
-                .children(first))
+                .children(first)
+                .child(toggle))
     }
 
     /// Width handle: a 15px hit strip straddling the sidebar edge (6px inside,

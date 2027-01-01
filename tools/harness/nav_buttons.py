@@ -4,8 +4,8 @@ Opens Alpha, then Bravo: the side button "back" shows Alpha again and "forward"
 Bravo. Going back and opening a new page (Charlie) drops what was ahead, as in a
 browser: "forward" then changes nothing. With the search or 移动到 dialog open,
 neither the buttons nor ⌘[ change the page behind it; with a row's menu open,
-the press closes the menu and only the next one goes back. A board opened after Alpha still lets
-the buttons walk back to it — they act on the document history the way the 前往
+the press closes the menu and only the next one goes back. A board opened from the library folder lets
+the buttons walk back through that folder to Alpha — they act on the document history the way the 前往
 menu and Alt+←/→ do, leaving the board's own ⌘[ / ⌘] to their block moves.
 
 The buttons are fed as `MouseButton::Navigate(..)` mouse-down events, as GPUI
@@ -35,7 +35,7 @@ source = work / "source"
     C: {"created": 3, "modified": 3, "opened": 3},
 }))
 (source / "preferences.json").write_text(json.dumps({
-    "theme": "craft", "appearance": "light", "english": True, "seen_version": "0.1.10",
+    "theme": "craft", "appearance": "light", "english": True, "language": "en", "seen_version": "0.1.10",
     "auto_update": False, "quick_hotkey": False, "remote_images": False,
 }))
 (source / "docs" / (A + ".xml")).write_text("<title>Alpha</title>\n<p>BODY ALPHA</p>\n")
@@ -52,7 +52,7 @@ showing Alpha
 row Bravo
 wait 700
 showing Bravo
-# the side buttons walk the history like ⌘[ / ⌘]
+# the side buttons walk the history like Back / Forward
 nav back
 wait 500
 showing Alpha
@@ -76,13 +76,13 @@ showing Alpha
 nav forward
 wait 500
 showing Charlie
-# a dialog over the page: neither the buttons nor ⌘[ change the page behind it
-# (⌘J: the keys still reach the window after the buttons changed the page)
-key cmd-j
+# a dialog over the page: neither the buttons nor Back change the page behind it
+# (Search: the keys still reach the window after the buttons changed the page)
+key secondary-j
 wait 600
 nav back
 wait 400
-key cmd-[
+key secondary-[
 wait 400
 key escape
 wait 500
@@ -93,7 +93,7 @@ row Move to
 wait 600
 nav back
 wait 400
-key cmd-[
+key secondary-[
 wait 400
 click 20 830
 wait 500
@@ -110,19 +110,30 @@ showing Alpha
 nav forward
 wait 500
 showing Charlie
-# a board opened after Alpha: "back" still returns to Alpha
+# The folder used to create the board is itself a history stop.
 row Alpha
 wait 700
 showing Alpha
 row lib
 wait 800
+showing lib
 anchor create-folder
 wait 500
 row Board
 wait 1500
+showing Untitled board
+nav back
+wait 800
+showing lib
 nav back
 wait 800
 showing Alpha
+nav forward
+wait 800
+showing lib
+nav forward
+wait 800
+showing Untitled board
 quit
 """
 script = work / "steps.txt"
@@ -134,6 +145,7 @@ subprocess.run([sys.executable, str(here / "run.py"), str(script), str(source), 
 log = (run / "log").read_text(errors="replace")
 
 # Nothing of this run is left running.
-left = subprocess.run(["pgrep", "-fl", "quiet_md"], capture_output=True, text=True).stdout
-assert str(run / "lib") not in left and str(script) not in left, f"still running: {left}"
+if os.name == "posix":
+    left = subprocess.run(["pgrep", "-fl", "quiet_md"], capture_output=True, text=True).stdout
+    assert str(run / "lib") not in left and str(script) not in left, f"still running: {left}"
 print(f"ok: side buttons walked the history, also back from a board; see {run / 'log'}")

@@ -58,7 +58,7 @@ pub(crate) type K = (&'static str, usize);
 type Page = fn(&mut Gallery, &mut Window, &mut Context<Gallery>) -> Div;
 const PAGES: [(&str, &str, Page); 16] = [
     ("按钮", "Button：六种变体、五种尺寸、图标按钮、工具按钮", pages::buttons),
-    ("输入", "Field、Select、Textarea、Label", pages::fields),
+    ("输入", "Field、Select、Textarea、Label、Code", pages::fields),
     ("选择控件", "Checkbox、Radio、Switch、Segmented、Swatch、Slider", pages::toggles),
     ("标签", "Badge、Kbd、KbdGroup、关联、人员", pages::badges),
     ("菜单", "Popover、MenuItem、MenuLabel、MenuSeparator；应用和数据库的菜单", pages::menus),
@@ -82,6 +82,9 @@ pub(crate) struct Inputs {
     pub links: Entity<TextField>, pub option: Entity<TextField>, pub rename: Entity<TextField>,
     /// On GPUI Kit's input (`design::Input`), an address: full-width `＠` `。` go in as ASCII.
     pub kit: Entity<crate::design::Input>,
+    /// 代码编辑区.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub code: Entity<crate::design::code::Code>,
 }
 impl Inputs {
     fn all(&self) -> [&Entity<TextField>; 11] { [&self.name, &self.search, &self.area, &self.menu_search, &self.title, &self.value, &self.find, &self.pages, &self.links, &self.option, &self.rename] }
@@ -122,6 +125,8 @@ impl Gallery {
             menu_search: field("查找或创建选项", "", cx), title: field("字段名称", "Status", cx), value: field("值", "300", cx), find: field("搜索", "body", cx),
             pages: field("", "336", cx), links: field("搜索记录", "", cx), option: field("选项名称", "Reading", cx), rename: field("文档标题", "周报 · 第 47 周", cx),
             kit: cx.new(|cx| { let mut t = crate::design::Input::new("name@example.com", window, cx); t.size = text_sm(); t.email = true; t }),
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            code: cx.new(|cx| crate::design::code::Code::new("// 改一改\nfn main() {\n    let n = 3;\n    println!(\"{n}\");\n}\n".into(), quiet_highlight::Grammar::load("rust"), crate::editor::code_look(), window, cx)),
         };
         cx.subscribe_in(&inputs.kit, window, |g: &mut Gallery, _, ev: &TextFieldEvent, _, cx| { if let TextFieldEvent::Cancel = ev { g.open = None; g.dialog = None; } cx.notify(); }).detach();
         inputs.area.update(cx, |t, _| { t.multiline = true; t.wrap = true; });

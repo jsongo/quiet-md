@@ -1,5 +1,5 @@
 #!/bin/bash
-# The nightly performance gate (docs/performance/gate.md): the macOS package of the latest nightly CI
+# The nightly performance gate (docs/performance/gate.md): the macOS executable of the latest nightly CI
 # run on main, measured on the UI machine with tools/perf/suite.py, compared with
 # tools/perf/baseline.json, and the result posted on that commit as the `perf/nightly` status (red
 # when something got worse beyond its tolerance).
@@ -19,12 +19,12 @@ while [ $# -gt 0 ]; do case "$1" in
   *) say "unknown option $1"; exit 2 ;; esac; done
 slug="$(gh repo view --json nameWithOwner -q .nameWithOwner)" || { say "gh cannot see the repository"; exit 2; }
 if [ -z "$run" ]; then
-  # The newest nightly whose macOS job made its packages (the run as a whole may be red elsewhere).
+  # The newest nightly whose macOS job uploaded a build (the run as a whole may be red elsewhere).
   for id in $(gh run list --workflow ci.yml --event schedule --branch main -L 6 --json databaseId,status -q '.[] | select(.status=="completed") | .databaseId'); do
-    gh api "repos/$slug/actions/runs/$id/artifacts" -q '.artifacts[].name' 2>/dev/null | grep -qx macos-validation-packages && { run=$id; break; }
+    gh api "repos/$slug/actions/runs/$id/artifacts" -q '.artifacts[].name' 2>/dev/null | grep -Eqx 'macos-(perf-binary|validation-packages)' && { run=$id; break; }
   done
 fi
-[ -n "$run" ] || { say "no nightly run with macOS packages"; exit 2; }
+[ -n "$run" ] || { say "no nightly run with a macOS build"; exit 2; }
 sha="$(gh run view "$run" --json headSha -q .headSha)"; short="${sha:0:8}"
 state="$HOME/Library/Caches/quiet-perf-nightly"; mkdir -p "$state"
 if [ $force = 0 ] && grep -qx "$sha" "$state/measured" 2>/dev/null; then say "$short already measured"; exit 0; fi
@@ -32,12 +32,30 @@ out="${PERF_NIGHTLY_DIR:-$state/$(date +%Y%m%d)-$short}"; rm -rf "$out"; mkdir -
 post() { [ $status = 1 ] && gh api "repos/$slug/statuses/$sha" -f state="$1" -f context=perf/nightly -f description="$2" >/dev/null; }
 git fetch -q origin "$sha" && git checkout -q --detach "$sha" || { say "cannot check out $short"; exit 2; }
 say "measuring $short (CI run $run) into $out"
-gh run download "$run" -n macos-validation-packages -D "$out/pkg" || { say "download failed"; exit 2; }
-zip="$(ls "$out"/pkg/*/quiet-md-*-macos-arm64-unsigned.zip "$out"/pkg/quiet-md-*-macos-arm64-unsigned.zip 2>/dev/null | head -1)"
-[ -n "$zip" ] || { say "no arm64 package in the artifact"; exit 2; }
-mkdir -p "$out/x" && ditto -x -k "$zip" "$out/x" || exit 2
+# Nightlies supply a plain dist binary. Explicit release runs and older nightlies
+# still supply signed app bundles inside the validation archive.
+artifacts=$(gh api "repos/$slug/actions/runs/$run/artifacts" -q '.artifacts[].name') || exit 2
+if grep -qx macos-perf-binary <<< "$artifacts"; then
+  gh run download "$run" -n macos-perf-binary -D "$out/pkg" || exit 2
+  app="$out/x/Quiet.app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" || exit 2
+  install -m 755 "$out/pkg/quiet_md" "$app/Contents/MacOS/quiet_md" || exit 2
+  ln -s quiet_md "$app/Contents/MacOS/quiet" || exit 2
+  python3 - "$app/Contents/Info.plist" <<'PYTHON' || exit 2
+import plistlib, sys
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump(dict(CFBundleIdentifier="com.s1dashu.quietmd.perf-nightly", CFBundleName="Quiet perf nightly",
+                      CFBundleExecutable="quiet_md", CFBundlePackageType="APPL", NSHighResolutionCapable=True), f)
+PYTHON
+else
+  gh run download "$run" -n macos-validation-packages -D "$out/pkg" || { say "download failed"; exit 2; }
+  zip="$(ls "$out"/pkg/*/quiet-md-*-macos-arm64-unsigned.zip "$out"/pkg/quiet-md-*-macos-arm64-unsigned.zip 2>/dev/null | head -1)"
+  [ -n "$zip" ] || { say "no arm64 package in the artifact"; exit 2; }
+  mkdir -p "$out/x" && ditto -x -k "$zip" "$out/x" || exit 2
+  app="$(ls -d "$out"/x/*.app | head -1)"
+fi
 apps="$repo/target/perf/apps"; rm -rf "$apps"; mkdir -p "$apps"
-tools/perf/launch/mkbundle.sh "$(ls -d "$out"/x/*.app | head -1)" "$apps/nightly.app" nightly >/dev/null || exit 2
+tools/perf/launch/mkbundle.sh "$app" "$apps/nightly.app" nightly >/dev/null || exit 2
 post pending "measuring on the UI machine"
 # PERF_HOLD_LOCK=<file>: held (lockf) while measuring, for whatever else uses the UI machine to stay off it.
 hold=(); [ -n "${PERF_HOLD_LOCK:-}" ] && hold=(lockf -k "$PERF_HOLD_LOCK")

@@ -28,7 +28,7 @@ pub(super) const META: &str = "meta";
 pub(super) const FOLDER_ITEM: &str = "_root";
 /// The fields of an item this build reads and writes; others (a newer
 /// build's) are kept as they are.
-pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "folder_pinned", "order", "root_order", "width", "catalogue_closed", "reading", "locked", "info", "refs_hidden", "kept", "table_widths", "table_nowrap", "table_merges", "table_merge_keys", "folds", "wraps", "unwraps", "code_captions", "feishu"];
+pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "folder_pinned", "order", "root_order", "width", "catalogue_closed", "reading", "locked", "info", "refs_hidden", "wall", "gallery", "kept", "table_widths", "table_nowrap", "table_merges", "table_merge_keys", "folds", "wraps", "unwraps", "code_captions", "feishu"];
 
 type Fields = BTreeMap<String, (Value, u64)>;
 
@@ -640,6 +640,12 @@ pub(super) fn commit(root: &Path, me: &Device, clock: &std::cell::Cell<u64>, cha
 /// still as it read them. Not written: `merged` holds changes the disk does
 /// not, so the next look reads everything again.
 pub(super) fn commit_over(root: &Path, me: &Device, clock: &std::cell::Cell<u64>, merged: &mut Merged, changes: Vec<(String, String, Value)>, warnings: &mut Vec<String>) -> Result<()> {
+    prepare_commit(root, me, merged, warnings);
+    commit_refreshed(root, me, clock, merged, changes)
+}
+
+/// A background save can finish only if the library under its lock is still the one it took.
+pub(super) fn prepare_commit(root: &Path, me: &Device, merged: &mut Merged, warnings: &mut Vec<String>) -> bool {
     // This device's own files that iCloud moved to the cloud (优化 Mac
     // 储存空间) hold fields no other device has: brought down and read
     // before they are written over. Those that don't come are not written.
@@ -648,7 +654,10 @@ pub(super) fn commit_over(root: &Path, me: &Device, clock: &std::cell::Cell<u64>
     // Its `device.json` is asked for too, not waited for (`write_own` leaves it).
     let device = dir(root).join(&me.id).join("device.json");
     if in_cloud(&device) { ask_download(&device); }
-    refresh(root, &me.id, merged, warnings);
+    refresh(root, &me.id, merged, warnings)
+}
+
+pub(super) fn commit_refreshed(root: &Path, me: &Device, clock: &std::cell::Cell<u64>, merged: &mut Merged, changes: Vec<(String, String, Value)>) -> Result<()> {
     let shards: BTreeSet<u8> = changes.iter().map(|c| shard_of(&c.0)).collect();
     if !changes.is_empty() {
         let ts = stamp(clock, merged.max);

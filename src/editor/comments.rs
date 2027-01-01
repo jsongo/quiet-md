@@ -27,25 +27,25 @@ use std::rc::Rc;
 
 /// The pane: its cards' width, the room round them, and what it takes from the page (飞书: 270 in 295).
 pub const CARD_W: f32 = 270.;
-const PAD: f32 = 12.;
+pub(super) const PAD: f32 = 12.;
 pub const COLUMN: f32 = CARD_W + 2. * PAD + 1.;
 /// The pane's head, 评论（N） and >>.
-const HEAD: f32 = 40.;
+pub(super) const HEAD: f32 = 40.;
 /// How far past the column's sides its cards' shadows may fall.
 const SHADE: f32 = 32.;
 /// Between two cards pushed apart.
-const CARD_GAP: f32 = 20.;
+pub(super) const CARD_GAP: f32 = 20.;
 /// Below the last card, with the page scrolled to its end.
 const CARD_END: f32 = 40.;
 /// A card not measured yet.
-const CARD_H: f32 = 96.;
+pub(super) const CARD_H: f32 = 96.;
 /// A pane narrower than this (a split pane, a narrow window) has no column: its marks in the margin,
 /// a thread picked opening in the sheet at the bottom; a phone always uses the sheet.
 pub const COLUMN_MIN_PANE: f32 = 600.;
 /// A line's box to type in, and the room each card keeps for its 回复 line.
 const REPLY_H: f32 = 32.;
 /// A card's head: its quote, and the tools (icon-xs, 24) beside it.
-const TOOL_H: f32 = 24.;
+pub(super) const TOOL_H: f32 = 24.;
 /// The @ panel's tallest, scrolling past it.
 const AT_MAX_H: f32 = 320.;
 
@@ -130,10 +130,10 @@ pub struct CommentUi {
 }
 
 /// How long a card takes to slide to its new place (飞书: `transform 0.3s cubic-bezier(0, 0, 0.52, 1)`).
-const SLIDE: f32 = 0.3;
+pub(super) const SLIDE: f32 = 0.3;
 
 /// Where along a slide `t` (0–1) of `SLIDE` a card is: ease-out, near 飞书's curve.
-fn ease(t: f32) -> f32 { 1. - (1. - t.clamp(0., 1.)).powi(3) }
+pub(super) fn ease(t: f32) -> f32 { 1. - (1. - t.clamp(0., 1.)).powi(3) }
 
 /// Words selected by the pointer in one of a card's texts (`key`: its quote or a reply), as the
 /// page's are: dragged, a word on a double click, the paragraph on a triple one.
@@ -157,8 +157,8 @@ pub struct At { pub field: Which, trigger: usize, start: usize, selected: usize 
 
 /// 回应's choices (飞书's 默认表情, the first row).
 /// 展开评论's tab: its top in the page and its height.
-const TAB_TOP: f32 = 8.;
-const TAB_H: f32 = 32.;
+pub(super) const TAB_TOP: f32 = 8.;
+pub(super) const TAB_H: f32 = 32.;
 pub const REACTIONS: &[&str] = &["👍", "👌", "😊", "🎉", "❤️", "👏", "🙏", "😂", "🤔", "✅"];
 
 #[derive(Clone)]
@@ -282,6 +282,7 @@ impl Editor {
 
     /// The open thread on the character at `p` (or just before it), the innermost (shortest) first.
     pub(super) fn comment_at(&self, p: Pos) -> Option<String> {
+        if self.no_comments { return None }
         let t = self.core.text_of(p.block)?;
         let mut best: Option<(usize, String)> = None;
         for (r, m) in t.spans() {
@@ -299,7 +300,7 @@ impl Editor {
     /// filled while their thread is picked or pointed at. A block commented as a whole has its
     /// text so (飞书), but for code, which keeps its bar.
     pub(super) fn comment_runs(&self, id: BlockId, text: &RichText) -> Vec<(std::ops::Range<usize>, bool)> {
-        if self.core.doc.comments.is_empty() && self.cm.draft.is_none() { return vec![] }
+        if self.no_comments || self.core.doc.comments.is_empty() && self.cm.draft.is_none() { return vec![] }
         let lit = |ids: &[String]| ids.iter().any(|c| self.cm.active.as_ref() == Some(c) || self.cm.hover.as_ref() == Some(c));
         let mut out: Vec<(std::ops::Range<usize>, bool)> = vec![];
         if let Some(b) = self.core.block(id) && !matches!(b.kind, BlockKind::Code { .. }) && b.comments.iter().any(|c| self.cm.live.contains(c)) && !text.is_empty() {
@@ -344,6 +345,7 @@ impl Editor {
 
     /// A block anchored as a whole to an open (or the selected) thread: the bar beside it.
     pub(super) fn block_commented(&self, id: BlockId) -> Option<bool> {
+        if self.no_comments { return None }
         let b = self.core.block(id)?;
         if b.comments.is_empty() { return None }
         let active = self.cm.active.as_ref().is_some_and(|a| b.comments.contains(a));
@@ -355,6 +357,7 @@ impl Editor {
 
     /// The threads the pane shows: open, on text or blocks still in the page, in the page's order.
     fn pane_threads(&self) -> Vec<&Thread> {
+        if self.no_comments { return vec![] }
         let mut seen = HashSet::new();
         let order: Vec<&str> = self.cm.spans.iter().filter(|s| seen.insert(s.id.as_str())).map(|s| s.id.as_str()).collect();
         let mut out: Vec<&Thread> = self.core.doc.comments.iter().filter(|t| t.solved.is_none() && !t.whole && order.contains(&t.id.as_str())).collect();
@@ -401,6 +404,7 @@ impl Editor {
 
     /// 评论 (⌘⌥M, the toolbar, the menus): a card for a new comment on what is selected.
     pub fn start_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.no_comments { return }
         if self.preview { self.read_only_toast(cx); return }
         let block_sel = self.core.block_sel;
         if self.core.comment_targets().is_empty() {
@@ -414,6 +418,7 @@ impl Editor {
 
     /// 全文评论: the box at the page's end, scrolled to and typed in.
     pub fn start_page_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.no_comments { return }
         if self.preview { self.read_only_toast(cx); return }
         self.cm.page_open = true;
         let n = self.list.item_count();
@@ -612,11 +617,12 @@ impl Editor {
     /// The pane (or, folded, the marks in the margin), or a narrow pane's sheet. Built from last
     /// frame's layout, with the overlays.
     pub(super) fn comment_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.no_comments { return None }
         self.sync_comments();
         if std::mem::take(&mut self.cm.orphaned) > 0 {
             let me = cx.entity().downgrade();
             let t = crate::design::Toast::new(ToastKind::Info, tr("评论的原文已删除", "The commented text was deleted"))
-                .description(tr("评论仍保留，在文件夹「…」菜单的「查看评论」里。", "The comment is kept, under Comments in the folder’s … menu."))
+                .description(tr("评论仍保留，在「…」菜单的「历史评论」里。", "The comment is kept, under Comment history in the … menu."))
                 .action(tr("撤销", "Undo"), move |window, cx| { let _ = me.update(cx, |e, cx| e.on_undo(&super::keymap::Undo, window, cx)); });
             // shown after this frame: the toaster draws the windows again
             let w = window.window_handle();
@@ -1282,20 +1288,22 @@ impl Editor {
         })));
         let first = self.core.doc.comments.iter().find(|x| x.id == t).is_some_and(|x| x.replies.first().is_some_and(|y| y.id == r));
         let (t3, r3) = (t.clone(), r.clone());
-        p = p.child(MenuItem::new("cm-delete").label(tr("删除", "Delete"))
+        p = p.child(MenuItem::new("cm-delete").label(tr("删除", "Delete")).destructive(true)
             .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.delete_thread(&t3, if first { None } else { Some(r3.as_str()) }, window, cx) })));
         self.hang_off_tools(2. * crate::design::menu::PAD + 3. * crate::design::menu::ROW_H, p)
     }
 
     // ---- 历史评论
 
-    /// 历史评论 (the page's 更多): the solved threads, the last solved first, each with 重新打开 and 🗑.
+    /// 历史评论 (the page's 更多): what the pane no longer shows, the last touched first: the open threads whose
+    /// words were deleted, each with 🗑, and the solved ones, with 重新打开 too. 所有评论 at its foot.
     pub fn toggle_history(&mut self, cx: &mut Context<Self>) { self.cm.history = !self.cm.history; cx.notify() }
 
     fn history_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.cm.history { return None }
-        let mut solved: Vec<Thread> = self.core.doc.comments.iter().filter(|t| t.solved.is_some()).cloned().collect();
-        solved.sort_by_key(|t| std::cmp::Reverse(t.solved.as_ref().map_or(0, |s| s.at)));
+        let gone = comments::detached(&self.core.doc);
+        let mut solved: Vec<Thread> = self.core.doc.comments.iter().filter(|t| t.solved.is_some() || gone.contains(&t.id)).cloned().collect();
+        solved.sort_by_key(|t| std::cmp::Reverse(t.solved.as_ref().map_or(t.touched(), |s| s.at)));
         let vh = self.pane_size().height.as_f32();
         let mut list = div().id("cm-history").flex().flex_col().overflow_y_scroll().max_h(px((vh - 80.).clamp(200., 560.)));
         if solved.is_empty() {
@@ -1308,10 +1316,10 @@ impl Editor {
             let quote = if t.whole { tr("全文评论", "On the page").to_string() } else { comments::anchor_texts(&self.core.doc).get(&t.id).cloned().unwrap_or_else(|| t.quote.clone()) };
             let mut item = div().flex().flex_col().gap(px(10.)).px(px(16.)).py(px(14.)).border_b_1().border_color(color::border())
                 .child(div().flex().items_center().gap(px(8.))
-                    .child(div().flex_1().text_size(px(13.)).text_color(color::foreground()).child(tr("已解决此评论", "Resolved")))
-                    .child(Button::link(SharedString::from(format!("cm-reopen-{}", t.id))).sized(ButtonSize::Xs).label(tr("重新打开", "Reopen"))
+                    .child(div().flex_1().text_size(px(13.)).text_color(color::foreground()).child(if t.solved.is_some() { tr("已解决此评论", "Resolved") } else { tr("原文已删除", "Text deleted") }))
+                    .when(t.solved.is_some(), |d| d.child(Button::link(SharedString::from(format!("cm-reopen-{}", t.id))).sized(ButtonSize::Xs).label(tr("重新打开", "Reopen"))
                         .on_click(cx.listener(move |e, _, window, cx| e.solve_comment(&a, false, window, cx))))
-                    .child(div().w(px(1.)).h(px(12.)).bg(color::border()))
+                    .child(div().w(px(1.)).h(px(12.)).bg(color::border())))
                     .child(icon_btn(SharedString::from(format!("cm-hdel-{}", t.id)), "bin").tip(tr("删除", "Delete"), None)
                         .on_click(cx.listener(move |e, _, window, cx| e.delete_thread(&b, None, window, cx)))))
                 .child(div().px(px(8.)).py(px(8.)).rounded(px(crate::design::R - 6.)).bg(color::muted()).child(self.quote_line(Some(&t.id), &quote, false, cx)));
@@ -1330,6 +1338,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().h(px(48.)).px(px(16.)).flex().items_center().gap(px(6.)).border_b_1().border_color(color::border())
                 .child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(tr("历史评论", "Comment history")))
+                .child(Button::link("cm-all").sized(ButtonSize::Xs).label(tr("所有评论", "All comments")).on_click(cx.listener(|e, _, _, cx| { e.cm.history = false; cx.emit(super::view::EditorEvent::AllComments); cx.notify() })))
                 .child(icon_btn("cm-history-close", "x").on_click(cx.listener(|e, _, _, cx| { e.cm.history = false; cx.notify() }))))
             .child(list);
         // hung under the top bar's 更多, at the pane's top right (飞书)
@@ -1542,6 +1551,7 @@ impl Editor {
 
     /// 全文评论: a heading, the page's comments by time, and a box (飞书's, at the page's end).
     pub(super) fn page_comments(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.no_comments { return None }
         let threads: Vec<Thread> = self.core.doc.comments.iter().filter(|t| t.whole && t.solved.is_none()).cloned().collect();
         if threads.is_empty() && !self.cm.page_open { return None }
         let f = self.cm.page_field.clone();
@@ -1572,7 +1582,7 @@ fn watch(keep: &Rc<Cell<Option<Bounds<Pixels>>>>, open: bool, me: EntityId) -> i
 /// A card of the pane: flat with an edge; picked, lifted to the popover's edge and drop (its quote's
 /// bar taking the comment colour ties it to its words). No coloured bar along the top: a straight
 /// band under round corners ends in points.
-fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+pub(super) fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     let r = crate::design::R - 4.;
     div().id(id).relative().flex().flex_col().gap(px(10.)).px(px(12.)).pt(px(8.)).pb(px(12.)).rounded(px(r))
         .text_color(color::foreground()).cursor_default()
@@ -1586,7 +1596,7 @@ fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
 pub fn pane_ground() -> Hsla { color::background() }
 
 /// The box a comment or reply is typed in: a line high, growing with what is typed.
-fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -> impl IntoElement {
+pub(super) fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -> impl IntoElement {
     let b = div().id(id).min_h(px(REPLY_H)).px(px(10.)).py(px(4.)).flex().items_center().rounded(px(crate::design::R - 6.)).bg(color::field()).border_1()
                 // 飞书: typing, the edge takes the emphasis colour; ours is every field's focus ring (design::field)
         .map(|d| if focused { d.border_color(color::ring()).shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]) } else { d.border_color(color::input()) });
@@ -1594,7 +1604,7 @@ fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -
 }
 
 /// 取消 and 发送 (or 确认), at the right under a box.
-fn send_row(id: &'static str, cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, send: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, label: &'static str) -> impl IntoElement {
+pub(super) fn send_row(id: &'static str, cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, send: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, label: &'static str) -> impl IntoElement {
     div().flex().justify_end().gap(px(8.))
         .child(Button::outline(SharedString::from(format!("{id}-cancel"))).sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(move |e, w, cx| { cx.stop_propagation(); cancel(e, w, cx) }))
         .child(Button::primary(SharedString::from(format!("{id}-send"))).sized(ButtonSize::Sm).label(label).on_click(move |e, w, cx| { cx.stop_propagation(); send(e, w, cx) }))
@@ -1603,13 +1613,13 @@ fn send_row(id: &'static str, cancel: impl Fn(&ClickEvent, &mut Window, &mut App
 /// A small tool of the pane (a card's, a reply's, the column's): the design system's ghost icon-xs
 /// `Button` (24 square, `muted` under the pointer and while its menu is open), its glyph in
 /// `muted-foreground` (shadcn's secondary actions).
-struct IconBtn { id: ElementId, icon: &'static str, selected: bool, lit: bool }
-fn icon_btn(id: impl Into<ElementId>, icon: &'static str) -> IconBtn { IconBtn { id: id.into(), icon, selected: false, lit: false } }
+pub(super) struct IconBtn { id: ElementId, icon: &'static str, selected: bool, lit: bool }
+pub(super) fn icon_btn(id: impl Into<ElementId>, icon: &'static str) -> IconBtn { IconBtn { id: id.into(), icon, selected: false, lit: false } }
 impl IconBtn {
     fn selected(mut self, on: bool) -> Self { self.selected = on; self }
     /// On for you (your 👍 given): the glyph in the comment colour on a pressed ground.
     fn lit(mut self, on: bool) -> Self { self.lit = on; self.selected |= on; self }
-    fn tip(self, text: &'static str, _: Option<()>) -> Button { self.el().tip(text, None) }
+    pub(super) fn tip(self, text: &'static str, _: Option<()>) -> Button { self.el().tip(text, None) }
     fn on_click(self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Button { self.el().on_click(f) }
     fn el(self) -> Button {
         let fg = if self.lit { crate::theme::Theme::comment_line() } else { color::muted_foreground() };
@@ -1625,7 +1635,7 @@ impl IconBtn {
 }
 
 /// What the cards need below the page's end at `end`, the lowest reaching down to `low`.
-fn room_below(low: f32, end: f32) -> f32 { if low <= end { 0. } else { (low - end + CARD_END).ceil() } }
+pub(super) fn room_below(low: f32, end: f32) -> f32 { if low <= end { 0. } else { (low - end + CARD_END).ceil() } }
 
 /// `a` comes before `b` (or is `b`) in the page's order.
 fn pos_le(core: &super::core::Core, a: Pos, b: Pos) -> bool {

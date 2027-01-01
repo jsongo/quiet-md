@@ -49,6 +49,7 @@ Themes with `--theme-base: feishu` use Feishu block rendering. The base only sup
 | `em` (`i`) | `color` | Italic text. Inside bold text, the `strong` color applies. | ✓ |
 | `a` | `color` `text-decoration` (`underline` / `none`) `text-decoration-color` | Links. With `underline`, the line is always visible. | ✓ |
 | `a:hover` | `color` | Hovered link | ✓ |
+| `.mention-doc` | `font-weight` | Document mention links (`@`). Default `500`; headings heavier than this keep their weight. | ✓ |
 | `code` | `color` `background-color` `border-color` `border-radius` `padding-left` | Inline code. `padding-left` widens the background on both sides without moving the text. | ✓ |
 | `pre` | `font-family` `font-size` `line-height` `color` `background-color` `border-color` `border-radius` | Code blocks | ✓ |
 | `.line-numbers` | `display` (`block` / `none`) `color` `background-color` | Code block line numbers | `display` and `color` |
@@ -62,6 +63,8 @@ Themes with `--theme-base: feishu` use Feishu block rendering. The base only sup
 | `hr` | `border-top` (or `border-top-style` `-width` `-color`) | Divider (`dotted` / `solid` / `dashed`) | ✓ |
 | `table` (`td`) | `font-size` `line-height` `border-color` `border-radius` | Table text and rules | ✓ |
 | `th` | `background-color` | Header background | ✓ |
+| `th` `td` | `font-weight` `text-align` (`left` / `center` / `right`) `vertical-align` (`top` / `middle` / `bottom`) | Header and body cells, each on its own. Alignment set in the note (`:---`, `:---:`, `---:`, or a cell's own) comes first. In a rich-text document a cell left at the default alignment follows the theme. | ✓ |
+| `table` | `width` (`100%` / `auto`) `table-layout` (`auto` / `fixed`) `margin-left` `margin-right` (`auto` / `0`) | `width: 100%` stretches tables whose columns nobody resized to the page, in proportion, or equally with `table-layout: fixed`. Auto margins place a narrower table. Columns resized by hand keep their widths. | ✓ |
 | `.callout` | `border-radius` `border-width` `padding` (top / left) | Callout blocks | ✓ |
 
 ### Named colors in `:root`

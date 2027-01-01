@@ -3,6 +3,7 @@ mod board;
 mod datatable;
 mod button;
 mod caption;
+mod chart;
 pub use caption::code_name;
 pub(crate) mod catalogue;
 pub mod conflict_bar;
@@ -32,16 +33,25 @@ mod numbering;
 mod painter;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod pdf;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) use pdf::{first_page as pdf_first_page, flush_all as flush_pdfs};
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+pub(crate) fn flush_pdfs(_: &mut gpui::App) {}
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+mod code;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) use code::look as code_look;
 mod place;
 #[cfg(not(any(mobile, target_family = "wasm")))]
 pub(crate) mod picgo;
 mod proof;
 pub(crate) mod props;
 mod reading;
+pub(crate) mod card;
 mod scrollbar;
 pub mod reminder;
 mod html_preview;
-mod render;
+pub(crate) mod render;
 pub(crate) use render::equation_numbers;
 mod subpages;
 pub mod vim;

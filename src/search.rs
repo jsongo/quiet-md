@@ -1,4 +1,4 @@
-//! 搜索 dialog: a 540-wide white dialog with the input row, 最近浏览 / hit
+//! 搜索 dialog: a white dialog, 540 wide until dragged by its edges, with the input row, 最近浏览 / hit
 //! rows and a gray footer. Each row's extra line is its tags, the folders it is
 //! in and, faint at the right, when it changed. The design's `Dialog` shell,
 //! quiet row fills, monochrome page glyphs.
@@ -26,9 +26,9 @@ const ROW_TAGS: usize = 3;
 const SUMMARY_CHARS: usize = 160;
 /// The summary joins its blocks with three no-break spaces.
 const SUMMARY_SEP: &str = "\u{a0}\u{a0}\u{a0}";
-/// Text column of a row: 540 − list padding 6 / 6 (the right one holds the
-/// scrollbar) − row padding 12 / 8 − icon 24 + 10.
-pub(crate) const INFO_W: f32 = 474.;
+/// What a row's text column leaves of the dialog's width: list padding 6 / 6 (the right one
+/// holds the scrollbar), row padding 12 / 8, icon 24 + 10.
+pub(crate) const INFO_INSET: f32 = 66.;
 /// A hit row without a summary: padding 8 / 8, title 20, extra line 2 + 20.
 pub(crate) const ROW_H: f32 = 58.;
 /// How many further hits a result lists under its row (#467).
@@ -533,8 +533,8 @@ pub(crate) struct Hits {
     pub(crate) items: Vec<(usize, Option<usize>)>,
     /// The entries left out as twins of others (`SharedStore::twins`).
     twins: Vec<bool>,
-    /// Each item's height in the 界面字体 it was measured in on first render.
-    pub(crate) heights: Option<(&'static str, Vec<f32>)>,
+    /// Each item's height, in the 界面字体 and the text column's width it was measured in.
+    pub(crate) heights: Option<(&'static str, f32, Vec<f32>)>,
 }
 
 impl SearchCache {
@@ -630,15 +630,21 @@ pub(crate) fn body_hit(e: &Entry, q: &str, o: SearchOptions) -> bool {
     !q.is_empty() && !o.title_only && !has_all(&e.title, &if o.case { String::new() } else { e.title.to_lowercase() }, q, o)
 }
 
-/// The glyph of a file titled by its name: Markdown, a PDF, a 画板; else a page.
+/// The glyph of a file titled by its name: Markdown, a PDF, code, a 画板; else a page.
 pub(crate) fn file_glyph(m: &crate::store::Meta) -> &'static str {
     match m.kind {
         crate::doc_kind::DocKind::Board => "board",
         crate::doc_kind::DocKind::Table => "doc-table",
         _ if m.markdown => "doc-md",
         _ if m.pdf() => "doc-pdf",
+        _ if m.code() => "doc-code",
         _ => "doc",
     }
+}
+
+/// A folder's icon by its kind: a 图库, a 卡片笔记夹, a folder.
+pub(crate) fn folder_glyph(m: &crate::store::Meta) -> &'static str {
+    if m.is_gallery() { "folder-image" } else if m.wall { "view-masonry" } else { "folder" }
 }
 
 /// A result's icon: the page's emoji, or the page glyph.
@@ -646,7 +652,7 @@ pub(crate) fn entry_icon(e: &Entry) -> Div {
     match &e.icon {
         _ if e.meta.named_by_file() => doc_icon_named(file_glyph(&e.meta)),
         // a folder (a top-level one too) has the sidebar's folder glyph, not a page's
-        None if (e.meta.folder.is_some() && e.note.is_none()) || crate::shared_store::top_of_row(&e.id).is_some() => doc_icon_named("folder"),
+        None if (e.meta.folder.is_some() && e.note.is_none()) || crate::shared_store::top_of_row(&e.id).is_some() => doc_icon_named(folder_glyph(&e.meta)),
         Some(em) => div().flex_none().size(px(24.)).mr(px(10.)).flex().items_center().justify_center().text_size(px(20.)).child(em.clone()),
         None => doc_icon(),
     }
@@ -883,7 +889,7 @@ mod tests {
         let mut entries = vec![entry("a", "One", "alpha"), entry("b", "Two", "beta")];
         let mut cache = SearchCache::default();
         assert_eq!(cache.rows(&entries, "beta", vec![false; entries.len()]).rows, [1]);
-        cache.rows(&entries, "beta", vec![false; entries.len()]).heights = Some(("", vec![58.]));
+        cache.rows(&entries, "beta", vec![false; entries.len()]).heights = Some(("", 474., vec![58.]));
         let generation = cache.generation;
         // The same text in new allocations (a fresh `Store::list`) keeps the hits.
         let fresh: Vec<Entry> = entries.iter().map(|e| entry(&e.id, &e.title, e.body.as_ref())).collect();

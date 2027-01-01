@@ -11,7 +11,7 @@ use crate::ui::{TitleBarExt, TipExt};
 use crate::input::TextFieldEvent;
 use gpui::{prelude::FluentBuilder, *};
 use crate::prefs::{page_width_of, title_mode_of};
-use crate::settings::{Choice, DOWNLOAD, FontMenu, FontTarget, PAGE_S, PENDING_DOC, Page, REPO, SITE, THEME_CSS, about_icon, badge, button, folded, font_choices, font_info, font_sample, key_family, link_button, open_in_editor, phone, popup_button, pref_title, sample_page, sheet_rows};
+use crate::settings::{Choice, DOWNLOAD, FontMenu, FontTarget, PAGE_S, PENDING_DOC, Page, SITE, THEME_CSS, about_icon, badge, button, folded, font_choices, font_info, font_sample, key_family, link_button, open_in_editor, phone, popup_button, pref_title, sample_page, sheet_rows};
 use crate::design::rows::{COLUMN_W, desc, group, row, switch};
 use std::rc::Rc;
 use std::sync::atomic::AtomicU32;
@@ -858,8 +858,6 @@ impl SettingsView {
         };
         let g = crate::design::geo();
         div().w_full().flex().flex_col().gap(px(g.section_gap))
-            // who you are here, signed in or not: comments and the version history go by it
-            .child(group("group-profile", Some(tr("你的资料", "Profile")), self.profile_rows(cx)))
             // On the web a visit always opens on its folder's page and has no files opened alone.
             .child(group("group-general", Some(tr("基本", "Basics")), [
                 Some(row(tr("界面语言", "Interface language"), None, self.lang_select(p.lang(), cx)).into_any_element()),
@@ -892,6 +890,11 @@ impl SettingsView {
                         |w, i, cx| w.set_pref(|p| p.search_engine = ["", "baidu", "bing", "duckduckgo", "kagi"][i].into(), cx), cx)
                 }).into_any_element(),
             ]).collect()))
+            // The guides of this version beside the ones there are (a first launch's, maybe older).
+            .child(group("group-guide", None, vec![row(tr("开始指南", "Getting started"), desc(tr("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Puts this version’s guide in a new folder; your existing guides and documents stay as they are.")),
+                button("import-guide", tr("重新导入", "Re-import")).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsAsk::ImportGuides)))).into_any_element()]))
+            // who you are here, signed in or not: comments and the version history go by it (last: the user, 2026-12-28)
+            .child(group("group-profile", Some(tr("你的资料", "Profile")), self.profile_rows(cx)))
             .into_any_element()
     }
 
@@ -903,9 +906,9 @@ impl SettingsView {
                 Some(row(tr("自动下载网络图片", "Download web images"), desc(tr("关闭后不联网，网络图片显示为占位，点击单独加载。", "When off the app stays offline; web images show a placeholder you can click to load.")),
                     switch("pref-remote", p.remote_images).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.remote_images = !p.remote_images, cx)))).into_any_element()),
                 // the web is always the latest build
-                (!cfg!(target_family = "wasm")).then(|| row(tr("自动检查更新", "Check for updates automatically"), desc(tr("只读取一份版本信息，不发送任何数据；新版本由你决定何时下载安装。", "Reads a version file and sends nothing about you; you decide when to download and install.")),
+                (!cfg!(target_family = "wasm")).then(|| row(tr("自动检查更新", "Check for updates automatically"), desc(tr("只读取一份版本信息，不发送个人信息；新版本由你决定何时下载安装。关闭时会发送一次不含 ID 的计数（匿名使用统计已关闭则不发送）。", "Reads a version file and sends nothing about you; you decide when to download and install. Turning this off sends one count without an ID, unless anonymous usage statistics are off.")),
                     switch("pref-update", p.auto_update).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.auto_update = !p.auto_update, cx)))).into_any_element()),
-                Some(row(tr("匿名使用统计", "Anonymous usage statistics"), desc(tr("Quiet 和命令行工具 quiet 每天发送一次匿名的使用次数，例如应用打开了几次、各命令运行了几次。只有计数，不含任何个人信息、文档内容或文件名。", "Quiet and the quiet command line tool send anonymous usage counts once a day, such as how often the app was opened and each command ran. Only counts: no personal information, documents or file names.")),
+                Some(row(tr("匿名使用统计", "Anonymous usage statistics"), desc(tr("Quiet 和命令行工具 quiet 每天发送一次匿名的使用次数，例如应用打开了几次、各命令运行了几次。只有计数，不含任何个人信息、文档内容或文件名。关闭时会发送一次不含 ID 的计数，之后不再发送使用统计。", "Quiet and the quiet command line tool send anonymous usage counts once a day, such as how often the app was opened and each command ran. Only counts: no personal information, documents or file names. Turning this off sends one last count without an ID, then no more usage statistics.")),
                     switch("pref-usage-stats", p.usage_stats()).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.usage_stats = Some(!p.usage_stats()), cx)))).into_any_element()),
                 // the web reports nothing (crash.rs)
                 (!cfg!(target_family = "wasm")).then(|| row(tr("发送崩溃报告", "Send crash reports"), desc(tr("Quiet 出错退出后，下次打开时发送一份报告，只包含出错位置和版本，不含文档内容。", "After Quiet quits on an error, it sends a report the next time it opens: only where it went wrong and the version, never your documents.")),
@@ -973,10 +976,18 @@ impl SettingsView {
                     segmented("pref-code-indent", &[tr("4 个空格", "4 spaces"), tr("2 个空格", "2 spaces"), tr("制表符", "Tab")], match p.code_indent.as_str() { "2" => 1, "tab" => 2, _ => 0 },
                         |w, i, cx| w.set_pref(|p| p.code_indent = ["", "2", "tab"][i].into(), cx), cx)).into_any_element(),
             ]))
+            .when(!ios, |d| d.child(group("group-links", Some(tr("链接", "Links")), vec![
+                row(tr("打开链接方式", "How to open links"), None,
+                    segmented("pref-link-modifier", &[tr("直接点击", "Click"), crate::shortcuts::keys(tr("⌘ + 点击", "⌘ + Click"))], usize::from(p.link_requires_modifier),
+                        |w, i, cx| w.set_pref(|p| p.link_requires_modifier = i == 1, cx), cx)).into_any_element(),
+            ])))
             .child(group("group-paste", Some(tr("粘贴", "Paste")), vec![
                 row(tr("粘贴其他应用的内容", "Pasting from other apps"), desc(tr("从网页和其他应用复制的内容，保留标题、列表、粗体等格式，或只粘贴文字。从 Quiet 复制的和图片照原样粘贴。", "Content copied from web pages and other apps keeps its headings, lists, bold and so on, or comes in as text only. Copies from Quiet and pictures paste as they are.")),
                     segmented("pref-paste-plain", &[tr("保留格式", "Keep formatting"), tr("只粘贴文字", "Text only")], usize::from(p.paste_plain),
                         |w, i, cx| w.set_pref(|p| p.paste_plain = i == 1, cx), cx)).into_any_element(),
+                row(tr("粘贴链接时", "When pasting a link"), None,
+                    segmented("pref-paste-url", &[tr("替换文字", "Replace text"), tr("添加链接", "Add link")], usize::from(p.paste_url_as_link),
+                        |w, i, cx| w.set_pref(|p| p.paste_url_as_link = i == 1, cx), cx)).into_any_element(),
             ]))
             .when(crate::printing::SUPPORTED, |d| d.child(group("group-print", Some(tr("打印和 PDF", "Printing and PDF")), vec![
                 row(tr("页码", "Page numbers"), desc(tr("打印和导出 PDF 时，在每页底部中间写上页码。", "Printed pages and exported PDFs have their number at the bottom centre.")),
@@ -1024,7 +1035,7 @@ impl SettingsView {
                         |w, i, cx| { if let Err(e) = w.store.set_assets_beside(i == 0) { log::warn!("图片存放位置: {e}"); } cx.notify(); }, cx)).into_any_element(),
             ]))
             .child(group("group-comments", Some(tr("评论", "Comments")), vec![
-                row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "When needed: documents don’t open the pane on their own; the Comments button in the top bar opens it. Rest the pointer on commented text for a quick look.")),
+                row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档和 PDF 不再自动展开评论栏。文档点顶栏的评论按钮打开，PDF 点页面右上角的评论按钮；在文档里，鼠标停在评论的文字上可以快速查看。", "When needed: documents and PDFs don’t open the pane on their own. The Comments button opens it: in the top bar for a document, at the top right of the page for a PDF. In a document, rest the pointer on commented text for a quick look.")),
                     segmented("pref-comment-pane", &[tr("始终显示", "Always"), tr("需要时打开", "When needed")], usize::from(p.comment_pane == "demand"),
                         |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
@@ -1213,6 +1224,8 @@ impl SettingsView {
                     }).into_any_element(),
                     row(tr("首行缩进", "First-line indent"), desc(tr("正文首行缩进两个字。只影响显示和打印，保留原文。", "Indent the first line of body paragraphs by two ems on screen and in print. The text stays unchanged.")),
                         switch("pref-first-line-indent", prefs().first_line_indent).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.first_line_indent = !p.first_line_indent, cx)))).into_any_element(),
+                    row(tr("标题编号", "Heading numbers"), desc(tr("在标题前显示 1、1.1、1.1.1，大纲和导出也会显示。只影响显示，原文不变。开头唯一的一级标题不编号。", "Show 1, 1.1, 1.1.1 before headings, in the outline and in exports too. The text stays unchanged. A single level 1 heading at the start takes no number.")),
+                        switch("pref-number-headings", prefs().number_headings).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.number_headings = !p.number_headings, cx)))).into_any_element(),
                     // 默认页宽 (#585, #604): what a document takes until its 「…」 › 页宽 picks one.
                     row(tr("默认页宽", "Default page width"), desc(tr("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "How wide a note's text runs. A note given its own width in its ··· menu keeps it.")), {
                         let sel = page_width_of(&prefs().page_width) as usize;
@@ -1239,9 +1252,14 @@ impl SettingsView {
                         segmented("pref-outline", &[tr("左侧", "Left"), tr("右侧", "Right"), tr("关闭", "Off")], sel,
                             |w, i, cx| w.set_pref(|p| { p.hide_outline = i == 2; if i < 2 { p.outline_right = i == 1 } }, cx), cx)
                     }).into_any_element(),
+                ].into_iter().chain((!cfg!(mobile) && !prefs().hide_outline).then(|| {
+                    // A phone's outline opens over the text from the top bar and is never kept open.
+                    row(tr("打开文档时展开目录", "Show outline when opening documents"), desc(tr("每次打开文档都展开目录。关闭时沿用上次展开或收起的状态。", "Every document opens with its outline shown. Off, it opens as you last left it, shown or hidden.")),
+                        switch("pref-outline-open", prefs().outline_open).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.outline_open = !p.outline_open, cx)))).into_any_element()
+                })).chain([
                     row(tr("文档主题", "Document theme"), None, picker).into_any_element(),
                     sample.into_any_element(),
-                ].into_iter().chain(THEME_CSS.then(|| {
+                ]).chain(THEME_CSS.then(|| {
                     row(tr("主题 CSS", "Theme CSS"), Some(where_),
                         div().flex().items_center().gap(px(8.))
                             .when(customized || own, |d| d.child(link_button("theme-remove", if customized { tr("恢复默认", "Restore") } else { tr("删除", "Delete") })
@@ -1364,14 +1382,13 @@ impl SettingsView {
                 .child(tr("轻量、美观、高性能的本地笔记，为人与 Agent 协作而生。", "Beautiful, lightweight, high-performance local notes, made for people and agents to work together."))))
             // the web is always the latest build, iOS updates through the App Store / TestFlight: nothing to update here
             .when(!cfg!(any(target_family = "wasm", target_os = "ios")), |d| d.child(group("group-update", None, vec![update_row(cx).into_any_element()])))
-            // The guides of this version beside the ones there are (a first launch's, maybe older).
-            .child(group("group-guide", None, vec![row(tr("开始指南", "Getting started"), desc(tr("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Puts this version’s guide in a new folder; your existing guides and documents stay as they are.")),
-                button("import-guide", tr("重新导入", "Re-import")).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsAsk::ImportGuides)))).into_any_element()]))
             .child(group("group-repo", None, vec![
                 row(tr("官网", "Website"), Some(SITE.trim_start_matches("https://").into()),
                     button("open-site", tr("打开", "Open")).on_click(|_, _, cx| { crate::urls::open(cx, SITE); })).into_any_element(),
-                row(tr("项目主页", "Project page"), Some(REPO.trim_start_matches("https://").into()),
-                    button("open-repo", tr("打开", "Open")).on_click(|_, _, cx| { crate::urls::open(cx, REPO); })).into_any_element()]))
+                row(tr("项目主页", "Project page"), Some(crate::github_star::REPO.trim_start_matches("https://").into()),
+                    button("open-repo", tr("打开", "Open")).on_click(|_, _, cx| { crate::urls::open(cx, crate::github_star::REPO); })).into_any_element(),
+                row(tr("Quiet 是 MIT 开源应用", "Open source under MIT"), desc(tr("喜欢的话，给它点个 Star，让更多人看到。", "If you like Quiet, a star helps more people come across it.")),
+                    crate::github_star::about(button("star-repo", ""), cx)).into_any_element()]))
             .into_any_element()
     }
 }

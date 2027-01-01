@@ -79,6 +79,9 @@ pub struct Settings {
     /// Dragged width of 三栏's middle column (its notes); `None` is the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_width: Option<f32>,
+    /// 搜索's dialog as last dragged, width and height; `None` is the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_size: Option<[f32; 2]>,
     /// 隐藏引用列表's 不再提示.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refs_hide_no_ask: bool,

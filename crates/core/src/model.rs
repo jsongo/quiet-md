@@ -234,6 +234,9 @@ pub struct RichText {
     pub runs: Vec<Run>,
 }
 
+// Inline embeds and footnotes that Markdown keeps as literal runs.
+pub(crate) static MARKDOWN_EMBED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[\[[^\[\]\r\n]+\]\]|!\[[^\[\]\r\n]*\]\((?:<[^<>\r\n]*>[^()\r\n]*|[^()\r\n]+)\)|\[\^[^\[\]\^\\\s]+\]").unwrap());
+
 impl RichText {
     /// The text with equations replaced by their LaTeX source and other inline
     /// objects dropped.
@@ -300,6 +303,33 @@ impl RichText {
             off += r.len;
             (range, &r.marks)
         })
+    }
+
+    /// Match whole tags across formatting runs. A link or code run anywhere
+    /// inside the tag excludes it from both search and pointer interaction.
+    pub fn tag_spans(&self) -> Vec<(Range<usize>, &str)> {
+        let mut tags = crate::props::tag_spans(&self.text);
+        if tags.is_empty() { return tags }
+        let mut excluded = self.spans().filter(|(_, m)| m.code || m.link.is_some()).peekable();
+        tags.retain(|(r, _)| {
+            while excluded.peek().is_some_and(|(s, _)| s.end <= r.start) { excluded.next(); }
+            excluded.peek().is_none_or(|(s, _)| s.start >= r.end)
+        });
+        // Inline images and wiki embeds are kept as words, not link marks.
+        // Stay inside one run so delimiters in code cannot swallow a real tag.
+        if !tags.is_empty() && self.text.contains("![") {
+            let text = self.text.as_str();
+            let mut embeds = self.spans().filter(|(_, m)| !m.code && m.link.is_none()).flat_map(move |(r, _)| {
+                let start = r.start;
+                MARKDOWN_EMBED.find_iter(&text[r]).filter(|m| m.as_str().starts_with('!'))
+                    .map(move |m| start + m.start()..start + m.end())
+            }).peekable();
+            tags.retain(|(r, _)| {
+                while embeds.peek().is_some_and(|s| s.end <= r.start) { embeds.next(); }
+                embeds.peek().is_none_or(|s| s.start >= r.end)
+            });
+        }
+        tags
     }
 
     pub fn marks_at(&self, offset: usize) -> Marks {
@@ -419,6 +449,8 @@ pub enum Align {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableCell {
+    /// Markdown :--- explicitly opts out of the theme's horizontal alignment.
+    pub explicit_left: bool,
     pub blocks: Vec<Block>,
     pub bg: Option<ColorName>,
     pub valign: Option<String>,
@@ -429,6 +461,7 @@ pub struct TableCell {
 impl TableCell {
     pub fn empty() -> Self {
         TableCell {
+            explicit_left: false,
             blocks: vec![Block::text("")],
             bg: None,
             valign: None,
@@ -439,7 +472,7 @@ impl TableCell {
 
     /// A grid slot hidden under a merged cell (spans 0 × 0, no content).
     pub fn covered() -> Self {
-        TableCell { blocks: vec![], bg: None, valign: None, colspan: 0, rowspan: 0 }
+        TableCell { explicit_left: false, blocks: vec![], bg: None, valign: None, colspan: 0, rowspan: 0 }
     }
 
     pub fn is_covered(&self) -> bool {
@@ -449,6 +482,11 @@ impl TableCell {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
+    /// Initial pipe-table widths, shared by undo snapshots. Editing the cell
+    /// text must not turn an automatic grid into a manually sized one (#1021).
+    /// An empty snapshot marks explicitly saved widths, even if they now fit the text.
+    /// Transient: Markdown derives these on load, DocxXML has its own widths.
+    pub markdown_widths: Option<std::sync::Arc<[f32]>>,
     pub col_widths: Vec<f32>,
     pub header_rows: usize,
     /// The first column is a header column (标题列).
@@ -491,7 +529,9 @@ impl Table {
     /// it sits in (as Feishu's do), following the page width; sizing a column fixes the others at
     /// the widths they were drawn with (`Core::table_set_width`).
     pub fn fits(&self) -> bool {
+        // A manual Markdown resize or distribution can land on 100pt too.
         !self.col_widths.is_empty() && self.col_widths.iter().all(|w| *w == Self::DEFAULT_WIDTH)
+            && self.markdown_widths.as_deref().is_none_or(|initial| initial == self.col_widths.as_slice())
     }
 
     /// The widths the table is drawn with in a text column `avail` wide: a fitting table's columns
@@ -618,6 +658,15 @@ impl Table {
         self.put_cells(nrows, cells);
     }
 
+    // Rearranging columns is not a manual resize. Carry the automatic
+    // baseline through the same edit, but never adopt a user's fixed widths.
+    fn reshape_widths(&mut self, edit: impl FnOnce(&mut Vec<f32>)) {
+        let automatic = self.markdown_widths.as_deref() == Some(self.col_widths.as_slice());
+        edit(&mut self.col_widths);
+        if automatic { self.markdown_widths = Some(self.col_widths.as_slice().into()); }
+        else if self.markdown_widths.is_some() { self.markdown_widths = Some(Default::default()); }
+    }
+
     /// A new empty column before column `at` (default width).
     pub fn insert_col(&mut self, at: usize) {
         let at = at.min(self.col_widths.len());
@@ -627,7 +676,7 @@ impl Table {
             (r, left, rs, end - left, cell)
         });
         let cells = cells.collect();
-        self.col_widths.insert(at, Self::DEFAULT_WIDTH);
+        self.reshape_widths(|w| w.insert(at, Self::DEFAULT_WIDTH));
         if !self.nowrap.is_empty() { self.nowrap.insert(at.min(self.nowrap.len()), false); }
         self.put_cells(nrows, cells);
     }
@@ -661,7 +710,7 @@ impl Table {
             (r, left, rs, end.saturating_sub(left), cell)
         });
         let cells = cells.collect();
-        self.col_widths.drain(a..b);
+        self.reshape_widths(|w| { w.drain(a..b); });
         if !self.nowrap.is_empty() { self.nowrap.drain(a.min(self.nowrap.len())..b.min(self.nowrap.len())); }
         self.put_cells(nrows, cells);
     }
@@ -677,7 +726,7 @@ impl Table {
 
     pub fn move_cols(&mut self, range: std::ops::Range<usize>, to: usize) {
         let order = reordered(self.col_widths.len(), range, to);
-        self.col_widths = order.iter().map(|&i| self.col_widths[i]).collect();
+        self.reshape_widths(|w| *w = order.iter().map(|&i| w[i]).collect());
         if !self.nowrap.is_empty() { self.nowrap.resize(order.len(), false); self.nowrap = order.iter().map(|&i| self.nowrap[i]).collect(); }
         for row in &mut self.rows {
             *row = permute(std::mem::take(row), &order);
@@ -1202,12 +1251,14 @@ pub struct DocLink {
     pub line: Vec<(String, Option<String>)>,
 }
 
-fn link_line(t: &RichText) -> Vec<(String, Option<String>)> {
+/// `wiki`: the `[[…]]` links apart too, each with its address.
+fn link_line(t: &RichText, wiki: bool) -> Vec<(String, Option<String>)> {
     let mut out: Vec<(String, Option<String>)> = vec![];
     for (r, m) in t.spans() {
         let seg = &t.text[r];
         match m.inline.as_ref().and_then(Inline::doc_link) {
             Some(l) => out.push((l.title.clone(), Some(l.id.clone()))),
+            None if wiki && m.link.as_deref().is_some_and(|l| l.starts_with("quiet-wiki:")) => out.push((seg.to_string(), m.link.clone())),
             None => {
                 let s = match m.inline.as_ref().and_then(Inline::equation) {
                     Some(src) => src.to_string(),
@@ -1240,7 +1291,9 @@ impl Document {
         fn walk(blocks: &[Block], out: &mut Vec<String>) {
             for b in blocks {
                 if !matches!(b.kind, BlockKind::Code { .. }) && b.text.text.contains('#') {
-                    for (r, m) in b.text.spans() { if !m.code && m.link.is_none() { crate::props::body_tags(&b.text.text[r], out) } }
+                    for (_, tag) in b.text.tag_spans() {
+                        if !out.iter().any(|o| o.eq_ignore_ascii_case(tag)) { out.push(tag.to_string()); }
+                    }
                 }
                 walk(&b.children, out);
                 if let BlockKind::Table(t) = &b.kind { for c in t.rows.iter().flatten() { walk(&c.blocks, out) } }
@@ -1332,8 +1385,26 @@ impl Document {
                 if out.iter().any(|d| d.block == here && d.target == l.id) {
                     continue;
                 }
-                let line = line.get_or_insert_with(|| link_line(&b.text)).clone();
+                let line = line.get_or_insert_with(|| link_line(&b.text, false)).clone();
                 out.push(DocLink { target: l.id.clone(), block: here, line });
+            }
+        });
+        out
+    }
+
+    /// `doc_links`, and the `[[…]]` links, whose targets are what they say (`quiet-wiki:…`): which page
+    /// that is hangs on the library (`markdown::WikiTo`). What a listing keeps of a page.
+    pub fn page_links(&self) -> Vec<DocLink> {
+        let mut out = self.doc_links();
+        let mut ord = 0;
+        self.for_each_block(|b| {
+            let here = ord;
+            ord += 1;
+            let first = out.len();
+            for m in b.text.runs.iter().map(|r| &r.marks) {
+                let Some(l) = m.link.as_ref().filter(|l| l.starts_with("quiet-wiki:")) else { continue };
+                if out[first..].iter().any(|d| d.target == *l) { continue }
+                out.push(DocLink { target: l.clone(), block: here, line: link_line(&b.text, true) });
             }
         });
         out
@@ -1477,6 +1548,34 @@ pub fn new_id(prefix: char) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn formatted_tags_match_across_runs_but_not_inside_identifiers_or_links() {
+        let mut t = RichText::plain("api");
+        let bold = Marks { bold: true, ..Default::default() };
+        t.push("#internal", bold.clone());
+        t.push(" #read", Marks::default());
+        t.push("ing", bold.clone());
+        t.push("/笔记 #skip", Marks::default());
+        t.push("code #second", Marks { code: true, ..Default::default() });
+        t.push(" #ref", Marks::default());
+        t.push("erence #url", Marks { link: Some("https://example.org".into()), ..Default::default() });
+        t.push(" #标签 #READING/笔记 #f", Marks::default());
+        t.push("ff", bold);
+        let seen: Vec<_> = t.tag_spans().into_iter().map(|(r, _)| &t.text[r]).collect();
+        assert_eq!(seen, ["#reading/笔记", "#标签", "#READING/笔记"]);
+        let doc = Document { blocks: vec![Block::new(BlockKind::Text, t)], ..Default::default() };
+        assert_eq!(doc.tags(), ["reading/笔记", "标签"]);
+    }
+
+    #[test]
+    fn tags_exclude_colour_values_and_image_captions_across_formatting() {
+        let mut t = RichText::plain("color: ");
+        t.push("#0af", Marks { bold: true, ..Default::default() });
+        t.push(" ![图 #sample](file.png) ![[file #demo]] #abc #rex #a123", Marks::default());
+        let doc = Document { blocks: vec![Block::new(BlockKind::Text, t)], ..Default::default() };
+        assert_eq!(doc.tags(), ["abc", "rex", "a123"]);
+    }
+
     /// #791: a 倒计时 set to notify comes due with the 日期提醒, at the first ms it shows 0; one
     /// not set to notify, or never started, does not.
     #[test]
@@ -1548,7 +1647,7 @@ mod tests {
         let rows = (0..nr)
             .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
             .collect();
-        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows, nowrap: vec![] }
+        Table { markdown_widths: None, col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows, nowrap: vec![] }
     }
 
     fn text(t: &Table, r: usize, c: usize) -> String {

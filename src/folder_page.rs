@@ -9,6 +9,10 @@ pub(crate) mod bs;
 mod text_preview;
 #[path = "folder_header.rs"]
 pub(crate) mod header;
+mod loose;
+mod pdf_cover;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) mod code_cover;
 mod pictures;
 mod masonry_page;
 pub(crate) mod menus;
@@ -25,6 +29,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 pub(crate) use crate::page_order::*;
+pub(crate) use loose::{Loose, PICTURES};
+pub(crate) use masonry_page::{add_label, gallery_label, untitled_gallery};
 
 /// A card's title steps this far right in 批量管理, past its checkbox (`geo.checkbox` and a gap).
 pub(crate) const CHECK_ROOM: f32 = 24.;
@@ -67,7 +73,13 @@ type Grids = HashMap<crate::model::BlockId, Rc<crate::table::still::Thumb>>;
 /// `tables`: the 数据库 files the page shows (their rows drawn in the card), saved apart from the page.
 /// `listed`: for a preview with a child-page list, the entries' generation and the card's own
 /// stamp it was built against; the same pair needs no new look at the page's siblings.
-pub(crate) struct ThumbContent { pub(crate) blocks: Vec<crate::model::Block>, pub(crate) eqnos: EquationNumbers, pub(crate) grids: Grids, pub(crate) has_subpages: bool, pub(crate) tables: Vec<String>, pub(crate) listed: (u64, u64) }
+pub(crate) struct ThumbContent { pub(crate) blocks: Vec<crate::model::Block>, pub(crate) eqnos: EquationNumbers, pub(crate) grids: Grids, pub(crate) has_subpages: bool, pub(crate) tables: Vec<String>, pub(crate) listed: (u64, u64),
+    /// Where the to-dos' boxes were drawn, for a 卡片墙's card, whose boxes are ticked there.
+    pub(crate) boxes: TodoBoxes,
+    /// A code file's first lines, its card's whole face.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub(crate) cover: Option<Rc<code_cover::Cover>> }
+pub(crate) type TodoBoxes = Rc<RefCell<HashMap<crate::model::BlockId, Bounds<Pixels>>>>;
 pub(crate) type Thumb = Rc<ThumbContent>;
 
 /// The files of the 数据库 blocks in `blocks`, at any depth.
@@ -124,6 +136,7 @@ pub(crate) const KEPT: usize = 128;
 /// view run, cut to what a card shows), and draws `T` again as each comes in; the main thread only
 /// lays the cut copy out.
 pub(crate) fn fetch_card_grids<T: 'static>(cx: &mut Context<T>) {
+    pdf_cover::fetch(cx);
     let asked = GRIDS.with(|g| { let mut g = g.borrow_mut(); let asked = std::mem::take(&mut g.asked); for (k, _, _, _) in &asked { g.reading.insert(k.clone()); } asked });
     let (rows, width) = crate::table::still::Thumb::room();
     for (key, r, time, root) in asked {
@@ -196,10 +209,10 @@ pub(crate) fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, d
             BlockKind::Table(t) => {
                 let nr = t.rows.len().min(6); let nc = t.col_widths.len().min(6);
                 let rows = t.rows.iter().take(nr).enumerate().map(|(r, row)| row.iter().take(nc).enumerate().map(|(c, cell)| {
-                    crate::model::TableCell { blocks: thumb_blocks(&cell.blocks, budget, depth + 1, numbers, eqnos, grids), bg: cell.bg.clone(), valign: cell.valign.clone(),
+                    crate::model::TableCell { explicit_left: cell.explicit_left, blocks: thumb_blocks(&cell.blocks, budget, depth + 1, numbers, eqnos, grids), bg: cell.bg.clone(), valign: cell.valign.clone(),
                         colspan: cell.colspan.min((nc - c) as u32), rowspan: cell.rowspan.min((nr - r) as u32) }
                 }).collect()).collect();
-                BlockKind::Table(crate::model::Table { col_widths: t.col_widths.iter().take(nc).copied().collect(), header_rows: t.header_rows.min(nr), header_col: t.header_col, caption: t.caption.clone(), rows, nowrap: (0..nc).map(|c| t.nowrap(c)).collect() })
+                BlockKind::Table(crate::model::Table { markdown_widths: None, col_widths: t.col_widths.iter().take(nc).copied().collect(), header_rows: t.header_rows.min(nr), header_col: t.header_col, caption: t.caption.clone(), rows, nowrap: (0..nc).map(|c| t.nowrap(c)).collect() })
             }
             BlockKind::Image { src, width, height, .. } => {
                 let mut kind = b.kind.clone();
@@ -322,7 +335,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
     let metrics = bs::typography(&b.kind);
     let (font_size, line_height) = if cell && !matches!(b.kind, BlockKind::Heading { .. } | BlockKind::Code { .. }) { (14., 22.) } else { (metrics.size, metrics.line_height) };
     // A heading no bigger than the card's title: its line shrinks with it.
-    let shrink = if matches!(b.kind, BlockKind::Heading { .. }) { (bs::HEADING_MAX / (font_size * s)).min(1.) } else { 1. };
+    let shrink = if matches!(b.kind, BlockKind::Heading { .. }) { (bs::heading_max() / (font_size * s)).min(1.) } else { 1. };
     let spec = thumb_spec(b, ink, quote);
     let color = spec.color;
     let mut node = div().w_full().min_w_0().flex_none().flex().flex_col()
@@ -336,16 +349,16 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
             let ratio = width.unwrap_or(690.).max(1.) / height.unwrap_or(460.).max(1.);
             node = match b.align { crate::model::Align::Left | crate::model::Align::Justify => node.items_start(), crate::model::Align::Center => node.items_center(), crate::model::Align::Right => node.items_end() };
             // Reserve the proportional height at the available width before loading.
-            let media = div().relative().flex_none().w_full().max_w_full().overflow_hidden().when_some(*width, |d, w| d.w(px(w * s)))
+            let media = div().relative().flex_none().w_full().max_w_full().overflow_hidden().when_some(width.filter(|w| !bs::on_wall() || w * s < 190.), |d, w| d.w(px(w * s)))
                 .map(|mut d| { d.style().aspect_ratio = Some(ratio); d });
             node = node.child(if let Some(path) = path {
                 // The web demo fetches pictures on first use: an empty frame until then.
                 if fdl_core::vfs::pending(&path) { media.into_any_element() } else {
-                media.child(picture(&path, thumb_long(width.unwrap_or(690.).min(690.), ratio) * s).absolute().inset_0().size_full().min_w_0().min_h_0().rounded(px(bs::RADIUS * s)).object_fit(ObjectFit::Contain)).into_any_element() }
+                media.child(picture(&path, thumb_long(width.unwrap_or(690.).min(690.), ratio) * s).absolute().inset_0().size_full().min_w_0().min_h_0().rounded(px(bs::picture_radius() * s)).object_fit(ObjectFit::Contain)).into_any_element() }
             } else {
-                media.rounded(px(bs::RADIUS * s)).bg(bs::code_surface()).flex().items_center().justify_center().child(icon("image-broken", 24. * s, Theme::text_disabled())).into_any_element()
+                media.rounded(px(bs::picture_radius() * s)).bg(bs::code_surface()).flex().items_center().justify_center().child(icon("image-broken", 24. * s, Theme::text_disabled())).into_any_element()
             });
-            return node.when_some(caption.as_ref().filter(|c| !c.is_empty()), |d, caption| d.child(div().w_full().max_w_full().when_some(*width, |d, w| d.w(px(w * s))).mt(px(6. * s)).text_size(px(13. * s)).line_height(px(20. * s)).text_color(Theme::text_caption()).text_center().child(caption.clone()))).into_any_element();
+            return node.when_some(caption.as_ref().filter(|c| !c.is_empty()), |d, caption| d.child(div().w_full().max_w_full().when_some(width.filter(|w| !bs::on_wall() || w * s < 190.), |d, w| d.w(px(w * s))).mt(px(6. * s)).text_size(px(13. * s)).line_height(px(20. * s)).text_color(Theme::text_caption()).text_center().child(caption.clone()))).into_any_element();
         }
         BlockKind::Divider => return node.h(px(25. * s)).justify_center().child(div().h(px(s)).w_full().bg(Theme::line_divider())).into_any_element(),
         BlockKind::Grid => node = node.flex_row().gap(px(20. * s)),
@@ -450,11 +463,17 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
                 _ => div().size(px(5. * s)).bg(Theme::text_caption()),
             }).into_any_element()),
             BlockKind::Ordered { seq } => Some(div().min_w(px(18. * s)).mr(px(6. * s)).flex_none().text_color(Theme::text_caption()).child(fdl_core::editor::core::ordered_marker(seq.unwrap_or(1), list_depth)).into_any_element()),
-            BlockKind::Todo { done } => Some(div().w(px(24. * s)).h(px(line_height * s)).flex_none().flex().items_center().child(div().size(px(16. * s)).rounded(px(4. * s)).border(px(s)).border_color(if done { Theme::primary_500() } else { Theme::text_disabled() }).bg(if done { Theme::primary_500() } else { Theme::bg_body() }).flex().items_center().justify_center().when(done, |d| d.child(icon("todo-check", 12. * s, gpui::white())))).into_any_element()),
+            BlockKind::Todo { done } => Some(div().w(px(24. * s)).h(px(line_height * s)).flex_none().flex().items_center().when(bs::on_wall(), |d| { let (at, id) = (th.boxes.clone(), b.id); d.child(canvas(move |b, _, _| { at.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size(px(16. * s))) }).child(div().size(px(16. * s)).rounded(px(4. * s)).border(px(s)).border_color(if done { Theme::primary_500() } else { Theme::text_disabled() }).bg(if done { Theme::primary_500() } else { Theme::bg_body() }).flex().items_center().justify_center().when(done, |d| d.child(icon("todo-check", 12. * s, gpui::white())))).into_any_element()),
             _ => None,
         };
         let text = if b.text.runs.iter().any(|r| r.marks.inline.as_ref().is_some_and(|i| i.equation().is_some())) {
             text_preview::PreviewText { text: b.text.clone(), runs, size: font_size * s, line_height: line_height * s, align: b.align, eq_counter: th.eqnos.get(&b.id).copied().unwrap_or(0) }.into_any_element()
+        } else if bs::on_wall() {
+            // read where it is and edited in the same place: set as the editor sets it, so opening it moves no word
+            let mut spec = spec.clone();
+            (spec.size, spec.line_height) = (font_size, line_height);
+            if let BlockKind::Heading { level, .. } = b.kind { (spec.weight, spec.font) = (theme::heading_weight(level), Some(theme::heading_font(level)).filter(|f| *f != theme::body_font())); }
+            crate::editor::catalogue::still_text(b.id, &b.text, spec, b.align).into_any_element()
         } else { StyledText::new(b.text.text.clone()).with_runs(runs).into_any_element() };
         node = node.child(div().flex().items_start().children(marker).child(div().min_w_0().flex_1().map(|d| match b.align { crate::model::Align::Center => d.text_center(), crate::model::Align::Right => d.text_right(), _ => d }).child(text)));
     }
@@ -536,6 +555,12 @@ pub struct FolderPage {
     pub(crate) list_hover: Option<SharedString>,
     /// 瀑布流 (`masonry`): its scroll, springs, pictures and viewer.
     pub(crate) masonry: Rc<crate::masonry::Masonry>,
+    /// The ordinary folder whose 「图片」 card is open: its page shows the pictures in it.
+    pub(crate) pics_open: Option<String>,
+    /// A 图库 with notes in it (put there from outside) lists them under its line.
+    pub(crate) gallery_notes: bool,
+    /// The right-click menu of a picture: which, and where.
+    pub(crate) pic_menu: Option<(std::sync::Arc<std::path::Path>, Point<Pixels>)>,
 }
 
 pub(crate) struct Level { pub(crate) key: (u64, u64), pub(crate) parent: Option<String>, pub(crate) order: Order, pub(crate) entries: Rc<Vec<Entry>> }
@@ -573,6 +598,9 @@ impl Default for FolderPage {
             level: Default::default(),
             list_hover: None,
             masonry: Default::default(),
+            pics_open: None,
+            gallery_notes: false,
+            pic_menu: None,
         }
     }
 }
@@ -663,8 +691,8 @@ impl FolderPage {
         let mut stamp = rustc_hash::FxHasher::default();
         e.meta.modified.hash(&mut stamp);
         crate::prefs::feishu().hash(&mut stamp);
-        // a 数据库's rows live in its file, saved apart from the index: its time is the card's too
-        let file_time = (e.meta.kind == crate::doc_kind::DocKind::Table).then(|| store.file_path(&e.id).and_then(|p| modified(&p))).flatten();
+        // a 数据库's rows live in its file, saved apart from the index, as code does: its time is the card's too
+        let file_time = (e.meta.kind == crate::doc_kind::DocKind::Table || e.meta.code()).then(|| store.file_path(&e.id).and_then(|p| modified(&p))).flatten();
         file_time.hash(&mut stamp);
         // and a page's embedded tables: a row changed there redraws the card
         let cached_tables = self.thumbs.borrow().get(&e.id).map(|(_, t, _)| tables_time(&t.tables)).unwrap_or(0);
@@ -685,7 +713,7 @@ impl FolderPage {
                 if q.len() >= 128 { q.remove(0); }
                 q.push((e.clone(), entries.generation()));
             }
-            return self.thumbs.borrow().get(&e.id).map(|(_, t, _)| t.clone()).unwrap_or_else(|| Rc::new(ThumbContent { blocks: vec![], eqnos: HashMap::new(), grids: HashMap::new(), has_subpages: false, tables: vec![], listed: (0, 0) }));
+            return self.thumbs.borrow().get(&e.id).map(|(_, t, _)| t.clone()).unwrap_or_else(|| Rc::new(ThumbContent { blocks: vec![], eqnos: HashMap::new(), grids: HashMap::new(), has_subpages: false, tables: vec![], listed: (0, 0), boxes: Default::default(), #[cfg(any(target_os = "macos", windows, target_os = "linux"))] cover: None }));
         }
         // Building the whole library tree for each new card stalls a grid. Only a child-page
         // list needs it, either to check a cached list or to fill one just read.
@@ -704,7 +732,7 @@ impl FolderPage {
             cached_tables.hash(&mut full_stamp);
             if *m == full_stamp.finish() {
                 *used = web_time::Instant::now();
-                *t = Rc::new(ThumbContent { blocks: t.blocks.clone(), eqnos: t.eqnos.clone(), grids: t.grids.clone(), has_subpages: true, tables: t.tables.clone(), listed });
+                *t = Rc::new(ThumbContent { blocks: t.blocks.clone(), eqnos: t.eqnos.clone(), grids: t.grids.clone(), has_subpages: true, tables: t.tables.clone(), listed, boxes: Default::default(), #[cfg(any(target_os = "macos", windows, target_os = "linux"))] cover: None });
                 return t.clone();
             }
             list = Some((children, children_stamp));
@@ -756,7 +784,9 @@ impl FolderPage {
             tt.hash(&mut base);
             (entries.generation(), base.finish())
         } else { listed };
-        let t: Thumb = Rc::new(ThumbContent { blocks, eqnos, grids, has_subpages, tables, listed });
+        let t: Thumb = Rc::new(ThumbContent { blocks, eqnos, grids, has_subpages, tables, listed, boxes: Default::default(),
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            cover: e.meta.code().then(|| store.file_path(&e.id)).flatten().map(|p| code_cover::of(&p)) });
         // A failed read (mid-write by another process, still in iCloud) is not
         // remembered: the card would stay blank until the document changes.
         if !read { return t; }
@@ -920,7 +950,7 @@ pub(crate) fn weight3(mut d: Div) -> Div {
 
 /// A document's icon: its emoji, or the monochrome page glyph.
 pub(crate) fn entry_icon(e: &Entry) -> AnyElement {
-    if e.meta.folder.is_some() && e.note.is_none() { return icon("folder", 22., Theme::icon()).mr(px(13.)).into_any_element(); }
+    if e.meta.folder.is_some() && e.note.is_none() { return icon(crate::search::folder_glyph(&e.meta), 22., Theme::icon()).mr(px(13.)).into_any_element(); }
     match &e.icon {
         _ if e.meta.named_by_file() => crate::search::doc_icon_named(crate::search::file_glyph(&e.meta)).mr(px(12.)).into_any_element(),
         Some(em) => div().size(px(24.)).mr(px(12.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(em.clone()).into_any_element(),
@@ -1372,22 +1402,38 @@ mod thumb_color_tests {
     }
 }
 
-/// `indent`: room before the title for 批量管理's checkbox; `h`: the card's height (a table file's grid is drawn to it).
-pub(crate) fn thumb_page_with(e: &Entry, thumb: &Thumb, pad: f32, indent: f32, h: f32) -> Div {
-    if thumb.blocks.is_empty() && e.title.trim().is_empty() {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .child(img(crate::trash::illus_for("illus/blank-doc.svg")).size(px(64.)))
-                .child(div().mt(px(4.)).text_size(px(14.)).line_height(px(22.)).text_color(Theme::text_placeholder()).child(crate::l10n::text("空白文档")))
+/// A miniature's title where nothing says otherwise (`thumb_page_with`).
+pub(crate) const THUMB_TITLE: f32 = 14.;
+/// A page nothing was written on, not even its title.
+fn thumb_blank(e: &Entry, thumb: &Thumb) -> bool {
+    // saved, it has an empty line
+    let blank = |b: &crate::model::Block| b.kind == BlockKind::Text && b.text.text.trim().is_empty() && b.children.is_empty();
+    e.meta.kind.is_doc() && thumb.blocks.iter().all(blank) && e.title.trim().is_empty()
+}
+/// `indent`: room before the title for 批量管理's checkbox; `h`: the card's height (a table file's grid is drawn to it);
+/// `title`: its size. Over `THUMB_TITLE` (a document's own card) it stands apart, the words under it quieter.
+pub(crate) fn thumb_page_with(e: &Entry, thumb: &Thumb, pad: f32, indent: f32, h: f32, title: f32) -> Div {
+    // A PDF: its first page is the card's whole face, no title over it (the maintainer, 2026-12-27).
+    if let Some(face) = pdf_cover::face(&thumb.blocks, if pad < 18. { 10. } else { 18. }) { return face }
+    if thumb_blank(e, thumb) {
+            // Bare paper: no picture, no words (the maintainer, 2026-12-28).
+            div().size_full()
         } else {
             let mut p = div().size_full().p(px(pad)).overflow_hidden().flex().flex_col();
-            p = p.child(div().flex_none().flex().items_start().gap(px(6.)).mb(px(8.)).pl(px(indent))
-                .when_some(e.icon.as_ref(), |d, emoji| d.child(div().flex_none().text_size(px(14.)).line_height(px(20.)).child(emoji.clone())))
-                .child(div().min_w_0().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::BOLD).child(e.title.clone())));
+            let (apart, line) = (title > THUMB_TITLE, title + 6.);
+            // Two lines, cut here by the letters' rough widths (`line_clamp` alone ends mid-letter with no "…"); a card is 5:6.
+            let mut room = 2. * (h * 5. / 6. - 2. * pad - indent - if e.icon.is_some() { line } else { 0. }) / title - 2.;
+            let cut = e.title.char_indices().find(|(_, c)| { room -= if c.is_ascii() { 0.6 } else { 1. }; room < 0. }).map(|(i, _)| i).filter(|_| apart);
+            let name = cut.map_or_else(|| e.title.clone(), |i| format!("{}…", e.title[..i].trim_end()));
+            p = p.child(div().flex_none().flex().items_start().gap(px(6.)).mb(px(if apart { 16. } else { 8. })).pl(px(indent))
+                .when_some(e.icon.as_ref(), |d, emoji| d.child(div().flex_none().text_size(px(title)).line_height(px(line)).child(emoji.clone())))
+                .child(div().min_w_0().text_size(px(title)).line_height(px(line)).font_weight(FontWeight::BOLD).when(apart, |d| d.line_clamp(2)).child(name)));
+            // Code: its first lines; its title alone until they are read.
+            if e.meta.code() {
+                #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+                if let Some(c) = &thumb.cover { return p.child(code_cover::draw(c)) }
+                return p
+            }
             // A 画板: its board, drawn to fit the rest of the card.
             if e.meta.kind == crate::doc_kind::DocKind::Board {
                 let board = thumb.blocks.iter().find_map(|b| match &b.kind { BlockKind::Board(bd) => Some(bd.clone()), _ => None }).unwrap_or_default();
@@ -1395,13 +1441,16 @@ pub(crate) fn thumb_page_with(e: &Entry, thumb: &Thumb, pad: f32, indent: f32, h
             }
             // A 数据库: its grid's top-left, the rows the card has room for.
             if e.meta.kind == crate::doc_kind::DocKind::Table {
-                return p.children(thumb.blocks.first().and_then(|b| thumb.grids.get(&b.id)).map(|g| g.element(bs::scale(), h - pad - 28.)));
+                return p.children(thumb.blocks.first().and_then(|b| thumb.grids.get(&b.id)).map(|g| g.element(bs::scale(), h - pad - 14. - title)));
             }
+            // a PDF with no cover: its title, and why
+            if let Some(why) = pdf_cover::missing(&thumb.blocks) { return p.child(why) }
+            let mut words = div().flex_none().flex().flex_col().when(apart, |d| d.opacity(0.82));
             for (i, block) in thumb.blocks.iter().enumerate() {
                 let (mt, _) = bs::gap(&block.kind);
                 let prev = if i == 0 { 0. } else { bs::gap(&thumb.blocks[i - 1].kind).1 };
-                p = p.child(div().flex_none().mt(px(mt.max(prev) * bs::scale())).child(thumb_block(block, 0, None, false, thumb)));
+                words = words.child(div().flex_none().mt(px(mt.max(prev) * bs::scale())).child(thumb_block(block, 0, None, false, thumb)));
             }
-            p
+            p.child(words)
         }
 }

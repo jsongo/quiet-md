@@ -37,6 +37,8 @@ pub mod drop_later;
 pub mod docxml;
 pub mod feishu_link;
 pub mod doc_kind;
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub mod text_file;
 pub mod editor;
 pub mod emoji;
 pub mod file_ids;
@@ -51,6 +53,8 @@ pub mod git_push;
 mod format_fuzz_tests;
 pub mod guides;
 pub mod highlight;
+#[cfg(feature = "hotpatch")]
+pub mod kept;
 pub mod html_page;
 pub mod lang;
 pub mod markdown;

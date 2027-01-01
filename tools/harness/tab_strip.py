@@ -1,7 +1,7 @@
 """The tab strip's look and its sideways scroll (docs/design/tabs-and-splits.md, 标签栏), in a
 scratch library, light and dark.
 
-The tab in front is a rounded field of the page's colour in the strip's middle, 8 clear of its top and
+The tab in front is a rounded field of the page's colour in the strip's middle, 6 clear of its top and
 foot. The script checks that and keeps a zoomed crop of its two ends (`face-<look>.png`).
 The page header's "+" opens the 新建 menu with 新标签页 first, which opens a tab. Then 30 tabs: the strip is exactly as tall as with 2 (the page under it pixel for pixel the same),
 ⇧ + wheel and a sideways (trackpad) wheel scroll the tabs, and a new tab opened while they are
@@ -110,7 +110,7 @@ def white_runs(img, k, y_pt):
 
 
 def zoom_face(img, k, out):
-    """The tab in front's two ends, zoomed 6×; it stands 8 clear of the strip's top and foot."""
+    """The tab in front's two ends, zoomed 6×; it stands 6 clear of the strip's top and foot."""
     runs = [r for r in white_runs(img, k, 32) if r[1] - r[0] > 40 * k and r[0] > 0]
     assert runs, "no tab in front found"
     a, b = runs[0]
@@ -119,7 +119,7 @@ def zoom_face(img, k, out):
     rows = [y for y in range(int(STRIP_H * k)) if px[x, y] == page]
     top, foot = rows[0] / k, (rows[-1] + 1) / k
     print(f"the tab in front: {top:.1f}–{foot:.1f}pt of {STRIP_H}")
-    assert abs(top - 8) <= 0.5 and abs(foot - (STRIP_H - 8)) <= 0.5, f"the tab in front stands at {top}–{foot}"
+    assert abs(top - 6) <= 0.5 and abs(foot - (STRIP_H - 6)) <= 0.5, f"the tab in front stands at {top}–{foot}"
     y0, y1 = int(2 * k), int((STRIP_H + 6) * k)
     left = img.crop((a - int(24 * k), y0, a + int(24 * k), y1))
     right = img.crop((b - int(24 * k), y0, b + int(24 * k), y1))

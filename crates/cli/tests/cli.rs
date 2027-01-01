@@ -438,6 +438,16 @@ fn wiki_links_become_mentions_that_follow_moves() {
 }
 
 #[test]
+fn blocks_in_empty_and_long_sections() {
+    let md = format!("# Empty\n\n# Body\n\n{}## Nested\n\n```rs\nneedle\n```\n\n# Next\n\n```\nneedle\n```", "paragraph\n\n".repeat(500));
+    let lib = library(&[("Doc", &md)]);
+    let count = |args: &[&str]| json(&lib, args)["blocks"].as_array().unwrap().len();
+    assert_eq!(count(&["blocks", "Doc#Empty", "--no-heading"]), 0);
+    assert_eq!(count(&["blocks", "Doc#Body", "--no-heading"]), 502);
+    assert_eq!(count(&["blocks", "Doc#Body", "--section", "--kind", "code", "--grep", "needle"]), 1);
+}
+
+#[test]
 fn sections_can_be_extended_and_read_without_their_heading() {
     let lib = library(&[("Plan", PLAN)]);
     ok(&lib, &["insert", "Plan", "--end-of", "Tasks", "--md", "- [ ] review"]);
@@ -445,6 +455,13 @@ fn sections_can_be_extended_and_read_without_their_heading() {
     assert_eq!(tasks.as_array().unwrap().last().unwrap()["text"], "review");
     let body = ok(&lib, &["read", "Plan#Tasks", "--no-heading"]);
     assert!(!body.contains("## Tasks") && body.contains("- [ ] review"), "{body}");
+    // `blocks --section` lists the whole section, not just the heading (#978),
+    // and still combines with the other filters.
+    let texts = |args: &[&str]| json(&lib, args)["blocks"].as_array().unwrap().iter().map(|b| b["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(texts(&["blocks", "Plan#Tasks", "--section"]), ["Tasks", "write the guide", "parse arguments", "measure agents", "review"]);
+    assert_eq!(texts(&["blocks", "Plan#Tasks", "--section", "--kind", "todo", "--undone"]), ["write the guide", "measure agents", "review"]);
+    assert_eq!(texts(&["blocks", "Plan#Tasks", "--no-heading"]), ["write the guide", "parse arguments", "measure agents", "review"]);
+    assert_eq!(texts(&["blocks", "Plan#Tasks"]), ["Tasks"]);
     let out = ok(&lib, &["run", "-e", "return lib.doc('Plan').markdown('Goals', { section: true, heading: false })"]);
     assert!(out.starts_with("Ship the CLI."), "{out}");
 }
@@ -540,6 +557,7 @@ fn the_guide_is_the_skills_reference() {
     assert_eq!(ok(&lib, &["guide"]).replace("\r\n", "\n"), format!("quiet {}\n\n{}", fdl_core::api::util::APP_VERSION, repo.replace("\r\n", "\n")), "this quiet's version, then the guide");
     assert!(!quiet(&lib, &["skill", "install"]).stdout.is_empty(), "quiet skill is the guide too; nothing installs");
     let skill = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/quiet-md/SKILL.md")).unwrap().replace("\r\n", "\n");
+    assert!(skill.contains("quiet skill --compact") && skill.contains("quiet help COMMAND") && skill.contains("--md-file PATH"));
     assert!(skill.starts_with("---\nname: quiet-md\ndescription: "), "the frontmatter comes first");
 }
 
@@ -1364,4 +1382,436 @@ fn replace_preserves_table_pictures_and_attachments() {
     ok(&lib, &["replace", "Demo#1", "--md", &md.replace("after", "afterwards")]);
     let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
     assert!(saved.contains("plain.png") && saved.contains("p.png") && saved.contains(r#"width="240""#) && saved.contains("<source ") && saved.contains("f.pdf") && saved.contains("afterwards"), "{saved}");
+    let out = lib.parent().unwrap().join("demo.md");
+    let to = out.to_str().unwrap();
+    let plain = quiet(&lib, &["export", "Demo", "--to", to]);
+    assert!(plain.status.success() && String::from_utf8_lossy(&plain.stderr).contains("--all"));
+    assert!(!String::from_utf8_lossy(&plain.stdout).contains("--all"));
+    for name in ["plain.png", "p.png", "f.pdf"] { std::fs::write(lib.join(name), name).unwrap(); }
+    let all = json(&lib, &["export", "Demo", "--to", to, "--force", "--all"]);
+    assert_eq!(all["missing"], 0);
+    assert!(all.get("warning").is_none());
+    let exported = std::fs::read_to_string(out).unwrap();
+    assert!(exported.contains("plain.png") && exported.contains("f.pdf"), "{exported}");
+}
+
+#[test]
+fn export_plain_text_needs_no_asset_warning() {
+    let lib = library(&[("Demo", "just text")]);
+    let out = lib.parent().unwrap().join("demo.md");
+    let v = json(&lib, &["export", "Demo", "--to", out.to_str().unwrap()]);
+    assert!(v.get("warning").is_none());
+}
+
+#[test]
+fn replace_keeps_the_requested_card_when_literal_percent_looks_like_a_space() {
+    let lib = library(&[]);
+    let assets = lib.join("Demo.assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("a b.pdf"), b"space").unwrap();
+    std::fs::write(assets.join("a%20b.pdf"), b"percent").unwrap();
+    std::fs::write(lib.join("Demo.xml"), r#"<title>Demo</title><table><tr><td>Kind</td><td>Content</td></tr><tr><td>files</td><td><source path="Demo.assets/a b.pdf" name="ticket"/><source path="Demo.assets/a%20b.pdf" name="ticket"/></td></tr></table>"#).unwrap();
+    let md = ok(&lib, &["read", "Demo#1"]);
+    let (prefix, cards) = md.split_once("[ticket](").unwrap();
+    let (first, second) = cards.split_once("<br>").unwrap();
+    assert!(first.ends_with("a%20b.pdf)") && second.contains("a%2520b.pdf)"), "{md}");
+    ok(&lib, &["replace", "Demo#1", "--md", &format!("{prefix}{second}")]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    assert_eq!(saved.matches("<source ").count(), 1, "{saved}");
+    assert!(saved.contains(r#"path="Demo.assets/a%20b.pdf""#), "{saved}");
+    let out = lib.parent().unwrap().join("trip.md");
+    ok(&lib, &["export", "Demo", "--all", "--to", out.to_str().unwrap()]);
+    assert!(std::fs::read_to_string(&out).unwrap().contains("[ticket](assets/a%2520b.pdf)"));
+    assert_eq!(std::fs::read(out.parent().unwrap().join("assets/a%20b.pdf")).unwrap(), b"percent");
+}
+
+#[test]
+fn blocks_section_includes_nested_headings_but_stops_at_peer() {
+    let lib = library(&[("Plan", PLAN)]);
+    let items = json(&lib, &["blocks", "Plan#Goals", "--section", "--kind", "heading"]);
+    assert_eq!(items["blocks"].as_array().unwrap().len(), 2);
+    assert_eq!(items["blocks"][1]["text"], "Tasks");
+    let done = json(&lib, &["blocks", "Plan#Tasks", "--section", "--done", "--grep", "parse"]);
+    assert_eq!(done["blocks"][0]["text"], "parse arguments");
+    let only = json(&lib, &["blocks", "Plan#Tasks"]);
+    assert_eq!(only["blocks"].as_array().unwrap().len(), 1);
+    let body = json(&lib, &["blocks", "Plan#Tasks", "--no-heading"]);
+    assert_eq!(body["blocks"].as_array().unwrap().len(), 3);
+    let empty = library(&[("Empty", "# Heading\n\n# Next\n\nKeep")]);
+    let body = json(&empty, &["blocks", "Empty#Heading", "--no-heading"]);
+    assert_eq!(body["blocks"], serde_json::json!([]));
+}
+
+#[test]
+fn markdown_file_is_utf8_and_unambiguous() {
+    let lib = library(&[("Plan", PLAN)]);
+    let tmp = TestDir::new("quiet-md-file");
+    let path = tmp.join("内容 1.md");
+    let file = path.to_str().unwrap();
+    std::fs::write(file, "\u{feff}# 京都散步\n\n路线").unwrap();
+    ok(&lib, &["new", "Holiday", "--md-file", file]);
+    assert!(ok(&lib, &["read", "Holiday#京都散步", "--section"]).contains("路线"));
+    std::fs::write(file, "地图").unwrap();
+    ok(&lib, &["insert", "Holiday", "--end", "--md-file", file]);
+    assert!(ok(&lib, &["read", "Holiday"]).contains("地图"));
+    ok(&lib, &["replace", "Holiday#京都散步", "--section", "--md-file", file]);
+    assert_eq!(ok(&lib, &["read", "Holiday"]).trim(), "地图");
+    assert!(!quiet(&lib, &["new", "Conflict", "--md", "x", "--md-file", file]).status.success());
+    std::fs::write(file, [0xff]).unwrap();
+    assert!(!quiet(&lib, &["insert", "Holiday", "--md-file", file]).status.success());
+    let brief = ok(&lib, &["skill", "--compact"]);
+    assert!(brief.contains("quiet replace") && brief.contains("--dry-run") && brief.len() < 9000);
+}
+
+#[test]
+fn find_titles_phrases_and_short_snippets() {
+    let lib = library(&[("Travel Budget", "Other"), ("Travel 2026 Budget", "Nothing"),
+        ("Report", "travel budget one\n\ntravel two\n\nbudget three\n\ntravel four\n\nbudget five\n\ntravel six")]);
+    let title = json(&lib, &["find", "--title", "travel", "budget"]);
+    assert_eq!(title["total"], 2);
+    assert_eq!(title["results"][0]["hits"], serde_json::json!([]));
+    assert_eq!(json(&lib, &["search", "travel budget", "--exact", "--title"])["total"], 1);
+    let exact = json(&lib, &["find", "travel budget", "--exact"]);
+    assert_eq!(exact["total"], 2);
+    assert_eq!(exact["results"][1]["hits"].as_array().unwrap().len(), 1);
+    let all = json(&lib, &["find", "travel budget"]);
+    assert_eq!(all["results"][2]["hits"].as_array().unwrap().len(), 5);
+    let short = ok(&lib, &["find", "travel budget"]);
+    assert!(short.contains("4 more blocks match") && !short.contains("budget three"), "{short}");
+}
+
+#[test]
+fn find_snippets_use_original_unicode_offsets() {
+    let body = format!("{}路线图\n\nplan İ{}\n\nplan B\n\nplan C", "İ".repeat(90), "界".repeat(71));
+    let lib = library(&[("计划", &body)]);
+    let result = json(&lib, &["find", "路线图"]);
+    assert_eq!(result["results"][0]["hits"][0]["text"], format!("…{}路线图", "İ".repeat(50)));
+    let result = json(&lib, &["find", "--exact", "plan İ"]);
+    assert_eq!(result["results"][0]["hits"][0]["text"], format!("plan İ{}…", "界".repeat(70)));
+    let short = ok(&lib, &["find", "plan"]);
+    assert!(short.starts_with("1 document matches") && short.contains("1 more block matches"), "{short}");
+}
+
+#[test]
+fn contradictory_inputs_never_write_or_silently_pick_a_source() {
+    let lib = library(&[("Plan", PLAN)]);
+    let file = lib.parent().unwrap().join("内容.md");
+    std::fs::write(&file, "替换").unwrap();
+    let path = file.to_str().unwrap();
+    let before = ok(&lib, &["read", "Plan"]);
+    for args in [
+        vec!["new", "Blank", "--kind", "board", "--md-file", path],
+        vec!["new", "Blank", "--kind", "table", "--md", "lost"],
+        vec!["new", "Blank", "--template", "Plan", "--md-file", path],
+        vec!["replace", "Plan#Goals", "--md-file", "missing", "--md-file", path],
+        vec!["insert", "Plan", "--md", "first", "--md", "second"],
+        vec!["blocks", "Plan#Tasks", "--section", "--done", "--undone"],
+        vec!["set", "Plan#Tasks", "--done", "--undone"],
+    ] {
+        let result = quiet(&lib, &args);
+        assert!(!result.status.success() && String::from_utf8_lossy(&result.stderr).contains("usage"), "{args:?}: {result:?}");
+    }
+    assert_eq!(ok(&lib, &["read", "Plan"]), before);
+    assert!(!ok(&lib, &["ls"]).contains("Blank"));
+}
+
+#[test]
+fn compact_skill_tracks_search_and_section_syntax() {
+    let lib = library(&[]);
+    let brief = ok(&lib, &["skill", "--compact"]);
+    for cmd in ["find", "blocks", "render", "new", "insert", "replace"] {
+        let help = ok(&lib, &["help", cmd]);
+        assert!(brief.lines().any(|l| Some(l) == help.lines().next()), "{cmd}");
+    }
+}
+
+#[test]
+fn replace_preserves_standalone_and_inline_files() {
+    let lib = library(&[]);
+    let xml = r#"<title>Trip</title><h2>Papers</h2><p>Bring this:</p><source path="f.pdf" name="Ticket.pdf"/><p>A copy <source path="f.pdf" name="Ticket.pdf"/> is here.</p>"#;
+    let file = lib.parent().unwrap().join("Trip.xml");
+    std::fs::write(&file, xml).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let md = ok(&lib, &["read", "Trip#1", "--section"]);
+    let edit = md.replace("Bring", "New paragraph\n\nTake").replace("A copy", "一份");
+    ok(&lib, &["replace", "Trip#1", "--section", "--md", &edit]);
+    let saved = ok(&lib, &["read", "Trip", "--as", "xml"]);
+    assert_eq!(saved.matches("<source ").count(), 2, "{saved}");
+    assert!(saved.contains("Take this:") && saved.contains("<p>一份 <source ") && !saved.contains("<a href"), "{saved}");
+    let without_card = edit.split("\n\n").filter(|line| !line.starts_with("[Ticket.pdf]")).collect::<Vec<_>>().join("\n\n");
+    ok(&lib, &["replace", "Trip#1", "--section", "--md", &without_card]);
+    let saved = ok(&lib, &["read", "Trip", "--as", "xml"]);
+    assert_eq!(saved.matches("<source ").count(), 1, "{saved}");
+    assert!(saved.contains("<p>一份 <source "), "{saved}");
+    let changed = without_card.replace("f.pdf)", "other.pdf)");
+    ok(&lib, &["replace", "Trip#1", "--section", "--md", &changed]);
+    let saved = ok(&lib, &["read", "Trip", "--as", "xml"]);
+    assert!(!saved.contains("<source ") && saved.matches("other.pdf").count() == 1, "{saved}");
+}
+
+#[test]
+fn replace_preserves_inline_files_beside_matching_links() {
+    let lib = library(&[]);
+    let file = lib.parent().unwrap().join("Manual.xml");
+    let xml = format!(r#"<title>Manual</title><p><a href="{}">Plan</a> then <source path="plan.pdf" name="Plan"/> and <source path="map.pdf" name="Map"/>.</p>"#, lib.join("plan.pdf").to_string_lossy().replace('\\', "/"));
+    std::fs::write(&file, xml).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let md = ok(&lib, &["read", "Manual#1"]);
+    ok(&lib, &["replace", "Manual#1", "--md", &md.replace("then", "再看")]);
+    let saved = ok(&lib, &["read", "Manual", "--as", "xml"]);
+    assert!(saved.contains(">Plan</a> 再看 <source ") && saved.contains(" and <source "), "{saved}");
+    assert_eq!(saved.matches("<source ").count(), 2, "{saved}");
+}
+
+#[test]
+fn markdown_wiki_links_resolve_both_ways_without_guessing() {
+    let lib = library(&[]);
+    for dir in ["team", "other"] { std::fs::create_dir(lib.join(dir)).unwrap(); }
+    let source = "See [[./Plan#Goals|local]], [[../Intro]], [[#Topic]], [[Plan]], [[../../Intro]], [[./Intro]].\n\n# Topic\n";
+    for (file, contents) in [
+        ("team/Plan.md", "# Goals"), ("other/Plan.md", "Other"), ("Intro.md", "Welcome"),
+        ("team/Note.md", source), ("Ref.md", "[[team/Plan]]"), ("Home.md", "[[Intro]]"),
+        ("other/Note.md", "[[./Plan]]"), ("Code.md", "`[[Intro]]`"),
+    ] { std::fs::write(lib.join(file), contents).unwrap(); }
+    let links = |name: &str| json(&lib, &["links", name]);
+    let out = &links("team/Note.md")["out"];
+    assert_eq!(out[0]["to"], "team/Plan.md", "{out}");
+    assert_eq!(out[1]["to"], "Intro.md", "{out}");
+    assert_eq!(out[2]["to"], "team/Note.md", "{out}");
+    for i in 3..6 { assert_eq!(out[i]["broken"], true, "{out}"); }
+    let back = |name: &str| {
+        let mut rows = links(name)["back"].as_array().unwrap().iter().map(|v| v["from"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        rows.sort();
+        rows
+    };
+    assert_eq!(back("team/Plan.md"), ["Ref.md", "team/Note.md"]);
+    assert_eq!(back("other/Plan.md"), ["other/Note.md"]);
+    assert_eq!(back("Intro.md"), ["Home.md", "team/Note.md"]);
+    assert!(back("team/Note.md").is_empty());
+    std::fs::write(lib.join("Home.md"), "Removed").unwrap();
+    assert_eq!(back("Intro.md"), ["team/Note.md"]);
+    assert_eq!(std::fs::read_to_string(lib.join("team/Note.md")).unwrap(), source);
+}
+
+#[test]
+fn markdown_wiki_backlinks_do_not_cross_top_folders_by_accident() {
+    let (dirs, file, _base) = top_folders(&[
+        ("Work", &[("Plan", "Office")]),
+        ("Personal", &[("Plan", "Home"), ("Garden", "Beds")]),
+        ("Attic", &[("Plan", "Archive")]),
+    ]);
+    let work = "[[Plan]] and [[Personal/Plan|at home]] and [[Garden]] and [[./Garden]]";
+    std::fs::write(dirs[0].join("List.md"), work).unwrap();
+    std::fs::write(dirs[1].join("List.md"), "[[Plan#Notes]]").unwrap();
+    let links = |doc: &str| folders_json(&file, &["links", doc]);
+    let out = links("Work/List.md");
+    assert_eq!(out["out"][0]["to"], "Work/Plan.xml", "{out}");
+    assert_eq!(out["out"][1]["to"], "Personal/Plan.xml", "{out}");
+    assert_eq!(out["out"][2]["to"], "Personal/Garden.xml", "{out}");
+    assert_eq!(out["out"][3]["broken"], true, "{out}");
+    let back = links("Personal/Plan");
+    let mut sources = back["back"].as_array().unwrap().iter().map(|b| b["from"].as_str().unwrap()).collect::<Vec<_>>();
+    sources.sort();
+    assert_eq!(sources, ["Personal/List.md", "Work/List.md"]);
+    assert_eq!(links("Work/Plan")["back"][0]["from"], "Work/List.md");
+    assert_eq!(links("Personal/Garden")["back"][0]["text"], serde_json::json!(["[[Garden]]"]));
+    assert!(links("Attic/Plan")["back"].as_array().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(dirs[0].join("List.md")).unwrap(), work);
+}
+
+#[test]
+fn identical_plain_links_and_cards_keep_their_cell_order() {
+    for (before, after) in [(1, 0), (0, 1), (2, 1)] {
+        let lib = library(&[]);
+        let file = lib.parent().unwrap().join("Demo.xml");
+        let link = r#"<a href="https://example.org/a.pdf">ticket</a>"#;
+        let card = r#"<source path="https://example.org/a.pdf" name="ticket"/>"#;
+        let plain = |n| if n == 0 { String::new() } else { format!("<p>{}</p>", vec![link; n].join("<br/>")) };
+        let xml = format!("<title>Demo</title><table><tr><td>Kind</td><td>Content</td></tr><tr><td>before</td><td>{}{card}{}</td></tr></table>", plain(before), plain(after));
+        std::fs::write(&file, xml).unwrap();
+        ok(&lib, &["import", file.to_str().unwrap()]);
+        let md = ok(&lib, &["read", "Demo#1"]);
+        assert_eq!(md.matches("[ticket](https://example.org/a.pdf)").count(), before + after + 1, "{md}");
+        ok(&lib, &["replace", "Demo#1", "--md", &md.replace("before", "edited")]);
+        let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+        let (left, right) = saved.split_once("<source ").unwrap();
+        assert_eq!(left.matches(link).count(), before, "{saved}");
+        assert_eq!(right.matches(link).count(), after, "{saved}");
+        assert!(!right.contains("<source ") && left.contains("edited"), "{saved}");
+    }
+}
+
+#[test]
+fn nested_table_cards_survive_edits_beside_them() {
+    for (open, close) in [("<blockquote>", "</blockquote>"), ("<callout emoji=\"💡\">", "</callout>")] {
+        let lib = library(&[]);
+        let xml = format!(r#"<title>Demo</title><table><tr><td>Kind</td><td>Content</td></tr><tr><td>one</td><td>{open}<p>before</p><source path="a.pdf" name="ticket"/><img href="a.png" height="90" width="160" caption="map"/>{close}</td></tr></table>"#);
+        let file = lib.parent().unwrap().join("Demo.xml");
+        std::fs::write(&file, xml).unwrap();
+        ok(&lib, &["import", file.to_str().unwrap()]);
+        let md = ok(&lib, &["read", "Demo#1"]);
+        let edited = md.replace("before", "edited");
+        ok(&lib, &["replace", "Demo#1", "--md", &edited]);
+        let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+        assert!(saved.contains("<source path=\"a.pdf\"") && saved.contains("height=\"90\""), "{saved}");
+        assert!(saved.contains(close) && saved.contains("edited"), "{saved}");
+        assert_eq!(ok(&lib, &["read", "Demo#1"]), edited);
+        let removed = edited.split_once("edited<br>").unwrap().0.to_owned() + "edited |\n";
+        ok(&lib, &["replace", "Demo#1", "--md", &removed]);
+        let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+        assert!(!saved.contains("a.pdf") && !saved.contains("a.png"), "{saved}");
+    }
+}
+
+#[test]
+fn splitting_table_cells_keeps_individual_cards_and_image_sizes() {
+    let lib = library(&[]);
+    let xml = r#"<title>Demo</title><table><tr><td>Kind</td><td>Content</td></tr><tr><td>one</td><td><source path="a.pdf" name="ticket"/><source path="b.pdf" name="ticket"/><img href="a.png" height="90" width="160" caption="map"/></td></tr><tr><td>two</td><td><source path="c.pdf" name="ticket"/></td></tr></table>"#;
+    let file = lib.parent().unwrap().join("Demo.xml");
+    std::fs::write(&file, xml).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let md = ok(&lib, &["read", "Demo#1"]);
+    let group = md.split_once("| one | ").unwrap().1.split_once(" |").unwrap().0;
+    let (first, rest) = group.split_once("<br>").unwrap();
+    let split = md.replace(group, first).replace("| two | ", &format!("| two | {rest}<br>"));
+    for text in [&split, &md] {
+        ok(&lib, &["replace", "Demo#1", "--md", text]);
+        let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+        let paths: Vec<_> = saved.split("<source path=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        assert_eq!(paths, ["a.pdf", "b.pdf", "c.pdf"], "{saved}");
+        assert!(saved.contains("height=\"90\""), "{saved}");
+        assert_eq!(ok(&lib, &["read", "Demo#1"]), *text);
+    }
+    // A copied link has two possible destinations. Only the existing card
+    // in the original cell should survive, not a second one in the copy.
+    let copied = md.replace("| two | ", &format!("| two | {rest}<br>"));
+    ok(&lib, &["replace", "Demo#1", "--md", &copied]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    assert_eq!(saved.matches("<source path=\"b.pdf\"").count(), 1, "{saved}");
+    assert_eq!(saved.matches("height=\"90\"").count(), 1, "{saved}");
+    ok(&lib, &["replace", "Demo#1", "--md", &md]);
+    let changed = split.replace("b.pdf)", "new.pdf)").replace("a.png\"", "new.png\"");
+    ok(&lib, &["replace", "Demo#1", "--md", &changed]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    assert!(saved.contains("new.pdf") && saved.contains("new.png"), "{saved}");
+    assert!(!saved.contains("b.pdf") && !saved.contains("height=\"90\""), "{saved}");
+}
+
+#[test]
+fn shifted_table_cells_keep_cards_and_picture_metadata_only_for_the_same_link() {
+    let lib = library(&[]);
+    let xml = r#"<title>Demo</title><h1>Plan</h1><table><tr><td>Kind</td><td>Content</td></tr><tr><td>file</td><td><source path="notes.pdf" name="notes.pdf"/></td></tr><tr><td>picture</td><td><img href="a.png" height="90" width="160" caption="map"/></td></tr></table>"#;
+    let file = lib.parent().unwrap().join("Demo.xml");
+    std::fs::write(&file, xml).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let md = ok(&lib, &["read", "Demo#Plan", "--section"]);
+    let columns = md.lines().map(|s| if s.starts_with('|') {
+        s.replacen('|', if s.contains("---") { "| --- |" } else { "| extra |" }, 1)
+    } else { s.to_string() }).collect::<Vec<_>>().join("\n");
+    let inserted = md.replace("| file", "| text | hello |\n| file");
+    let new_row = inserted.replace("| Kind", "Extra paragraph\n\n| Kind");
+    let added_pic = md.replace("<img ", "![](other.png)<br><img ");
+    let moved_and_edited = inserted.replace("| file |", "| renamed |").replace("| picture |", "| revised |");
+    assert!(moved_and_edited.contains("| renamed |") && moved_and_edited.contains("| revised |"));
+    for changed in [&moved_and_edited, &md, &inserted, &new_row, &md, &columns, &md, &added_pic] {
+        ok(&lib, &["replace", "Demo#Plan", "--section", "--md", changed]);
+        let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+        assert_eq!(saved.matches(r#"<source path="notes.pdf""#).count(), 1, "{saved}");
+        assert!(saved.contains(r#"<img href="a.png" width="160" height="90" caption="map""#), "{saved}");
+        assert_eq!(saved.matches("height=").count(), 1, "{saved}");
+    }
+    // Match the destination filename regardless of the platform's path separator.
+    assert!(md.contains("notes.pdf)"), "{md}");
+    let changed = md.replace("notes.pdf)", "other.pdf)").replace("a.png", "b.png");
+    ok(&lib, &["replace", "Demo#Plan", "--section", "--md", &changed]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    assert!(saved.contains("other.pdf") && !saved.contains("<source ") && saved.contains("b.png") && !saved.contains("height="), "{saved}");
+}
+
+#[test]
+fn swapped_table_rows_with_identical_labels_keep_their_distinct_cards() {
+    let lib = library(&[]);
+    let xml = r#"<title>Demo</title><table><tr><td>Kind</td><td>Content</td></tr><tr><td>file</td><td><source path="a.pdf" name="ticket"/></td></tr><tr><td>file</td><td><source path="b.pdf" name="ticket"/></td></tr></table>"#;
+    std::fs::write(lib.join("Demo.xml"), xml).unwrap();
+    let md = ok(&lib, &["read", "Demo#1"]);
+    let lines: Vec<_> = md.lines().collect();
+    let swapped = [lines[0], lines[1], lines[3], lines[2]].join("\n");
+    ok(&lib, &["replace", "Demo#1", "--md", &swapped]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    let paths: Vec<_> = saved.split("<source path=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    assert_eq!(paths, ["b.pdf", "a.pdf"], "{saved}");
+    // Same number of rows, both moved and renamed. Positional matching would
+    // silently downgrade both cards to plain links.
+    let renamed = md.replacen("| file |", "| first |", 1).replace("| file |", "| second |");
+    ok(&lib, &["replace", "Demo#1", "--md", &renamed]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    let paths: Vec<_> = saved.split("<source path=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    assert_eq!(paths, ["a.pdf", "b.pdf"], "{saved}");
+    let edited = md.replace("a.pdf)", "c.pdf)");
+    ok(&lib, &["replace", "Demo#1", "--md", &edited]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    assert_eq!(saved.matches("<source ").count(), 1, "{saved}");
+    assert!(saved.contains("<source path=\"b.pdf\"") && saved.contains("c.pdf"), "{saved}");
+}
+
+#[test]
+fn swapped_table_columns_with_duplicate_headers_follow_their_files() {
+    let lib = library(&[]);
+    let xml = r#"<title>Demo</title><table><tr><td>Kind</td><td>File</td><td>File</td></tr>
+        <tr><td>one</td><td><source path="a.pdf" name="ticket"/></td><td><source path="b.pdf" name="ticket"/></td></tr>
+        <tr><td>two</td><td><source path="c.pdf" name="ticket"/></td><td><source path="d.pdf" name="ticket"/></td></tr></table>"#;
+    std::fs::write(lib.join("Demo.xml"), xml).unwrap();
+    let md = ok(&lib, &["read", "Demo#1"]);
+    let mut lines: Vec<_> = md.lines().map(String::from).collect();
+    // Permute the first pair alone, then move a card across rows and columns.
+    let partial = md.replace("a.pdf)", "temp.pdf)").replace("b.pdf)", "a.pdf)").replace("temp.pdf)", "b.pdf)");
+    let diagonal = partial.replace("b.pdf)", "temp.pdf)").replace("d.pdf)", "b.pdf)").replace("temp.pdf)", "d.pdf)");
+    for (text, expected) in [(&partial, ["b.pdf","a.pdf","c.pdf","d.pdf"]), (&diagonal, ["d.pdf","a.pdf","c.pdf","b.pdf"])] {
+        ok(&lib, &["replace", "Demo#1", "--md", text]);
+        let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+        let paths: Vec<_> = saved.split("<source path=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        assert_eq!(paths, expected, "{saved}");
+    }
+    ok(&lib, &["replace", "Demo#1", "--md", &md]);
+    lines[2..].reverse();
+    for line in &mut lines[2..] {
+        let mut parts: Vec<_> = line.split('|').collect();
+        parts.swap(2, 3);
+        *line = parts.join("|");
+    }
+    let swapped = lines.join("\n");
+    for (text, expected) in [(&swapped, vec!["d.pdf","c.pdf","b.pdf","a.pdf"]),
+                             (&swapped.replace("b.pdf)", "new.pdf)"), vec!["d.pdf","c.pdf","a.pdf"])] {
+        ok(&lib, &["replace", "Demo#1", "--md", text]);
+        let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+        let paths: Vec<_> = saved.split("<source path=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        assert_eq!(paths, expected, "{saved}");
+        assert_eq!(saved.contains("new.pdf"), text.contains("new.pdf"));
+    }
+}
+
+#[test]
+fn swapped_tables_with_the_same_headers_keep_their_cards() {
+    let lib = library(&[]);
+    let table = |path: &str| format!(r#"<table><tr><td>Kind</td><td>File</td></tr><tr><td>one</td><td><source path="{path}" name="ticket"/></td></tr></table>"#);
+    let file = lib.parent().unwrap().join("Demo.xml");
+    std::fs::write(&file, format!("<title>Demo</title><h1>Plan</h1>{}<p>next</p>{}", table("a.pdf"), table("b.pdf"))).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let md = ok(&lib, &["read", "Demo#Plan", "--section"]);
+    let (first, second) = md.split_once("\nnext\n").unwrap();
+    let first = &first[first.find('|').unwrap()..];
+    let swapped = format!("# Plan\n\n{}\n\nnext\n\n{}", second.trim(), first.trim());
+    let inserted = swapped.replace("\nnext\n", "\nnext\n\n| Kind | File |\n| --- | --- |\n| two | no file |\n");
+    for text in [&swapped, &inserted] {
+        ok(&lib, &["replace", "Demo#Plan", "--section", "--md", text]);
+        let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+        let (before, after) = saved.split_once("<p>next</p>").unwrap();
+        assert!(before.contains(r#"<source path="b.pdf""#) && after.contains(r#"<source path="a.pdf""#), "{saved}");
+        assert_eq!(saved.matches("<source ").count(), 2);
+    }
+    let changed = inserted.replace("b.pdf", "new.pdf");
+    ok(&lib, &["replace", "Demo#Plan", "--section", "--md", &changed]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    assert!(saved.contains("new.pdf") && !saved.contains("b.pdf") && saved.contains(r#"<source path="a.pdf""#), "{saved}");
+    assert_eq!(saved.matches("<source ").count(), 1);
 }

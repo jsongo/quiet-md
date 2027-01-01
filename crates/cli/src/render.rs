@@ -67,7 +67,7 @@ pub fn render(a: &Args, out: &mut String) -> R<()> {
     std::fs::write(&xml, input["xml"].as_str().unwrap_or_default()).map_err(|e| fail("io", e.to_string()))?;
     let result = work.join("result.json");
     let request = json!({
-        "xml": xml, "root": input["root"], "kind": kind, "title": input["title"], "block": input["block"], "block_end": input["block_end"],
+        "xml": xml, "root": input["root"], "kind": kind, "title": input["title"], "block": input["block"], "block_end": input["block_end"], "ref": input["ref"],
         "width": width, "scale": scale, "theme": theme, "out": file, "result": result,
         "region": region, "elements": elements, "frame": frame, "titles": input["titles"],
     });

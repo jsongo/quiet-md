@@ -231,22 +231,92 @@ impl Core {
         true
     }
 
+    fn grid_target(&self) -> Option<(BlockId, usize, usize)> {
+        match self.cell_range() {
+            Some((id, r)) => Some((id, r.top, r.left)),
+            None => self.cell_of(self.sel.head.block),
+        }
+    }
+
+    /// Only infer a grid in empty cells (#964). An explicit selection bounds the
+    /// write, including when its anchor is below or to the right of the head.
+    pub(super) fn paste_text_grid(&mut self, text: &str) -> bool {
+        if !text.contains(['\t', '\n']) { return false }
+        let Some((id, top, left)) = self.grid_target() else { return false };
+        let Some(target) = self.table(id) else { return false };
+        let selection = self.cell_range().map(|(_, r)| r);
+        let mut source = if let Some((rows, cols)) = crate::paste::spreadsheet_rows(text) {
+            // Check the destination before padding ragged clipboard rows to a rectangle.
+            let (r, c) = (top + rows.len() - 1, left + cols - 1);
+            if r >= target.rows.len() || c >= target.ncols() || selection.is_some_and(|s| !s.contains(r,c)) {
+                if selection.is_none() { return false }
+                self.notice = Some("请选中足够的空白单元格再粘贴");
+                return true;
+            }
+            crate::paste::spreadsheet_table(rows, cols)
+        } else {
+            if text.contains('\t') { return false }
+            let lines: Vec<_> = text.lines().collect();
+            if lines.len() < 2 || lines.iter().all(|l| l.trim().is_empty()) { return false }
+            // A selected range or the terminating newline of a spreadsheet column
+            // makes empty rows significant. Ordinary paragraphs still paste as prose.
+            if selection.is_none() && (lines.len() > target.rows.len().saturating_sub(top)
+                || !text.ends_with('\n') && lines.iter().any(|l| l.trim().is_empty())) { return false }
+            let parsed = crate::paste::markdown_to_blocks(text, Default::default());
+            let mut blocks = parsed.into_iter();
+            let mut rows = Vec::with_capacity(lines.len());
+            for line in lines {
+                let b = if line.trim().is_empty() { Block::text(line) } else {
+                    let Some(b) = blocks.next() else { return false };
+                    if b.kind != BlockKind::Text || b.text.text != line || !b.children.is_empty() { return false }
+                    b
+                };
+                rows.push(vec![TableCell { blocks: vec![b], ..TableCell::empty() }]);
+            }
+            if blocks.next().is_some() { return false }
+            Block::new(BlockKind::Table(Table { markdown_widths: None, rows, header_rows: 0, header_col: false, col_widths: vec![Table::MIN_WIDTH], caption: None, nowrap: vec![] }), RichText::default())
+        };
+        let BlockKind::Table(t) = &mut source.kind else { return false };
+        let fits = t.rows.iter_mut().enumerate().all(|(y, row)| row.iter_mut().enumerate().all(|(x, src)| {
+            let (r, c) = (top + y, left + x);
+            if selection.is_some_and(|s| !s.contains(r, c)) { return false }
+            let Some(cell) = target.rows.get(r).and_then(|row| row.get(c)) else { return false };
+            let [b] = cell.blocks.as_slice() else { return false };
+            if cell.rowspan != 1 || cell.colspan != 1 || b.kind != BlockKind::Text || !b.children.is_empty() || !b.text.is_empty() { return false }
+            // Plain text supplies neither paragraph alignment nor background.
+            // A quoted spreadsheet field can supply several paragraphs per cell.
+            for line in &mut src.blocks {
+                line.align = b.align;
+                line.bg.clone_from(&b.bg);
+            }
+            true
+        }));
+        if !fits {
+            if selection.is_none() { return false }
+            self.notice = Some("请选中足够的空白单元格再粘贴");
+            return true;
+        }
+        self.paste_blocks(vec![source]);
+        true
+    }
+
     /// Pasting exactly one table (empty paragraphs aside) into a table
     /// writes its cells from the selection's top-left (or the caret's) cell,
     /// adding rows and columns as needed, then selects them.
     pub(super) fn paste_table_matrix(&mut self, blocks: &[Block]) -> bool {
         let mut rest = blocks.iter().filter(|b| !(matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty()));
         let (Some(Block { kind: BlockKind::Table(src), .. }), None) = (rest.next(), rest.next()) else { return false };
-        let (table, r0, c0) = match self.cell_range() {
-            Some((id, r)) => (id, r.top, r.left),
-            None => match self.cell_of(self.sel.head.block) {
-                Some(at) => at,
-                None => return false,
-            },
-        };
+        let Some((table, r0, c0)) = self.grid_target() else { return false };
         let (h, w) = (src.rows.len(), src.ncols());
         if h == 0 || w == 0 {
             return false;
+        }
+        // Check every destination before changing the table. A matching merge
+        // has no source cell at its covered positions.
+        let Some(target) = self.table(table) else { return false };
+        if src.cells().any(|(r, c, _)| target.rows.get(r0 + r).and_then(|row| row.get(c0 + c)).is_some_and(TableCell::is_covered)) {
+            self.notice = Some("请先拆分目标区域的合并单元格再粘贴");
+            return true;
         }
         let mut src = src.clone();
         for cell in src.rows.iter_mut().flatten() { self.pasted_comments(&mut cell.blocks); }
@@ -370,6 +440,8 @@ impl Core {
                 for (c, cell) in row.iter_mut().enumerate() {
                     if c <= right && c + cell.colspan.max(1) as usize > left {
                         set(&mut cell.blocks, a);
+                        // `:---`, so a theme that centres cells leaves the column where it was put
+                        cell.explicit_left = a == Align::Left;
                     }
                 }
             }
@@ -379,20 +451,40 @@ impl Core {
     /// Empties the selected cells (Backspace, ⌘X); the selection stays.
     pub fn table_clear_cells(&mut self) {
         let Some(s) = self.cell_sel else { return };
-        self.edit_cells(|c| c.blocks = vec![Block::text("")]);
+        self.edit_cells(|c| {
+            let mut blank = Block::text("");
+            if let Some(first) = c.blocks.first() {
+                blank.align = first.align;
+                blank.bg.clone_from(&first.bg);
+            }
+            c.blocks = vec![blank];
+        });
         self.caret_in_cell(s.table, s.anchor.0, s.anchor.1);
     }
 
     /// Commits a column resize; false when nothing changed. A table that filled its text column
     /// (`Table::fits`, drawn in one `avail` wide) keeps its other columns as they were drawn.
     pub fn table_set_width(&mut self, table: BlockId, col: usize, w: f32, avail: f32) -> bool {
+        let Some(widths) = self.table(table).map(|t| t.widths_in(avail)) else { return false };
+        self.table_set_width_from(table, col, w, widths)
+    }
+
+    /// A full page or a theme may display narrower columns than the default automatic layout.
+    pub fn table_set_width_from(&mut self, table: BlockId, col: usize, w: f32, mut widths: Vec<f32>) -> bool {
+        let Some(t) = self.table(table) else { return false };
+        if !w.is_finite() || t.ncols() != widths.len() || (!t.fits() && t.col_widths != widths && !crate::markdown::uses_content_widths(t))
+            || widths.iter().any(|x| !x.is_finite()) { return false }
         let w = w.max(Table::MIN_WIDTH).round();
-        let Some(mut widths) = self.table(table).map(|t| t.widths_in(avail)) else { return false };
         if widths.get(col).is_none_or(|x| *x == w) {
             return false;
         }
         widths[col] = w;
-        self.edit_table(table, |t| t.col_widths = widths)
+        let markdown = self.markdown;
+        self.edit_table(table, |t| {
+            t.col_widths = widths;
+            // A real drag can land exactly on the snapshot when a full page scaled the grid.
+            if markdown { t.markdown_widths = Some(Default::default()); }
+        })
     }
 
     /// 自动换行 off (`nowrap`) or on for columns `cols`; false when nothing changed.
@@ -404,9 +496,20 @@ impl Core {
 
     /// 均分列宽: every column gets the average width.
     pub fn table_distribute(&mut self, table: BlockId) {
+        self.table_distribute_in(table, None);
+    }
+
+    /// Full page width may have stretched an automatic Markdown table beyond its stored widths.
+    pub fn table_distribute_in(&mut self, table: BlockId, displayed: Option<f32>) {
+        let markdown = self.markdown;
         self.edit_table(table, |t| {
-            let avg = t.col_widths.iter().sum::<f32>() / t.col_widths.len().max(1) as f32;
-            t.col_widths.iter_mut().for_each(|w| *w = avg.round());
+            let total = displayed.filter(|w| w.is_finite() && *w >= Table::MIN_WIDTH * t.ncols() as f32
+                && !t.fits() && crate::markdown::uses_content_widths(t)).unwrap_or_else(|| t.col_widths.iter().sum());
+            let avg = (total / t.col_widths.len().max(1) as f32).round();
+            if markdown && t.col_widths.iter().any(|&w| w != avg) {
+                t.markdown_widths = Some(Default::default());
+            }
+            t.col_widths.fill(avg);
         });
     }
 
@@ -498,7 +601,7 @@ impl Core {
             });
             for (k, slot) in dst.iter().enumerate() {
                 let from = like(k);
-                let mut cell = TableCell { blocks: from.blocks.iter().map(Block::fresh_ids).collect(), bg: from.bg.clone(), valign: from.valign.clone(), colspan: 1, rowspan: 1 };
+                let mut cell = TableCell { explicit_left: from.explicit_left, blocks: from.blocks.iter().map(Block::fresh_ids).collect(), bg: from.bg.clone(), valign: from.valign.clone(), colspan: 1, rowspan: 1 };
                 if let Some(words) = &series && let Some((_, marks)) = styled(from) && let Some(b) = cell.blocks.first_mut() {
                     b.text = RichText::plain(words[k].clone());
                     for r in &mut b.text.runs { r.marks = marks.clone(); }
@@ -520,6 +623,7 @@ impl Core {
         let Some((id, r)) = self.cell_range() else { return vec![] };
         let Some(t) = self.table(id) else { return vec![] };
         let mut sub = Table {
+            markdown_widths: None,
             col_widths: t.col_widths[r.left..=r.right].to_vec(),
             header_rows: if r.top == 0 { t.header_rows } else { 0 },
             header_col: t.header_col && r.left == 0,
@@ -540,6 +644,7 @@ mod tests {
 
     fn core_with(nr: usize, nc: usize) -> (Core, BlockId) {
         let t = Table {
+            markdown_widths: None,
             col_widths: vec![Table::DEFAULT_WIDTH; nc],
             header_rows: 0,
             header_col: false,
@@ -557,6 +662,138 @@ mod tests {
 
     fn text(c: &Core, id: BlockId, r: usize, col: usize) -> String {
         c.table(id).unwrap().rows[r][col].blocks.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn clear_then_paste_keeps_paragraph_and_cell_colors_separate() {
+        let (mut c, id) = core_with(2, 2);
+        for (r, name) in ["red", "yellow"].into_iter().enumerate() {
+            let cell = &mut c.table_mut(id).unwrap().rows[r][0];
+            cell.bg = Some(ColorName("green".into()));
+            cell.blocks[0].bg = Some(ColorName(name.into()));
+            cell.blocks[0].align = Align::Center;
+        }
+        c.select_cells(CellSel { table: id, anchor: (1,0), head: (0,0), kind: CellSelKind::Range });
+        let before = c.doc.clone();
+        c.table_clear_cells();
+        c.caret_in_cell(id, 0, 0);
+        let blank = c.doc.clone();
+        c.paste_markdown("\"first\r\nsecond\"\r\nthird\r\n");
+        assert_eq!(text(&c, id, 0, 0), "first|second");
+        assert_eq!(text(&c, id, 1, 0), "third");
+        for (r, name) in ["red", "yellow"].into_iter().enumerate() {
+            let cell = &c.table(id).unwrap().rows[r][0];
+            assert_eq!(cell.bg, Some(ColorName("green".into())));
+            for b in &cell.blocks {
+                assert_eq!(b.bg, Some(ColorName(name.into())));
+                assert_eq!(b.align, Align::Center);
+            }
+            assert_eq!(text(&c, id, r, 1), format!("{r}1"));
+        }
+        let painted = c.doc.clone();
+        assert!(c.undo());
+        assert_eq!(c.doc, blank);
+        assert!(c.undo());
+        assert_eq!(c.doc, before);
+        assert!(c.redo() && c.redo());
+        assert_eq!(c.doc, painted);
+    }
+
+    #[test]
+    fn matrix_paste_rejects_a_covered_destination_before_writing_or_growing() {
+        let (mut c, id) = core_with(2, 3);
+        let initial = c.doc.clone();
+        c.select_cells(CellSel { table: id, anchor: (1, 1), head: (1, 2), kind: CellSelKind::Range });
+        c.table_merge();
+        c.select_cells(CellSel { table: id, anchor: (0, 0), head: (1, 2), kind: CellSelKind::Range });
+        let merged = c.doc.clone();
+        let source = core_with(3, 4).0;
+        c.paste_blocks(source.doc.blocks[..1].to_vec());
+        assert!(c.notice.take().is_some());
+        assert_eq!(c.doc, merged);
+        assert!(c.undo());
+        assert_eq!(c.doc, initial);
+        assert!(c.redo());
+        c.select_cells(CellSel { table: id, anchor: (0, 0), head: (1, 2), kind: CellSelKind::Range });
+        let copy = c.selected_cells_content();
+        c.paste_blocks(copy);
+        assert!(c.notice.is_none());
+        assert_eq!(crate::docxml::serialize(&c.doc), crate::docxml::serialize(&merged));
+    }
+
+    #[test]
+    fn paste_grid_preserves_blank_rows_and_aligned_columns() {
+        let (mut c, id) = core_with(5, 2);
+        c.select_cells(CellSel { table: id, anchor: (4,0), head: (1,0), kind: CellSelKind::Range });
+        c.table_align_columns(Align::Right);
+        c.table_clear_cells();
+        let before = crate::docxml::serialize(&c.doc);
+        for selected in [true, false] {
+            if !selected { c.cell_sel = None; c.caret_in_cell(id, 1, 0); }
+            c.paste_markdown(if selected { "one\n\nthree\nfour" } else { "one\r\n\r\nthree\r\nfour\r\n" });
+            for (r, value) in ["00", "one", "", "three", "four"].iter().enumerate() {
+                assert_eq!(text(&c, id, r, 0), *value);
+                assert_eq!(text(&c, id, r, 1), format!("{r}1"));
+                if r > 0 { assert_eq!(c.table(id).unwrap().rows[r][0].blocks[0].align, Align::Right); }
+            }
+            assert!(c.undo());
+            assert_eq!(crate::docxml::serialize(&c.doc), before);
+        }
+    }
+
+    #[test]
+    fn paste_grid_preflights_every_cell_even_with_reversed_selection() {
+        let (mut c, id) = core_with(4, 3);
+        c.select_cells(CellSel { table: id, anchor: (2,1), head: (1,1), kind: CellSelKind::Range });
+        c.table_clear_cells();
+        let blank = crate::docxml::serialize(&c.doc);
+        for clip in ["a\tb", "a\nb\nc"] {
+            c.paste_markdown(clip);
+            assert!(c.notice.take().is_some());
+            assert_eq!(crate::docxml::serialize(&c.doc), blank);
+        }
+        c.paste_markdown("first\nlast");
+        assert_eq!(text(&c, id, 1, 1), "first");
+        assert_eq!(text(&c, id, 2, 1), "last");
+        assert_eq!(text(&c, id, 2, 0), "20");
+        let saved = crate::docxml::serialize(&c.doc);
+        c.paste_markdown("overwrite\nexisting");
+        assert!(c.notice.take().is_some());
+        assert_eq!(crate::docxml::serialize(&c.doc), saved);
+        assert!(c.undo());
+        assert_eq!(crate::docxml::serialize(&c.doc), blank);
+    }
+
+    #[test]
+    fn paste_single_excel_column_keeps_quoted_lines_blanks_and_neighbours() {
+        let (mut c, id) = core_with(6, 2);
+        c.select_cells(CellSel { table: id, anchor: (4,0), head: (1,0), kind: CellSelKind::Range });
+        c.table_clear_cells();
+        let before = crate::docxml::serialize(&c.doc);
+        c.paste_markdown("\"a\nb\"\r\n\r\n\"x\"\"y\"\r\n\"c\td\"\r\n");
+        for (r, value) in ["00", "a|b", "", "x\"y", "c\td", "50"].iter().enumerate() {
+            assert_eq!(text(&c,id,r,0), *value);
+            assert_eq!(text(&c,id,r,1), format!("{r}1"));
+        }
+        let pasted = crate::docxml::serialize(&c.doc);
+        assert!(c.undo());
+        assert_eq!(crate::docxml::serialize(&c.doc), before);
+        assert!(c.redo());
+        assert_eq!(crate::docxml::serialize(&c.doc), pasted);
+    }
+
+    #[test]
+    fn spreadsheet_column_distinguishes_prose_and_preserves_occupied_cells() {
+        for prose in ["\"words\"\nnext", "\"start\nend\"", "\"a\nb\" still text\nnext", "\"no end\nnext"] {
+            assert!(crate::paste::spreadsheet_rows(prose).is_none());
+        }
+        assert!(crate::paste::tsv_table("\"one\ncell\"\r\n").is_none());
+        let (mut c, id) = core_with(3, 1);
+        c.select_cells(CellSel { table: id, anchor: (0,0), head: (1,0), kind: CellSelKind::Range });
+        let before = crate::docxml::serialize(&c.doc);
+        c.paste_markdown("\"a\nb\"\r\nend\r\n");
+        assert!(c.notice.is_some());
+        assert_eq!(crate::docxml::serialize(&c.doc), before);
     }
 
     #[test]
@@ -691,6 +928,25 @@ mod tests {
     }
 
     #[test]
+    fn distribute_full_page_columns_keeps_displayed_width_and_undo_restores_source() {
+        let src = "| A | B |\n| --- | ---: |\n| x | 1234567 |\n";
+        let mut c = Core::new(crate::markdown::parse_file(src, "t", None));
+        let id = c.doc.blocks[0].id;
+        assert_eq!(c.table(id).unwrap().col_widths, [50., 80.]);
+        c.table_distribute_in(id, Some(260.));
+        assert_eq!(c.table(id).unwrap().col_widths, [130., 130.]);
+        assert_eq!(crate::markdown::write_file(&c.doc, "", None), src);
+        assert!(c.undo());
+        assert_eq!(c.table(id).unwrap().col_widths, [50., 80.]);
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        assert!(c.redo());
+        assert_eq!(c.table(id).unwrap().col_widths, [130., 130.]);
+        assert!(c.table_set_width(id, 0, 150., 0.));
+        c.table_distribute_in(id, Some(600.));
+        assert_eq!(c.table(id).unwrap().col_widths, [140., 140.]);
+    }
+
+    #[test]
     fn cell_styles_widths_and_headers() {
         let (mut c, id) = core_with(2, 2);
         c.select_cells(CellSel { table: id, anchor: (0, 0), head: (0, 1), kind: CellSelKind::Range });
@@ -707,6 +963,37 @@ mod tests {
         c.table_toggle_header_col(id);
         let t = c.table(id).unwrap();
         assert!(t.header_rows == 1 && t.header_col);
+    }
+
+    #[test]
+    fn resizing_a_narrow_table_keeps_the_displayed_neighbours() {
+        let (mut c, id) = core_with(2, 3);
+        assert!(!c.table_set_width_from(id, 1, 75., vec![75.; 3]));
+        assert!(c.table(id).unwrap().fits());
+        assert!(c.table_set_width_from(id, 1, 100., vec![75.; 3]));
+        assert_eq!(c.table(id).unwrap().col_widths, [75., 100., 75.]);
+        assert!(c.undo());
+        assert!(c.table(id).unwrap().fits());
+    }
+
+    #[test]
+    fn resizing_a_theme_filled_markdown_table_keeps_its_neighbours_and_undo_restores_auto() {
+        let src = "| A | B |\n| --- | ---: |\n| x | 1234567 |\n";
+        let mut c = Core::new(crate::markdown::parse_file(src, "t", None));
+        let id = c.doc.blocks[0].id;
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        assert!(c.table_set_width_from(id, 1, 180., vec![100., 160.]));
+        assert_eq!(c.table(id).unwrap().col_widths, [100., 180.]);
+        let meta = crate::markdown::table_widths(&c.doc.blocks);
+        let mut reopened = crate::markdown::parse_file(src, "t", None);
+        crate::markdown::apply_table_widths(&mut reopened.blocks, &meta);
+        assert_eq!(crate::markdown::table_widths(&reopened.blocks), meta);
+        assert!(!c.table_set_width_from(id, 0, 150., vec![100., 160.]));
+        assert!(c.undo());
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        assert!(c.redo());
+        assert_eq!(crate::markdown::table_widths(&c.doc.blocks), meta);
+        assert_eq!(crate::markdown::write_file(&c.doc, "", None), src);
     }
 
     #[test]
@@ -797,4 +1084,106 @@ mod tests {
         c.undo();
         assert!(c.table(id).unwrap().rows[1][0].bg.is_none());
     }
+
+    #[test]
+    fn editing_cell_text_does_not_turn_an_automatic_markdown_table_into_fixed_columns() {
+        let src = "| A | B | C | D | E |\n| --- | --- | --- | --- | --- |\n| x | 1234567 | y | z | last |\n";
+        let mut c = Core::new(crate::markdown::parse_file(src, "t", None));
+        c.markdown = true;
+        let id = c.doc.blocks[0].id;
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        c.caret_in_cell(id, 1, 0);
+        c.insert_text("a much longer paragraph of text");
+        assert!(crate::markdown::write_file(&c.doc, "", None).contains("a much longer paragraph of text"));
+        let widths = crate::markdown::table_widths(&c.doc.blocks);
+        assert!(widths.is_empty(), "unexpected manual widths: {widths:?}");
+        let t = c.table_mut(id).unwrap();
+        t.insert_col(1);
+        t.move_cols(0..1, 4);
+        t.delete_cols(0..1);
+        assert!(crate::markdown::uses_content_widths(t));
+        t.col_widths[1] = 333.;
+        t.insert_col(2);
+        assert!(!crate::markdown::uses_content_widths(t));
+    }
+
+    #[test]
+    fn resizing_a_full_page_markdown_table_keeps_its_neighbours_and_undo_restores_auto() {
+        let src = "| A | B |\n| --- | ---: |\n| x | 1234567 |\n";
+        let mut c = Core::new(crate::markdown::parse_file(src, "t", None));
+        let id = c.doc.blocks[0].id;
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        assert!(c.table_set_width_from(id, 1, 180., vec![100., 160.]));
+        assert_eq!(c.table(id).unwrap().col_widths, [100., 180.]);
+        let meta = crate::markdown::table_widths(&c.doc.blocks);
+        let mut reopened = crate::markdown::parse_file(src, "t", None);
+        crate::markdown::apply_table_widths(&mut reopened.blocks, &meta);
+        assert_eq!(crate::markdown::table_widths(&reopened.blocks), meta);
+        assert!(!c.table_set_width_from(id, 0, 150., vec![100., 160.]));
+        assert!(c.undo());
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        assert!(c.redo());
+        assert_eq!(crate::markdown::table_widths(&c.doc.blocks), meta);
+        assert_eq!(crate::markdown::write_file(&c.doc, "", None), src);
+    }
+
+    #[test]
+    fn markdown_drag_back_to_content_width_stays_manual_after_reopen() {
+        let src = "| A | B |\n| --- | ---: |\n| x | 1234567 |\n";
+        let mut c = Core::new(crate::markdown::parse_file(src, "t", None));
+        c.markdown = true;
+        let id = c.doc.blocks[0].id;
+        assert_eq!(c.table(id).unwrap().col_widths, [50., 80.]);
+        // A 90pt pane displays both columns at their minimum.
+        assert!(!c.table_set_width_from(id, 1, 50., vec![50., 50.]));
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        assert!(c.table_set_width_from(id, 1, 80., vec![50., 50.]));
+        let meta = crate::markdown::table_widths(&c.doc.blocks);
+        assert_eq!(meta, vec![vec![50., 80.]]);
+        assert!(c.undo());
+        assert!(crate::markdown::uses_content_widths(c.table(id).unwrap()));
+        assert!(c.redo());
+        assert_eq!(crate::markdown::table_widths(&c.doc.blocks), meta);
+        assert_eq!(crate::markdown::write_file(&c.doc, "", None), src);
+        let mut reopened = crate::markdown::parse_file(src, "t", None);
+        crate::markdown::apply_table_widths(&mut reopened.blocks, &meta);
+        assert_eq!(crate::markdown::table_widths(&reopened.blocks), meta);
+    }
+
+    #[test]
+    fn distributing_markdown_columns_to_content_widths_keeps_manual_override() {
+        let src = "| A | B |\n| --- | --- |\n| 1234567 | 1234567 |\n";
+        let mut c = Core::new(crate::markdown::parse_file(src, "t", None));
+        c.markdown = true;
+        let id = c.doc.blocks[0].id;
+        c.table_distribute(id);
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        assert!(c.table_set_width(id, 0, 60., 0.));
+        assert!(c.table_set_width(id, 1, 100., 0.));
+        c.table_distribute(id);
+        assert_eq!(crate::markdown::table_widths(&c.doc.blocks), vec![vec![80., 80.]]);
+    }
+
+    #[test]
+    fn markdown_distributing_to_default_widths_stays_fixed_after_undo_redo_and_reopen() {
+        let src = "| A | B |\n| --- | --- |\n| 1234567 | 123456789012 |\n";
+        let mut c = Core::new(crate::markdown::parse_file(src, "t", None));
+        c.markdown = true;
+        let id = c.doc.blocks[0].id;
+        assert_eq!(c.table(id).unwrap().col_widths, [80., 120.]);
+        c.table_distribute(id);
+        assert_eq!(c.table(id).unwrap().widths_in(800.), [100., 100.]);
+        assert!(c.undo());
+        assert!(crate::markdown::table_widths(&c.doc.blocks).is_empty());
+        assert!(c.redo());
+        let widths = crate::markdown::table_widths(&c.doc.blocks);
+        assert_eq!(widths, vec![vec![100., 100.]]);
+        let mut reopened = crate::markdown::parse_file(src, "t", None);
+        crate::markdown::apply_table_widths(&mut reopened.blocks, &widths);
+        let BlockKind::Table(t) = &reopened.blocks[0].kind else { unreachable!() };
+        assert!(!t.fits());
+        assert_eq!(t.widths_in(800.), [100., 100.]);
+        assert_eq!(crate::markdown::write_file(&reopened, "", None), src);
+    }
+
 }

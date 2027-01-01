@@ -7,20 +7,20 @@ use crate::fail::{R, fail};
 pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
 
   quiet ls [FOLDER] [-r] [--kind doc|md|board|table|folder] [--sort path|place|modified|created|title] [--paths]
-  quiet find WORDS… [--in FOLDER] [--limit N]
+  quiet find WORDS… [--title] [--exact] [--in FOLDER] [--limit N]
   quiet outline DOC                      headings with refs and sizes
   quiet read DOC[#REF] [--section] [--as md|text|xml|json] [--max-chars N]
-  quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
+  quiet blocks DOC[#REF] [--section|--no-heading] [--kind K] [--grep TEXT] [--done|--undone]
   quiet links DOC                        mentions out of and into DOC
   quiet path DOC|FOLDER [--relative]     where it is on disk (Quiet's 复制路径)
   quiet check                            broken links, unreadable files, unused assets
 
-  quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--open]
+  quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|- | --md-file PATH] [--kind doc|md|board|table] [--open]
   quiet new [TITLE] --template NAME [--in FOLDER]   从模板新建 ({{date}} {{title}}… filled)
   quiet templates [--in FOLDER]          the templates; `quiet template save ITEM` makes one
   quiet mkdir NAME [--in FOLDER]
-  quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
-  quiet replace DOC#REF [--section] --md TEXT|-
+  quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|- | --md-file PATH
+  quiet replace DOC#REF [--section] --md TEXT|- | --md-file PATH
   quiet delete DOC#REF [--section]
   quiet move DOC#REF --after|--before|--into REF [--section]
   quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind K] [--seq-auto|--no-seq-auto] [--align A] [--bg C] [--color C] [--highlight C] [--wrap|--nowrap COLS]
@@ -72,7 +72,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet batch [JSON|-]                   several operations as one commit
   quiet mcp                              serve these as MCP tools on stdio
   quiet mcp --app [--web DIR]            the same, and Quiet itself in an agent's side panel
-  quiet guide                            the full guide for agents (script API included)
+  quiet guide [--compact]                the agent guide or its essentials
   quiet guide import [--in FOLDER] [--lang zh|en]   the 开始指南 as a new folder
   quiet help COMMAND                     one command in detail
   quiet telemetry [on|off|status]        the anonymous daily usage counts
@@ -113,10 +113,12 @@ each one's name as other commands take it (no extension, no date), one a line;
 
   quiet ls 工作 -r --kind doc
   quiet ls 工作 --kind doc --paths | while read -r d; do quiet outline \"$d\"; done"),
-    (&["find", "search"], "quiet find WORDS… [--in FOLDER] [--limit N]
+    (&["find", "search"], "quiet find WORDS… [--title] [--exact] [--in FOLDER] [--limit N]
 
 Documents holding every word (any case) in their title or text, best first,
-each with up to 5 matching blocks and their refs. Default limit 20.
+each with up to 2 matching blocks and their refs (5 in JSON). Default limit 20.
+--title searches titles only and omits snippets. --exact matches a phrase,
+or the entire title with --title. Both ignore case.
 
   quiet find 季度 预算 --in 工作"),
     (&["outline"], "quiet outline DOC
@@ -135,11 +137,12 @@ Markdown, plain text, DocxXML or JSON blocks. Prints at most 40000
 characters unless --max-chars says otherwise (0: everything).
 
   quiet read 周报#'本周进展' --section"),
-    (&["blocks"], "quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
+    (&["blocks"], "quiet blocks DOC[#REF] [--section|--no-heading] [--kind K] [--grep TEXT] [--done|--undone]
 
 Blocks with ref, kind and text, filtered: --kind text|h1…h9|heading|bullet|
 ordered|todo|code|quote|callout|table|image|board|datatable…, --grep (any
 case), --done / --undone for todos. With #REF, only that block and its children.
+--section includes a heading and its section. --no-heading omits the heading.
 A heading also carries level and seq_auto (whether it numbers itself). Blocks
 in a table's cells follow the table, with no ref of their own: the table's ref
 and their row and column (from 1) instead.
@@ -162,7 +165,7 @@ folder. --relative: its path from its top-level folder. What Quiet's
 
 The whole library: files that do not parse, mentions of documents that are
 gone, empty documents, pictures and files no document uses."),
-    (&["new"], "quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--fields A,B,… | --csv TEXT|-] [--open]
+    (&["new"], "quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|- | --md-file PATH] [--kind doc|md|board|table] [--fields A,B,… | --csv TEXT|-] [--open]
 
 --open shows it in Quiet once written, as 新建 there does (`quiet open`).
 --child-of: 新建子文档, a page under DOC (a Quiet document), which becomes a
@@ -192,7 +195,7 @@ folders. `quiet new --template NAME` makes a page from one."),
 存为模板: a copy of ITEM (a document or a folder) in its top-level folder's
 模板 folder (made if missing; Templates in English), for 新建 › 从模板新建."),
     (&["mkdir"], "quiet mkdir NAME [--in FOLDER]"),
-    (&["insert", "add"], "quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
+    (&["insert", "add"], "quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|- | --md-file PATH
 
 New blocks from Markdown; at the end by default. DOC#REF alone means
 --after REF. --into puts them inside REF (a list item, quote, callout,
@@ -204,7 +207,7 @@ there: ambiguous; write [[id]]).
   quiet insert 周报 --after '#3~k7f2' --md '- [ ] 补测试'
   quiet insert 周报 --after '## 本周进展' --md '- 发布了 0.2.8'
   quiet insert 方案 --end-of 风险 --md '- 许可证需要审核，见 [[法务/清单]]'"),
-    (&["replace"], "quiet replace DOC#REF [--section] --md TEXT|-
+    (&["replace"], "quiet replace DOC#REF [--section] --md TEXT|- | --md-file PATH
 
 The block (--section: the heading and its section) replaced by the Markdown."),
     (&["delete"], "quiet delete DOC#REF [--section]"),
@@ -876,7 +879,7 @@ is off in Quiet (untouched, it follows Check for updates automatically).
 The reply may name the newest release; when it, or one Quiet has downloaded,
 is newer than this quiet, a line on stderr says so (a version once a day;
 `quiet version` too). Off with QUIET_NO_UPDATE_NOTICE, and wherever counting is."),
-    (&["guide", "skill"], "quiet guide
+    (&["guide", "skill"], "quiet guide [--compact]
 quiet guide import [--in FOLDER] [--lang zh|en]
 
 The full guide for agents: addressing, every command, the script API,

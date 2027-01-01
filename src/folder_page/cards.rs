@@ -1,10 +1,11 @@
 //! A folder page's cards and list rows: a document's card, a folder's (its papers, springs and
 //! glass), the list with its sortable headers, and the grid. What the window knows of them this
 //! frame comes in a `CardEnv`; what they ask goes back as `CardAct`.
-use super::{CHECK_ROOM, COLS, Col, FolderPage, GRID_ROOM, Order, PageSort, cell_text, entry_icon, fetch_card_grids, sort_col, sort_glyph, thumb_page_with, weight3};
+use super::{CHECK_ROOM, COLS, Col, FolderPage, GRID_ROOM, Loose, Order, PageSort, THUMB_TITLE, cell_text, entry_icon, fetch_card_grids, sort_col, sort_glyph, thumb_page_with, weight3};
 use crate::design::Pointer;
 use crate::entries::Entries;
-use crate::folder_card::{Face, FolderFx, PAPERS, Paper, Papers, Pose, TAB, back_plate, glass, seed};
+use crate::folder_card::{Face, FolderFx, PAPERS, Paper, Papers, Coat, Pose, TAB, back_plate_in, glass_in, seed};
+use crate::folder_cover;
 use crate::l10n::display_title;
 use crate::shared_store::SharedStore;
 use crate::sidebar_batch::Batch;
@@ -16,6 +17,19 @@ use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+fn down(a: Hsla, from: f32, b: Hsla, to: f32) -> Background { linear_gradient(180., linear_color_stop(a, from), linear_color_stop(b, to)) }
+/// A document's card, its colour at the top and the bottom: the page's white; in the dark raised off it, the light from above.
+fn paper() -> (Hsla, Hsla) {
+    let c = Theme::bg_body();
+    if crate::theme::dark() { (c.blend(gpui::white().opacity(0.062)), c.blend(gpui::white().opacity(0.012))) } else { (c, c) }
+}
+/// Its hairline, firmer below; in the dark the light caught along its top.
+fn paper_edge(radius: f32) -> Vec<AnyElement> {
+    let (w, k) = (|a: f32| gpui::white().opacity(a), |a: f32| gpui::black().opacity(a));
+    if !crate::theme::dark() { return vec![crate::ui::squircle_outline(radius, 0.5, down(k(0.07), 0., k(0.10), 1.)).into_any_element()] }
+    vec![crate::ui::squircle_outline(radius, 1., down(w(0.14), 0., w(0.), 0.4)).into_any_element(), crate::ui::squircle_outline(radius, 0.5, down(w(0.13), 0., w(0.05), 1.)).into_any_element()]
+}
 
 /// What a card or a list row asks; the window does it.
 #[derive(Clone)]
@@ -37,7 +51,17 @@ pub(crate) enum CardAct {
     NewChild(String),
     /// A list header: sort by its column (the sorted one flips).
     Sort(PageSort),
+    /// The 表格's 「图片」 row: the folder's own pictures, on its page.
+    Pictures(String),
+    /// A picture's card or row (`Loose::id`): it opens.
+    Picture(String),
+    /// A right click on a picture, at a point.
+    PictureMenu(std::sync::Arc<std::path::Path>, Point<Pixels>),
+    /// These notes out of a 图库, to the folder it is in.
+    NotesOut(String, Vec<String>),
 }
+
+pub(crate) fn pictures_count(n: usize) -> String { crate::localized_count!(n, "{} 张", "{} picture", "{} pictures", n) }
 
 pub(crate) type OnCard = Rc<dyn Fn(CardAct, &mut Window, &mut App)>;
 
@@ -59,12 +83,12 @@ pub(crate) struct CardEnv {
 }
 
 impl CardEnv {
-    fn ask(&self, a: CardAct) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    pub(super) fn ask(&self, a: CardAct) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let to = self.to.clone();
         move |_, window, cx| to(a.clone(), window, cx)
     }
     fn menu_on(&self, id: &str) -> bool { self.menu.as_ref().is_some_and(|(m, _)| m == id) }
-    fn batch_on(&self, cx: &App) -> bool { self.batch.read(cx).on() }
+    pub(super) fn batch_on(&self, cx: &App) -> bool { self.batch.read(cx).on() }
     fn check(&self, e: &Entry, cx: &App) -> Option<crate::design::Checkbox> { self.batch.read(cx).card_check(e) }
     fn lit(&self, id: &str) -> bool { self.lit.borrow().as_deref() == Some(id) }
     /// A click on a card or a row: what it asks.
@@ -146,7 +170,7 @@ impl FolderPage {
     /// The list: 13pt tertiary headers over a hairline, the sorted column in the text colour,
     /// semibold, with its arrow; a row lit while hovered or holding its menu, the lines touching it
     /// hidden. `order`: the order shown (文件夹级排序 included), for the arrows and the lit title.
-    pub(crate) fn page_list(&self, entries: &Rc<Vec<Entry>>, order: Order, env: &CardEnv, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn page_list(&self, entries: &Rc<Vec<Entry>>, pics: Option<Loose>, order: Order, env: &CardEnv, cx: &mut Context<Self>) -> AnyElement {
         let list_scroll = &self.folder_list_scroll;
         let cols: Vec<Col> = COLS.into_iter().filter(|c| !self.hidden_cols.contains(c)).collect();
         let sort = sort_col(order);
@@ -178,13 +202,20 @@ impl FolderPage {
         header = header.child(div().w(px(60.)).flex_none());
         let (entries, env2) = (entries.clone(), env.clone());
         // Nothing here: the illustration in the rows' place, as before the rows were virtual.
-        let rows = if entries.is_empty() {
+        let cells = entries.len() + pics.as_ref().map_or(0, Loose::len);
+        let rows = if cells == 0 {
             div().id("page-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&list_scroll.0.borrow().base_handle).px(px(24.)).pb(px(24.))
                 .child(div().pt(px(72.)).child(empty_state("illus/empty-list.svg", crate::l10n::text("当前列表暂无内容")))).into_any_element()
-        } else { uniform_list("page-rows", entries.len(), cx.processor(move |p, range: std::ops::Range<usize>, _, cx| {
+        } else { uniform_list("page-rows", cells, cx.processor(move |p, range: std::ops::Range<usize>, _, cx| {
             let env = &env2;
             p.folders.clear_row_bounds();
-            range.map(|i| {
+            range.map(|cell| {
+                if let Some((l, k)) = pics.as_ref().and_then(|l| Some((l, cell.checked_sub(entries.len())?))) {
+                    let id = l.id(k);
+                    let row = p.picture_row(l, k, cell > 0, &cols, env, cx);
+                    return div().px(px(24.)).child(p.folders.motion(&id, row, env.lit(&id))).into_any_element();
+                }
+                let i = cell;
                 let e = &entries[i];
                 let menu_on = env.menu_on(&e.id);
                 let check = env.check(e, cx);
@@ -206,7 +237,7 @@ impl FolderPage {
                     .h(px(56.))
                     .flex()
                     .items_center()
-                    .when(i > 0, |d| d.border_t_1().border_color(row_line(p.page_row_lit(&entries[i - 1], env) || p.page_row_lit(e, env))))
+                    .when(cell > 0, |d| d.border_t_1().border_color(row_line(i > 0 && p.page_row_lit(&entries[i - 1], env) || p.page_row_lit(e, env))))
                     .cursor_default()
                     .hover(row_hover)
                     .on_hover(cx.listener(move |p, on: &bool, _, cx| if p.hover_row(&key, *on) { cx.notify() }))
@@ -239,7 +270,7 @@ impl FolderPage {
     }
 
     /// The grid of cards, `main_w` wide; how many cards a row holds comes back with it.
-    pub(crate) fn page_grid(&self, entries: &Rc<Vec<Entry>>, main_w: f32, env: &CardEnv, cx: &mut Context<Self>) -> (AnyElement, usize) {
+    pub(crate) fn page_grid(&self, entries: &Rc<Vec<Entry>>, pics: Option<Loose>, main_w: f32, env: &CardEnv, cx: &mut Context<Self>) -> (AnyElement, usize) {
         let grid_scroll = &self.folder_grid_scroll;
         let avail = (main_w - 48.).max(1.);
         let (entries, env2) = (entries.clone(), env.clone());
@@ -254,16 +285,22 @@ impl FolderPage {
         // edges (the maintainer, 2026-11-27).
         let col_w = (avail - gap * (n - 1) as f32) / n as f32;
         let card_h = col_w * (6. / 5.);
-        let rows = entries.len().div_ceil(n);
+        let cells = entries.len() + pics.as_ref().map_or(0, Loose::len);
+        let rows = cells.div_ceil(n);
         let grid = uniform_list("page-grid-area", rows, cx.processor(move |p, range: std::ops::Range<usize>, window, cx| {
             let env = &env2;
             let was = p.thumb_deferred.replace(!cfg!(target_family = "wasm"));
             let cards: Vec<AnyElement> = range.map(|row| {
                 let start = row * n;
-                let end = (start + n).min(entries.len());
+                let end = (start + n).min(cells);
                 div().w_full().h(px(card_h + gap)).px(px(24.)).pb(px(gap))
                     .grid().grid_cols(n as u16).gap(px(gap))
-                    .children(entries[start..end].iter().map(|e| {
+                    .children((start..end).map(|i| {
+                        if let Some((l, k)) = pics.as_ref().and_then(|l| Some((l, i.checked_sub(entries.len())?))) {
+                            let id = l.id(k);
+                            return p.folders.motion(&id, p.picture_card(l, k, col_w, card_h, env, cx), env.lit(&id));
+                        }
+                        let e = &entries[i];
                         // A folder with a 正文 is a document with child pages: a document's card (#357).
                         let card = if e.meta.folder.is_some() && e.note.is_none() { p.folder_card(e, col_w, card_h, true, env, window, cx) }
                         else { p.doc_card(e, card_h, true, env, cx) };
@@ -301,7 +338,7 @@ impl FolderPage {
     /// in a folder that show one. `pad`: its margin.
     pub(crate) fn thumb_page(&self, e: &Entry, pad: f32, env: &CardEnv) -> Div {
         let thumb = self.thumb(e, &env.store, &env.entries);
-        thumb_page_with(e, &thumb, pad, 0., GRID_ROOM)
+        thumb_page_with(e, &thumb, pad, 0., GRID_ROOM, THUMB_TITLE)
     }
 
     /// A document's card, `card_h` tall. `drag`: pressed, it starts a drag (not in a 瀑布流,
@@ -313,7 +350,12 @@ impl FolderPage {
             let menu_on = env.menu_on(&e.id);
             let check = env.check(e, cx);
             // 批量管理: the title steps aside for the checkbox, which sits on its first line.
-            let page = thumb_page_with(e, &thumb, 18., if check.is_some() { CHECK_ROOM } else { 0. }, card_h);
+            // A narrow card (a phone's, three in a small window) sets its page tighter.
+            let (pad, title) = if card_h < 240. { (16., 15.) } else { (22., 17.) };
+            let page = thumb_page_with(e, &thumb, pad, if check.is_some() { CHECK_ROOM } else { 0. }, card_h, title);
+            // A page of words runs out softly at the foot, over when it was changed; a PDF's cover and an empty page are the whole face.
+            let foot = !super::thumb_blank(e, &thumb) && super::pdf_cover::face(&thumb.blocks, 18.).is_none();
+            let (top, bottom) = paper();
             // Carried away as a paper: its place stays as an empty slot of the
             // card's shape (no page, no cover), so nothing half-shows through.
             if self.folders.dragging(&e.id) {
@@ -329,21 +371,25 @@ impl FolderPage {
                     .when(check.is_none(), |d| d.child((env.hold)(&e.id)))
                     .w_full().min_w_0().h(px(card_h)).relative().group("page-card")
                     .flex_none()
-                    // A loose sheet on a folder page: squircle corners, a 0.5pt
-                    // hairline and the faintest lift; hover darkens the hairline.
+                    // A loose sheet on a folder page: squircle corners, a hairline a little
+                    // firmer below and a near, soft shadow (the maintainer, 2026-12-28).
                     .cursor_control()
-                    // Inset as the folder card's shadow box is (6 a side, 10 from the top).
-                    .child(div().absolute().left(px(6.)).right(px(6.)).top(px(10.)).bottom_0().rounded(px(radius * 0.6)).shadow(crate::design::shadow::sheet()))
+                    // (the rounded box nearest the squircle)
+                    .child(div().absolute().inset_0().rounded(px(radius * 0.55)).shadow(crate::design::shadow::paper()))
                     .on_mouse_up(MouseButton::Middle, env.behind(&e.id))
                     .on_click(env.click(&e.id, false))
                     .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Right, env.right(&e.id)))
-                    .child(crate::ui::squircle_surface(radius, Theme::bg_body()).size_full().overflow_hidden().child(page.relative()))
-                    .child(crate::ui::squircle_outline(radius, 0.5, Theme::line_sheet()))
+                    .child(crate::ui::squircle_surface(radius, down(top, 0., bottom, 1.)).size_full().overflow_hidden()
+                        // cut where the fade is whole: `overflow_hidden` clips square, and the words showed past the round corners under it
+                        .child(div().absolute().top_0().left_0().right_0().h(relative(if foot { 0.9 } else { 1. })).overflow_hidden().child(page.relative()))
+                        .when(foot, |d| d.child(crate::ui::squircle_surface(radius, down(bottom.opacity(0.), 0.66, bottom, 0.9)).absolute().inset_0())
+                            .child(div().absolute().left(px(pad)).bottom(px(pad - 6.)).text_size(px(11.)).line_height(px(16.)).text_color(Theme::text_caption()).child(cell_text(e, Col::Modified)))))
+                    .children(paper_edge(radius))
                     // Hovered, or its menu open: a soft grey ring around the card.
                     .child(div().absolute().left(px(-RING)).right(px(-RING)).top(px(-RING)).bottom(px(-RING))
                         .when(!menu_on, |d| d.opacity(0.).group_hover("page-card", |s| s.opacity(1.)))
                         .child(crate::ui::squircle_outline(radius + RING, RING, Theme::ring_sheet())))
-                    .when_some(check, |d, c| d.child(div().absolute().top(px(18.)).left(px(18.)).h(px(20.)).flex().items_center().child(c)))
+                    .when_some(check, |d, c| d.child(div().absolute().top(px(pad)).left(px(pad)).h(px(title + 6.)).flex().items_center().child(c)))
                     .when(!env.batch_on(cx) && !crate::design::touch(), |d| d.child(
                         div().absolute().top(px(8.)).right(px(8.))
                             .when(!menu_on, |d| d.opacity(0.).group_hover("page-card", |s| s.opacity(1.)))
@@ -405,9 +451,13 @@ impl FolderPage {
         let front = self.folders.fx.get(&id).and_then(|f| f.front.clone());
         let (kids, count) = self.folder_papers(&env.entries, &id, front.as_ref());
         // A folder of pictures and no pages: its papers are its first pictures, the front one shown
-        // and the two behind it blank, like prints in a stack (`masonry::folder_cover`).
-        let (photos, pictured) = self.folder_cover(&id, if kids.is_empty() { PAPERS } else { 0 }, &env.store, cx);
+        // and the two behind it blank, like prints in a stack (`loose_pictures`).
+        let (photos, pictured) = self.loose_pictures(&id, if kids.is_empty() { PAPERS } else { 0 }, &env.store, cx);
         let count = count + pictured;
+        // 封面 (`folder_cover`): what the card's back and front are made of.
+        let dir = env.store.folder_dir(Some(&id)).unwrap_or_default();
+        let cover = folder_cover::of(&dir);
+        let baked = cover.as_ref().and_then(|c| folder_cover::baked(c, &dir, w, h, !kids.is_empty() || !photos.is_empty(), cx));
 
         // ---- Springs.
         let mut fx = self.folders.fx.remove(&id).unwrap_or_else(FolderFx::new);
@@ -451,7 +501,7 @@ impl FolderPage {
         self.folders.fx.insert(id.clone(), fx);
         if moving { window.request_animation_frame(); }
         let lean = 0.03 * h * o + 0.045 * h * m + 0.05 * h * dip;
-        let pose = Pose { w, h, lift, open: o, yl: 0.49 * h + lean, yr: 0.54 * h + lean, inset: -(3. * o + 7. * m), papers };
+        let pose = Pose { w, h, lift, open: o, yl: folder_cover::YL * h + lean, yr: folder_cover::YR * h + lean, inset: -(3. * o + 7. * m), papers };
 
         // ---- Elements: back canvas, the front paper's title, the glass, the labels.
         let record = self.folders.bounds.clone();
@@ -459,8 +509,14 @@ impl FolderPage {
         // The front paper is never tilted, so it carries the document's real first page.
         let front_face = if kids.first().is_some_and(|k| k.meta.folder.is_none()) || !photos.is_empty() { Face::Content } else { Face::Titled };
         let blank = !photos.is_empty();
+        let tint = cover.as_ref().filter(|c| c.picture.is_empty()).and_then(|c| c.hue());
+        let (back_coat, front_coat) = match (&baked, tint) {
+            (Some(b), _) => (Coat::Picture(b.back.clone()), Coat::Glass(b.front.clone(), b.sides.clone())),
+            (None, Some(t)) => (Coat::Tint(t), Coat::Tint(t)),
+            _ => (Coat::Bare, Coat::Bare),
+        };
         let back = { let pose = pose.clone(); canvas(move |b, _, _| { record.borrow_mut().insert(rid.clone(), b); }, move |b, _, window, _| {
-            back_plate(b.origin, &pose, window);
+            back_plate_in(b.origin, &pose, &back_coat, window);
             for (i, p) in pose.papers.iter().enumerate().rev() { p.paint(b.origin, if i == 0 || blank { front_face } else { Face::Sketch }, window); }
         }).absolute().inset_0() };
         let photo = pose.papers.first().zip(photos.first()).map(|(p, path)| {
@@ -479,7 +535,10 @@ impl FolderPage {
                 .when(k.meta.folder.is_some(), |d| d.child(icon("folder", 12., Theme::icon())))
                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&k.title))))
         });
-        let front_glass = { let pose = pose.clone(); canvas(|_, _, _| {}, move |b, _, window, _| glass(b.origin, &pose, window)).absolute().inset_0() };
+        let front_glass = { let pose = pose.clone(); canvas(|_, _, _| {}, move |b, _, window, _| glass_in(b.origin, &pose, &front_coat, window)).absolute().inset_0() };
+        let counted_as = if e.meta.is_gallery() && kids.is_empty() { pictures_count(count) } else { crate::localized_count!(count, "{} 项", "{} item", "{} items", count) };
+        let front = front_glass.into_any_element();
+        let (ink, ink2) = baked.as_ref().map(|b| b.ink).or(tint.map(folder_cover::ink)).unwrap_or((Theme::text(), Theme::text_caption()));
         let menu_on = env.menu_on(&id);
         // The buttons come with hover only, not under a carried card.
         let reveal = if menu_on { 1. } else { (o - m).clamp(0., 1.) };
@@ -491,16 +550,15 @@ impl FolderPage {
         let room = if float { reveal * (2. * crate::design::geo().tool_h + 8.) } else { 0. };
         let label = div().absolute().left(px(16.)).right(px(14.)).bottom(px(14. - lift)).flex().items_end().gap(px(8.))
             .child(div().flex_1().min_w_0().mr(px(room)).flex().flex_col()
-                .child(div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
+                .child(div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)
                     .overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))))
-                .when(counted, |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
-                    .child(crate::localized_count!(count, "{} 项", "{} item", "{} items", count)))))
+                .when(counted, |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(ink2).child(counted_as))))
             // touch: no hover to show them by (a long press is the folder's menu), and they would take the name's room
             .when(!batch && !crate::design::touch(), |d| d.child(div().flex().items_end().gap(px(8.)).when(float, |b| b.absolute().right_0().bottom_0())
                 // Outline buttons floating on the tile, round.
                 .child(crate::design::Button::outline(SharedString::from(format!("page-fnew-{id}"))).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal)
-                    .tip(crate::l10n::tr("新建文档", "New document"), None)
-                    .child(crate::design::icon("plus", 16., crate::design::color::muted_foreground()).with_transformation(Transformation::scale(size(0.7 + 0.3 * reveal, 0.7 + 0.3 * reveal))))
+                    .tip(if e.meta.is_gallery() { super::masonry_page::add_label() } else { crate::l10n::tr("新建文档", "New document") }, None)
+                    .child(crate::design::icon("plus", 16., if cover.is_some() { ink } else { crate::design::color::muted_foreground() }).with_transformation(Transformation::scale(size(0.7 + 0.3 * reveal, 0.7 + 0.3 * reveal))))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click({ let to = env.to.clone(); let id = id.clone(); move |_, window, cx| { cx.stop_propagation(); to(CardAct::NewChild(id.clone()), window, cx); } }))
                 .child(self.card_more(e, format!("page-fmore-{id}"), env).variant(crate::design::ButtonVariant::Outline).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal))));
@@ -521,7 +579,7 @@ impl FolderPage {
             .on_mouse_up(MouseButton::Middle, env.behind(&id))
             .on_click(env.click(&id, true))
             .when(!batch, |d| d.on_mouse_down(MouseButton::Right, env.right(&id)))
-            .child(back).children(photo).children(title).child(front_glass).child(label).children(check)
+            .child(back).children(photo).children(title).child(front).child(label).children(check)
             // Touch: a long press picks it up (a phone's page: its menu first, `phone.rs`).
             .when(!batch && crate::design::touch(), |d| d.child((env.hold)(&id)))
             .children(crate::devtools::anchor_probe(format!("card:{}", display_title(&e.title))))

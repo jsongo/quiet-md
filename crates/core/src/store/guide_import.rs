@@ -83,7 +83,8 @@ impl Store {
         }
         // The folders and pages, in the guides' order: the bundle's top level is the new folder's.
         let mut rels: Vec<String> = vec![];
-        for (n, _) in &pages {
+        // (a folder's 封面, `.cover.json`, is no page)
+        for (n, _) in pages.iter().filter(|(n, _)| !n.rsplit('/').next().unwrap().starts_with('.')) {
             let mut up = parent_rel(n);
             while !up.is_empty() { let k = format!("{up}/"); if !rels.contains(&k) { rels.push(k); } up = parent_rel(up); }
             rels.push(n.to_string());

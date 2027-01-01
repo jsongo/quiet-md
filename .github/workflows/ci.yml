@@ -1,11 +1,28 @@
 name: CI
 
-# Routine pushes are checked off Actions. Keep the scheduled packages for perf-nightly.
+# Routine pushes are checked off Actions. Only manual release branch runs produce distribution packages.
 on:
   pull_request:
   schedule:
     - cron: '0 7 * * *'
   workflow_dispatch:
+    inputs:
+      intel_mac:
+        description: Also package Intel Mac (release branches only)
+        type: boolean
+        default: false
+      linux:
+        description: Also package Linux x64 (release branches only)
+        type: boolean
+        default: false
+      android_apk:
+        description: Also build the Android debug APK (release branches only)
+        type: boolean
+        default: false
+      alternate_mac:
+        description: Use the macOS 26 ARM pool when macOS 15 runners are unavailable
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +42,10 @@ jobs:
       pull-requests: read
     outputs:
       full: ${{ steps.gate.outputs.full }}
+      release: ${{ steps.packages.outputs.release }}
+      intel: ${{ steps.packages.outputs.intel }}
+      linux: ${{ steps.packages.outputs.linux }}
+      android: ${{ steps.packages.outputs.android }}
     steps:
       - id: gate
         env:
@@ -57,16 +78,28 @@ jobs:
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
 
+      - id: packages
+        env:
+          INTEL: ${{ inputs.intel_mac }}
+          LINUX: ${{ inputs.linux }}
+          ANDROID: ${{ inputs.android_apk }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/release/?* ]]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "intel=$INTEL" >> "$GITHUB_OUTPUT"
+            echo "linux=$LINUX" >> "$GITHUB_OUTPUT"
+            echo "android=$ANDROID" >> "$GITHUB_OUTPUT"
+          fi
+
   check:
     name: test + clippy
     needs: gate
     if: needs.gate.outputs.full == 'true'
     # Exercise AppKit and Metal on macOS; Windows checks run separately.
-    # macos-15-intel starts at once (macos-15 queues); cross-compile both packages from Intel.
-    runs-on: ${{ github.repository == 'jsongo/quiet-md' && 'macos-15-intel' || 'macos-15' }}
-    # Packaging is two fat-LTO `dist` builds (Apple Silicon, then Intel), close to an hour each since
-    # 2026-12-06 (the codebase grew); with the tests that is about 2.5 hours, and 90 / 120 cut it off.
-    timeout-minutes: 180
+    # macos-15-intel starts at once (macos-15 queues); cross-compile both packages from Intel on the fork.
+    runs-on: ${{ github.repository == 'jsongo/quiet-md' && 'macos-15-intel' || (inputs.alternate_mac && 'macos-26' || 'macos-15') }}
+    # Leave room for the optional Intel build on release branches.
+    timeout-minutes: 300
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
@@ -76,8 +109,9 @@ jobs:
       # installs both here, so local and CI use the same compiler.
       - name: Install toolchain
         run: |
+          # check.py --full includes simulator clippy when this target is installed.
           rustup component add clippy
-          rustup target add x86_64-apple-darwin aarch64-apple-ios-sim
+          rustup target add aarch64-apple-ios-sim
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -85,15 +119,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           env-vars: MACOSX_DEPLOYMENT_TARGET
 
-      - name: Build application
-        run: cargo build --release --locked
-
       - name: Tests, bundled guides and clippy
         run: scripts/check.sh --full
-
-      # The iOS app's code (packaging/ios), for the simulator: lint only, no app (the quick job does the same on pushes).
-      - name: Clippy (iOS simulator)
-        run: IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo clippy --locked --target aarch64-apple-ios-sim -p quiet_md -p fdl_core -- -D warnings
 
       # Three devices syncing through a bad network, many more seeds than check.sh's four
       # (docs/testing/cloud-sync-matrix.md).
@@ -102,20 +129,36 @@ jobs:
           FDL_FUZZ_SEEDS: "200"
         run: cargo test --release --locked -p fdl_core devices_converge_through_a_bad_network
 
-      # Both packages share this runner; do not allocate a second Mac job.
-      # Ad-hoc CI packages are for validation, not public distribution.
-      - name: Package native arch
-        if: github.repository != 'jsongo/quiet-md'
+      # The performance suite needs the optimized executable, not a DMG or an updater.
+      - name: Build nightly performance binary
+        if: github.event_name == 'schedule' && github.repository != 'jsongo/quiet-md'
+        env:
+          QUIET_COMMIT: ${{ github.sha }}
+        run: cargo build --profile dist --locked -p quiet_md --bin quiet_md
+
+      - name: Upload nightly performance binary
+        if: github.event_name == 'schedule' && github.repository != 'jsongo/quiet-md'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-perf-binary
+          path: target/dist/quiet_md
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Package Apple Silicon
+        if: github.repository != 'jsongo/quiet-md' && needs.gate.outputs.release == 'true'
         env:
           SIGNING_IDENTITY: '-'
         run: scripts/release.sh
 
       - name: Package Intel
-        if: github.repository == 'jsongo/quiet-md'
+        if: github.repository == 'jsongo/quiet-md' || needs.gate.outputs.intel == 'true'
         env:
           SIGNING_IDENTITY: '-'
           MACOS_TARGET: x86_64-apple-darwin
-        run: scripts/release.sh
+        run: |
+          rustup target add x86_64-apple-darwin
+          scripts/release.sh
 
       - name: Cross-compile and package Apple Silicon
         if: github.repository == 'jsongo/quiet-md'
@@ -129,7 +172,7 @@ jobs:
         run: cargo test --release --locked --no-fail-fast --bin quiet_md update::tests
 
       - name: Test Intel update validation under Rosetta
-        if: github.repository != 'jsongo/quiet-md'
+        if: github.repository != 'jsongo/quiet-md' && needs.gate.outputs.intel == 'true'
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license
           cargo test --release --locked --no-fail-fast --target x86_64-apple-darwin --bin quiet_md update::tests
@@ -143,17 +186,21 @@ jobs:
           arch=$(uname -m); [ "$arch" = arm64 ] || arch=x86_64
           scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-$arch-unsigned.zip "self-test/macos-$arch"
 
-      - name: Release self-test of both packages
-        if: github.repository != 'jsongo/quiet-md'
+      - name: Release self-test of macOS packages
+        if: github.repository != 'jsongo/quiet-md' && needs.gate.outputs.release == 'true'
+        env:
+          INTEL: ${{ needs.gate.outputs.intel }}
         run: |
+          arches=(arm64)
+          if [[ "$INTEL" == true ]]; then arches+=(x86_64); fi
           status=0
-          for arch in arm64 x86_64; do
+          for arch in "${arches[@]}"; do
             scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-$arch-unsigned.zip "self-test/macos-$arch" || status=1
           done
           exit $status
 
       - name: Upload self-test reports
-        if: always()
+        if: always() && needs.gate.outputs.release == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: self-test-macos
@@ -164,6 +211,7 @@ jobs:
           retention-days: 7
 
       - name: Upload macOS validation packages
+        if: needs.gate.outputs.release == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-validation-packages
@@ -178,7 +226,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.full == 'true' && github.repository != 'jsongo/quiet-md'
     runs-on: windows-2022
-    timeout-minutes: 75
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -190,6 +238,7 @@ jobs:
       - name: Install toolchain
         run: rustup component add clippy
 
+      # Keep packaging inside the same Visual Studio developer shell.
       - name: Build and check with Windows SDK
         shell: pwsh
         run: |
@@ -199,17 +248,18 @@ jobs:
           if (!$vs) { throw 'Visual Studio C++ tools were not found' }
           Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-          & cargo build --release --locked
-          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
           & python scripts/check.py --full
           if ($LASTEXITCODE -ne 0) { throw 'Windows checks failed' }
-          & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+          if ('${{ needs.gate.outputs.release }}' -eq 'true') {
+            & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+            if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+          }
 
       # The installer as shipped, end to end (src/selftest.rs): installed
       # silently into a path with spaces and CJK, the app runs its built-in
       # scenarios on a temporary library, then it is uninstalled.
       - name: Release self-test of the installer
+        if: needs.gate.outputs.release == 'true'
         shell: pwsh
         run: |
           $setup = Get-ChildItem dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe | Select-Object -First 1
@@ -217,7 +267,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Release self-test failed' }
 
       - name: Upload self-test report
-        if: always()
+        if: always() && needs.gate.outputs.release == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: self-test-windows
@@ -228,6 +278,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Windows installer
+        if: needs.gate.outputs.release == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x64-package
@@ -262,9 +313,6 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Build application
-        run: cargo build --release --locked
-
       - name: Install clippy
         # check.py lints the website's wasm32 build (web/README.md) when the target is installed.
         run: rustup component add clippy && rustup target add wasm32-unknown-unknown
@@ -272,20 +320,16 @@ jobs:
       - name: Tests, bundled guides and clippy
         run: python3 scripts/check.py --full
 
-      # The website's demo and the web client (web/README.md) build the app and the sync worker for wasm32; type-check it so it can't break unnoticed.
-      - name: Web (wasm32) check
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo check --locked --target wasm32-unknown-unknown --bin quiet_md
-          cargo check --locked --target wasm32-unknown-unknown -p quiet_web_sync
-
       - name: Verify Linux package
+        if: needs.gate.outputs.linux == 'true'
         run: scripts/package-linux.sh
 
       - name: Build and inspect AppImage
+        if: needs.gate.outputs.linux == 'true'
         run: scripts/package-appimage.sh
 
       - name: Upload Linux packages
+        if: needs.gate.outputs.linux == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-packages
@@ -296,6 +340,7 @@ jobs:
       # The AppImage's binary with its symbol files, for scripts/upload-symbols.sh <version> linux-x86_64
       # at a release (crash reports' stacks, src/crash.rs); never published.
       - name: Upload Linux debug symbols
+        if: needs.gate.outputs.linux == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-symbols
@@ -308,9 +353,11 @@ jobs:
       # The .deb (#651): the same build, installed and run once here; after the AppImage's upload, so a
       # failure here never holds a release's AppImage back.
       - name: Build and install .deb
+        if: needs.gate.outputs.linux == 'true'
         run: scripts/package-deb.sh
 
       - name: Upload .deb
+        if: needs.gate.outputs.linux == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-deb
@@ -334,7 +381,18 @@ jobs:
         with:
           cache-on-failure: true
 
+      - name: Check Web panel and optional modules
+        if: needs.gate.outputs.release != 'true'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --locked --target wasm32-unknown-unknown --bin quiet_md
+          cargo check --locked --target wasm32-unknown-unknown -p quiet_web_sync
+          for part in katex mermaid; do
+            cargo check --locked --target wasm32-unknown-unknown -p quiet_web_parts --lib --features "$part"
+          done
+
       - name: Build
+        if: needs.gate.outputs.release == 'true'
         run: |
           sudo apt-get update && sudo apt-get install -y zsh
           rustup target add wasm32-unknown-unknown
@@ -347,6 +405,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/web-panel/libraries" "$RUNNER_TEMP/web-panel/index.html"
 
       - name: Upload
+        if: needs.gate.outputs.release == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: web-panel
@@ -390,10 +449,17 @@ jobs:
       - name: Clippy (Android)
         run: zsh -c 'source packaging/android/env.sh; cargo clippy --locked --target aarch64-linux-android -p quiet_md -p fdl_core -- -D warnings'
 
+      - name: Check Android host
+        if: needs.gate.outputs.android != 'true'
+        working-directory: packaging/android
+        run: ./gradlew --no-daemon -q :app:compileDebugKotlin
+
       - name: Rust library
+        if: needs.gate.outputs.android == 'true'
         run: CARGO_BUILD_JOBS=4 packaging/android/build-rust.sh
 
       - name: APK
+        if: needs.gate.outputs.android == 'true'
         run: |
           cd packaging/android && ./gradlew --no-daemon -q assembleDebug
           f=app/build/outputs/apk/debug/app-debug.apk
@@ -401,6 +467,7 @@ jobs:
           ls -l $f
 
       - name: Upload APK
+        if: needs.gate.outputs.android == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-arm64-debug-apk

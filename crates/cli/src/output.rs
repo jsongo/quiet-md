@@ -44,11 +44,16 @@ pub fn text(op: &str, v: &Value) -> String {
         "find" => {
             let res: Vec<&Value> = list(v, "results").collect();
             let total = v["total"].as_u64().unwrap_or(0) as usize;
-            o += &format!("{total} documents match{}\n", if res.len() < total { format!(" (first {} shown; --limit for more)", res.len()) } else { String::new() });
+            let matches = if total == 1 { "document matches" } else { "documents match" };
+            o += &format!("{total} {matches}{}\n", if res.len() < total { format!(" (first {} shown; --limit for more)", res.len()) } else { String::new() });
             for r in res {
                 o += &format!("\n{}  rev {}\n", s(r, "path"), s(r, "rev"));
-                for h in list(r, "hits") { o += &format!("  {:<12} {:<8} {}\n", s(h, "ref"), s(h, "kind"), s(h, "text")); }
-                if let Some(n) = r.get("more_hits") { o += &format!("  … {n} more blocks match (quiet blocks DOC --grep WORD)\n"); }
+                for h in list(r, "hits").take(2) { o += &format!("  {:<12} {:<8} {}\n", s(h, "ref"), s(h, "kind"), s(h, "text")); }
+                let n = list(r, "hits").count().saturating_sub(2) + r["more_hits"].as_u64().unwrap_or(0) as usize;
+                if n > 0 {
+                    let rest = if n == 1 { "block matches" } else { "blocks match" };
+                    o += &format!("  … {n} more {rest} (quiet blocks DOC --grep WORD)\n");
+                }
             }
         }
         "outline" | "load" | "open" => {

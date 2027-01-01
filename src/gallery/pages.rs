@@ -174,6 +174,8 @@ pub fn fields(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("Select · 展开", Field::select("f6").open(true).w(px(220.)).child(icon("ft-text", 16., color::muted_foreground())).child(t("文本"))))
         .child(item("FieldGroup（字段之间 28）· Label + FieldError", group))
         .child(item("小选择框（选项）", pick_box("s-pt", div().flex().items_center().gap(px(4.)).child(tag("Reading", 0)).child(tag("Next", 9))).w(px(200.))));
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    let live = live.child(item("Code：代码编辑区", Card::new("code").overflow_hidden().w(px(420.)).h(px(150.)).child(g.inputs.code.clone())));
     two(live, still)
 }
 

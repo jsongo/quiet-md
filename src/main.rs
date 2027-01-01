@@ -53,6 +53,7 @@ mod shared_store;
 mod quick_note;
 mod assets;
 mod changelog;
+mod github_star;
 mod releases;
 mod guides;
 mod clipboard;
@@ -164,6 +165,8 @@ mod sidebar_drag;
 mod sidebar_tree;
 mod sidebar_drop;
 mod folder_card;
+mod folder_cover;
+mod card_wall;
 mod folders;
 mod folder_tops;
 mod file_history;
@@ -329,6 +332,7 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     let mut moved = vec![];
     cx.global::<shared_store::SharedStore>().each(|s| moved.extend(s.migrated.take()));
     for r in moved { changelog::migrated(&r); }
+    if !scripted { github_star::startup(cx) }
     // The top-level folder in front brings its own look (W21).
     perf::timed("top_switched", || app::settings::top_switched(cx));
     // The web build has no global shortcut to register; a scripted run takes ⌘⇧N but registers none.
@@ -394,6 +398,8 @@ pub(crate) fn init_app(cx: &mut App) {
     // not 上层文件夹, ⌘+ ⌘− ⌘0 its zoom, and off the Mac Alt+arrows walk its nodes, not the history
     board::bind_keys(cx);
     board::bind_late_keys(cx);
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    design::code::bind_late_keys(cx);
     regions::bind_keys(cx);
     drop(keys);
     perf::timed("prefs", crate::prefs::load);
@@ -506,6 +512,9 @@ fn main() {
     }).expect("start the library's thread");
     // Whether closing the last window quits is decided below (on_window_closed: macOS and the tray keep running).
     let app = fdl_core::perf::timed("gpui.app", || platform_application().with_assets(assets::Assets).with_quit_mode(gpui::QuitMode::Explicit));
+    // A script whose windows stay off the screen has no Dock icon or menu bar either: nobody sees it run.
+    #[cfg(target_os = "macos")]
+    let app = if devtools::parks() { app.with_windowing(gpui::WindowingRequest::Headless) } else { app };
     let urls = incoming.clone();
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay

@@ -93,27 +93,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSDocumentsFolderUsageDescription</key><string>Quiet 将笔记保存在文稿中的 Quiet Notes 文件夹。</string>
-  <key>UTImportedTypeDeclarations</key><array><dict>
-    <key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>
-    <key>UTTypeDescription</key><string>Markdown</string>
-    <key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
-    <key>UTTypeTagSpecification</key><dict>
-      <key>public.filename-extension</key><array><string>md</string><string>markdown</string><string>mdown</string></array>
-      <key>public.mime-type</key><string>text/markdown</string>
-    </dict>
-  </dict></array>
-  <key>CFBundleDocumentTypes</key><array><dict>
-    <key>CFBundleTypeName</key><string>Markdown</string>
-    <key>CFBundleTypeRole</key><string>Editor</string>
-    <key>LSHandlerRank</key><string>Alternate</string>
-    <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
-    <key>CFBundleTypeExtensions</key><array><string>md</string><string>markdown</string><string>mdown</string></array>
-  </dict><dict>
-    <key>CFBundleTypeName</key><string>Folder</string>
-    <key>CFBundleTypeRole</key><string>Editor</string>
-    <key>LSHandlerRank</key><string>Alternate</string>
-    <key>LSItemContentTypes</key><array><string>public.folder</string></array>
-  </dict></array>
+$(cat packaging/macos/file-types.xml)
 <key>CFBundleURLTypes</key><array><dict>
     <key>CFBundleURLName</key><string>com.s1dashu.quietmd.open</string>
     <key>CFBundleURLSchemes</key><array><string>quietmd</string></array>
@@ -121,9 +101,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
+# The Finder's space bar on a note, a board or code: the Quick Look extension, signed before the app around it.
+cargo build --profile dist --locked --target "$target" -p quiet_quicklook
+quicklook=(packaging/macos/quicklook/build.sh "$app" "${CARGO_TARGET_DIR:-target}/$target/dist/libquiet_quicklook.a" "$arch" "$SIGNING_IDENTITY")
 if [ "$SIGNING_IDENTITY" = - ]; then
+  "${quicklook[@]}"
   codesign --force --sign - "$app"
 else
+  "${quicklook[@]}" --options runtime --timestamp
   codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$app"
 fi
 codesign --verify --deep --strict --verbose=2 "$app"

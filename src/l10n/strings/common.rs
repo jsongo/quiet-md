@@ -322,7 +322,6 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("深色", ["深色", "ダーク", "다크", "Sombre", "Oscuro", "داكن", "Koyu", "Tối"]),
     ("标准", ["標準", "標準", "보통", "Standard", "Estándar", "افتراضي", "Standart", "Mặc định"]),
     ("更新", ["更新", "アップデート", "업데이트", "Mettre à jour", "Actualizar", "تحديث", "Güncelle", "Cập nhật"]),
-    ("立即重启", ["立即重新啟動", "今すぐ再起動", "지금 재시작", "Redémarrer", "Reiniciar ahora", "إعادة التشغيل الآن", "Şimdi yeniden başlat", "Khởi động lại ngay"]),
     ("{} 已准备好", ["{} 已準備好安裝", "{} のインストール準備ができました", "{} 설치 준비 완료", "{} est prête à être installée", "{} lista para instalar", "{} جاهز للتثبيت", "{} yüklemeye hazır", "{} đã sẵn sàng cài đặt"]),
     ("无法读取文档索引：{}", ["無法讀取文件索引：{}", "ドキュメントのインデックスを読み込めません：{}", "문서 인덱스를 읽을 수 없습니다: {}", "Impossible de lire l’index des documents : {}", "No se pudo leer el índice de documentos: {}", "تعذّرت قراءة فهرس المستندات: {}", "Belge dizini okunamadı: {}", "Không đọc được chỉ mục tài liệu: {}"]),
     ("无法读取回收站索引：{}", ["無法讀取垃圾桶索引：{}", "ゴミ箱のインデックスを読み込めません：{}", "휴지통 인덱스를 읽을 수 없습니다: {}", "Impossible de lire l’index de la corbeille : {}", "No se pudo leer el índice de la papelera: {}", "تعذّرت قراءة فهرس سلة المهملات: {}", "Çöp Sepeti dizini okunamadı: {}", "Không đọc được chỉ mục Thùng rác: {}"]),
@@ -478,6 +477,9 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("历史评论", ["歷史評論", "コメント履歴", "댓글 기록", "Historique des commentaires", "Historial de comentarios", "سجل التعليقات", "Yorum geçmişi", "Lịch sử bình luận"]),
     ("复制链接", ["複製連結", "リンクをコピー", "링크 복사", "Copier le lien", "Copiar enlace", "نسخ الرابط", "Bağlantıyı kopyala", "Sao chép liên kết"]),
     ("展开 {n} 条回复", ["{n|other:展開 # 則回覆}", "{n|other:返信 # 件を表示}", "{n|other:답글 #개 펼치기}", "{n|one:Afficher # réponse|other:Afficher # réponses}", "{n|one:Mostrar # respuesta|other:Mostrar # respuestas}", "{n|one:عرض رد واحد|two:عرض ردّين|few:عرض # ردود|many:عرض # ردًا|other:عرض # رد}", "{n|other:# yanıtı göster}", "{n|other:Hiện # trả lời}"]),
+    ("新建「{}」", ["新增「{}」", "「{}」を新規作成", "“{}” 새로 만들기", "Créer « {} »", "Crear «{}»", "إنشاء «{}»", "“{}” oluştur", "Tạo “{}”"]),
+    ("新建「{}」？", ["新增「{}」？", "「{}」を新規作成しますか？", "“{}”을(를) 새로 만들까요?", "Créer « {} » ?", "¿Crear «{}»?", "هل تريد إنشاء «{}»؟", "“{}” oluşturulsun mu?", "Tạo “{}”?"]),
+    ("还没有叫这个名字的文档。新建后放在当前文档旁边。", ["還沒有叫這個名稱的文件。新增後會放在目前文件旁邊。", "この名前のドキュメントはまだありません。新しいドキュメントは現在のドキュメントと同じ場所に作成されます。", "이 이름의 문서가 아직 없습니다. 새 문서는 현재 문서 옆에 만들어집니다.", "Aucun document ne porte encore ce nom. Le nouveau sera placé à côté de ce document.", "Todavía no hay ningún documento con este nombre. El nuevo se colocará junto a este documento.", "لا يوجد مستند بهذا الاسم بعد. سيوضع المستند الجديد بجانب هذا المستند.", "Bu adda bir belge henüz yok. Yenisi bu belgenin yanına konur.", "Chưa có tài liệu nào mang tên này. Tài liệu mới sẽ nằm cạnh tài liệu này."]),
     ("运行「{}」？", ["執行「{}」？", "「{}」を実行しますか？", "“{}”을(를) 실행할까요?", "Exécuter « {} » ?", "¿Ejecutar «{}»?", "هل تريد تشغيل «{}»؟", "“{}” çalıştırılsın mı?", "Chạy “{}”?"]),
     ("这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。", ["這是一個程式、腳本或安裝套件，打開它會在這台電腦上執行。只打開來源可信的檔案。", "これはプログラム、スクリプト、またはインストーラです。開くとこのコンピュータで実行されます。信頼できる提供元のファイルだけを開いてください。", "프로그램, 스크립트 또는 설치 프로그램입니다. 열면 이 컴퓨터에서 실행됩니다. 신뢰할 수 있는 출처의 파일만 여세요.", "C’est un programme, un script ou un programme d’installation : l’ouvrir l’exécute sur cet ordinateur. N’ouvrez que des fichiers d’une source de confiance.", "Es un programa, un script o un instalador: abrirlo lo ejecuta en este ordenador. Abre solo archivos de una fuente de confianza.", "هذا برنامج أو نص برمجي أو مثبّت: فتحه يشغّله على هذا الكمبيوتر. لا تفتح إلا الملفات من مصدر تثق به.", "Bu bir program, betik veya yükleyici: açmak onu bu bilgisayarda çalıştırır. Yalnızca güvendiğiniz bir kaynaktan gelen dosyaları açın.", "Đây là chương trình, tập lệnh hoặc trình cài đặt: mở nó sẽ chạy nó trên máy tính này. Chỉ mở tệp từ nguồn đáng tin cậy."]),
     ("运行", ["執行", "実行", "실행", "Exécuter", "Ejecutar", "تشغيل", "Çalıştır", "Chạy"]),
@@ -496,5 +498,4 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("向下分屏", ["向下分割", "下に分割", "아래로 분할", "Diviser en bas", "Dividir hacia abajo", "تقسيم للأسفل", "Aşağı böl", "Chia màn hình xuống dưới"]),
     ("另一个程序", ["另一個應用程式", "別のアプリ", "다른 앱", "une autre application", "otra aplicación", "تطبيق آخر", "başka bir uygulama", "một ứng dụng khác"]),
     ("坚果云", ["堅果雲", "Nutstore", "Nutstore", "Nutstore", "Nutstore", "Nutstore", "Nutstore", "Nutstore"]),
-    ("查看评论", ["檢視評論", "コメントを表示", "댓글 보기", "Voir le commentaire", "Ver comentario", "عرض التعليق", "Yorumu görüntüle", "Xem bình luận"]),
 ];

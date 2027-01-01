@@ -274,8 +274,23 @@ fn decimals(o: &FieldOpts, max: u8, sample: impl Fn(u8) -> String, cx: &Context<
 /// 货币, by symbol (the symbol is all a field keeps).
 const CURRENCIES: &[(&str, &str, &str)] = &[
     ("CNY", "¥", "人民币"), ("USD", "$", "美元"), ("EUR", "€", "欧元"), ("GBP", "£", "英镑"), ("HKD", "HK$", "港元"), ("AED", "dh", "阿联酋迪拉姆"),
-    ("AUD", "A$", "澳大利亚元"), ("BRL", "R$", "巴西雷亚尔"), ("CAD", "C$", "加拿大元"), ("CHF", "CHF", "瑞士法郎"), ("INR", "₹", "印度卢比"), ("KRW", "₩", "韩元"), ("RUB", "₽", "俄罗斯卢布"),
+    ("AUD", "A$", "澳大利亚元"), ("BRL", "R$", "巴西雷亚尔"), ("CAD", "C$", "加拿大元"), ("CHF", "CHF", "瑞士法郎"), ("IDR", "Rp", "印尼盾"), ("INR", "₹", "印度卢比"), ("KRW", "₩", "韩元"), ("RUB", "₽", "俄罗斯卢布"),
 ];
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[::core::prelude::v1::test]
+fn idr_picker_recognizes_rupiah_and_has_translations() {
+    use crate::l10n::{Lang, get, translate};
+    let entries: Vec<_> = CURRENCIES.iter().copied().filter(|c| c.0 == "IDR" || c.1 == "Rp").collect();
+    assert_eq!(entries, [("IDR", "Rp", "印尼盾")]);
+    let key = entries[0].2;
+    assert_eq!(translate(key, Lang::En), "Indonesian rupiah");
+    for lang in Lang::ALL {
+        if !matches!(lang, Lang::Zh | Lang::En) {
+            assert!(get(lang, key).is_some_and(|s| !s.is_empty()), "{lang:?}");
+        }
+    }
+}
 
 fn date_format(o: &FieldOpts, cx: &Context<TableView>) -> Div {
     let time = o.time;

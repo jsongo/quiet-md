@@ -151,6 +151,25 @@ fn captures() -> Vec<(String, Option<String>, Option<String>, PathBuf)> {
 }
 
 #[test]
+fn feishu_zoomed_numbered_paragraphs_keep_the_captured_outline() {
+    let source = dir().join("feishu/select.html");
+    let html = std::fs::read_to_string(&source).unwrap();
+    let text = std::fs::read_to_string(source.with_extension("txt")).unwrap();
+    let expected = std::fs::read_to_string(source.with_extension("outline")).unwrap();
+    // Keep the real nested lists, numbering restarts and heading tags. Change
+    // only the font size of one numbered item and a normal paragraph.
+    let large = html.replace("<div>温杯</div>", r#"<div style="font-size:28px">温杯</div>"#)
+        .replacen(">手冲咖啡是一种", r#" style="font-size:28px">手冲咖啡是一种"#, 1);
+    assert_eq!(large.matches("font-size:28px").count(), 2);
+    let windows = fdl_core::clip_html::cf_html_page(&fdl_core::clip_html::cf_html(&large));
+    for page in [&large, &windows] {
+        let mut actual = String::new();
+        outline(&pasted(Some(page), Some(&text)), 0, &mut actual);
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn every_capture_pastes_clean_and_as_outlined() {
     let bless = std::env::var_os("PASTE_BLESS").is_some();
     let mut problems = vec![];

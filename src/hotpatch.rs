@@ -38,3 +38,23 @@ pub fn call<R>(f: impl FnMut() -> R) -> R {
     #[cfg(not(feature = "hotpatch"))]
     { let mut f = f; f() }
 }
+
+/// Stands in for a thread local whose value has to outlive a patch: a patch brings its own copy of
+/// this crate's thread locals and statics, starting over, so the value is held by `fdl_core`, which
+/// is never patched, under a name. For the main thread alone.
+#[cfg(feature = "hotpatch")]
+pub struct Kept<T>(&'static str, fn() -> T);
+#[cfg(feature = "hotpatch")]
+impl<T: 'static> Kept<T> {
+    pub const fn new(name: &'static str, init: fn() -> T) -> Self { Self(name, init) }
+    pub fn with<R>(&'static self, f: impl FnOnce(&T) -> R) -> R {
+        assert_eq!(std::thread::current().name(), Some("main"), "a Kept value is the main thread's");
+        let at = fdl_core::kept::at(self.0).unwrap_or_else(|| {
+            let at = Box::into_raw(Box::new((self.1)())) as usize;
+            fdl_core::kept::put(self.0, at);
+            at
+        });
+        // SAFETY: a leaked box of this name's type (a changed type needs a restart), on its one thread.
+        f(unsafe { &*(at as *const T) })
+    }
+}

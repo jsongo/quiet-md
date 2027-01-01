@@ -44,7 +44,7 @@ SCENARIOS = {
                       probe=dict(QPERF_PROBE='type', QPERF_PROBE_START_MS=8000, QPERF_PROBE_INTERVAL_MS=60, QPERF_PROBE_COUNT=100)),
     'drag-50mb': dict(fixture='md-50mb', mode='warm', open='Big.md', seconds=22, capture=0,
                       probe=dict(QPERF_PROBE='drag', QPERF_PROBE_START_MS=8000, QPERF_PROBE_INTERVAL_MS=16, QPERF_PROBE_COUNT=362,
-                                 QPERF_PROBE_DELTA=2, QPERF_PROBE_XPT=4, QPERF_PROBE_Y=0.08)),
+                                 QPERF_PROBE_DELTA=2, QPERF_PROBE_XPT=4, QPERF_PROBE_Y=0.14)),
     'mem-50mb': dict(fixture='md-50mb', mode='warm', open='Big.md', seconds=40, idle=30, capture=0, footprint=True),
     # The sidebar's list: All notes (10,000 rows) expanded, wheel at 250 Hz.
     'scroll-list-sidebar': dict(fixture='flat-10k', mode='warm', seconds=10, capture=0,
@@ -90,9 +90,10 @@ SCENARIOS = {
     'scroll-long': dict(fixture='long', mode='warm', open='Long.md', seconds=12, capture=0,
                         probe=dict(QPERF_PROBE='scroll', QPERF_PROBE_START_MS=5000, QPERF_PROBE_INTERVAL_MS=8, QPERF_PROBE_COUNT=600,
                                    QPERF_PROBE_DELTA=-12)),
+    # The thumb at the top of the page is 32 pt tall, under the tab strip and the header (96 pt of 800 since 0.2.16): pressed at 112.
     'drag-long': dict(fixture='long', mode='warm', open='Long.md', seconds=14, capture=0,
                       probe=dict(QPERF_PROBE='drag', QPERF_PROBE_START_MS=5000, QPERF_PROBE_INTERVAL_MS=16, QPERF_PROBE_COUNT=362,
-                                 QPERF_PROBE_DELTA=2, QPERF_PROBE_XPT=4, QPERF_PROBE_Y=0.08)),
+                                 QPERF_PROBE_DELTA=2, QPERF_PROBE_XPT=4, QPERF_PROBE_Y=0.14)),
     'hover-gallery': dict(fixture='gallery', mode='warm', prefs=dict(start_folder=True), seconds=14, capture=0,
                           probe=dict(QPERF_PROBE='hover', QPERF_PROBE_START_MS=5000, QPERF_PROBE_INTERVAL_MS=400, QPERF_PROBE_COUNT=20,
                                      QPERF_PROBE_X=0.32, QPERF_PROBE_Y=0.25, QPERF_PROBE_X2=0.52, QPERF_PROBE_Y2=0.25)),

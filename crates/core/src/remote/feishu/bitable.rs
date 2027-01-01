@@ -444,7 +444,7 @@ fn number_fmt(o: &FieldOpts) -> Option<String> {
     }
 }
 
-const CURRENCIES: &[(&str, &str)] = &[("CNY", "¥"), ("USD", "$"), ("EUR", "€"), ("GBP", "£"), ("JPY", "JP¥"), ("HKD", "HK$"), ("KRW", "₩"), ("TWD", "NT$"), ("INR", "₹"), ("RUB", "₽"), ("AUD", "A$"), ("CAD", "C$"), ("SGD", "S$")];
+const CURRENCIES: &[(&str, &str)] = &[("CNY", "¥"), ("USD", "$"), ("EUR", "€"), ("GBP", "£"), ("JPY", "JP¥"), ("HKD", "HK$"), ("KRW", "₩"), ("TWD", "NT$"), ("IDR", "Rp"), ("INR", "₹"), ("RUB", "₽"), ("AUD", "A$"), ("CAD", "C$"), ("SGD", "S$")];
 
 const DATES: &[(&str, DateFmt)] = &[("yyyy/MM/dd", DateFmt::Slash), ("yyyy-MM-dd", DateFmt::Dash), ("MM-dd", DateFmt::MonthDay), ("MM/dd/yyyy", DateFmt::Us), ("dd/MM/yyyy", DateFmt::Eu), ("yyyy年MM月dd日", DateFmt::Cn), ("MM月dd日", DateFmt::CnMonthDay)];
 
@@ -595,7 +595,7 @@ pub fn field_out(f: &Field, base: &crate::table::Base, table: &crate::table::Tab
         FieldType::Number => { b.ty = ty::NUMBER; b.property = num(json!({})) }
         FieldType::Currency => {
             b.ty = ty::NUMBER; b.ui_type = "Currency".into();
-            let code = CURRENCIES.iter().find(|(_, sym)| *sym == o.currency).map_or("CNY", |(c, _)| c);
+            let code = CURRENCIES.iter().find(|(code, sym)| *sym == o.currency || *code == o.currency).map_or("CNY", |(c, _)| c);
             b.property = json!({ "currency_code": code, "formatter": number_fmt(&FieldOpts { style: NumberStyle::Plain, ..o.clone() }).unwrap_or_else(|| "0.00".into()) });
         }
         FieldType::Progress => { b.ty = ty::NUMBER; b.ui_type = "Progress".into(); b.property = json!({ "formatter": format!("0{}%", if o.precision.unwrap_or(0) > 0 { format!(".{}", "0".repeat(o.precision.unwrap_or(0) as usize)) } else { String::new() }), "min": 0, "max": 1, "range_customize": false }) }

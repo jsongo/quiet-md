@@ -42,10 +42,14 @@ impl Workspace {
                 let Some(b) = self.more_bounds.borrow().get(&key).copied() else { return };
                 crate::design::menu::set_viewport(window);
                 let (pos, corner) = crate::design::hang(b, crate::design::Align::End, Some(self.row_menu_h(&id)));
-                self.row_menu = Some(RowMenu { id, pos, corner, sub: false, batch: false, from: Some(key) });
+                self.row_menu = Some(RowMenu { id, pos, corner, sub: false, more: false, batch: false, from: Some(key) });
                 cx.notify();
             }
             CardAct::NewChild(id) => self.new_child(&id, window, cx),
+            CardAct::Pictures(id) => if !batch { self.open_pictures(&id, window, cx) },
+            CardAct::Picture(id) => if !batch { self.folder_page.read(cx).masonry.clone().open_card(&id, window, cx) },
+            CardAct::PictureMenu(path, at) => { self.row_menu = None; self.folder_page.update(cx, |p, _| p.pic_menu = Some((path, at))); cx.notify(); }
+            CardAct::NotesOut(id, notes) => self.notes_out(&id, &notes, cx),
             CardAct::Sort(field) => self.sort_open_folder(field, cx),
         }
     }
@@ -66,14 +70,16 @@ impl Workspace {
 
     pub(crate) fn render_page_list(&self, entries: &Rc<Vec<Entry>>, cx: &mut Context<Self>) -> AnyElement {
         self.page_nav.cols.set(1);
+        let pics = self.folder_current.clone().and_then(|f| self.loose(&f, cx));
         let (env, order) = (self.cards_env(cx), self.level_order(self.folder_current.as_deref(), cx));
-        self.folder_page.update(cx, |p, cx| p.page_list(entries, order, &env, cx))
+        self.folder_page.update(cx, |p, cx| p.page_list(entries, pics, order, &env, cx))
     }
 
     pub(crate) fn render_page_grid(&self, entries: &Rc<Vec<Entry>>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let env = self.cards_env(cx);
         let main_w = self.pane_w(window);
-        let (el, n) = self.folder_page.update(cx, |p, cx| p.page_grid(entries, main_w, &env, cx));
+        let pics = self.folder_current.clone().and_then(|f| self.loose(&f, cx));
+        let (el, n) = self.folder_page.update(cx, |p, cx| p.page_grid(entries, pics, main_w, &env, cx));
         self.page_nav.cols.set(n);
         el
     }
@@ -81,8 +87,9 @@ impl Workspace {
     /// Folder page `folder` as a 瀑布流 (`FolderPage::masonry_page`). `None` while its pictures are first read.
     pub(crate) fn render_masonry(&self, folder: &str, entries: &Rc<Vec<Entry>>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let env = self.cards_env(cx);
-        let main_w = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
-        self.folder_page.update(cx, |p, cx| p.masonry_page(folder, entries, main_w, &env, window, cx))
+        let gallery = self.is_gallery(folder);
+        let main_w = self.pane_w(window);
+        self.folder_page.update(cx, |p, cx| p.masonry_page(folder, gallery, entries, main_w, &env, window, cx))
     }
 
     /// No folder open (2.8): nothing to list or sort, a way to open one.

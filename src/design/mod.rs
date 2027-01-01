@@ -20,6 +20,8 @@ pub mod badge;
 pub mod button;
 pub mod calendar;
 pub mod card;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub mod code;
 pub mod control;
 #[cfg(test)]
 mod contract;
@@ -83,7 +85,7 @@ use gpui::{BoxShadow, Bounds, Corners, Hsla, Pixels, Window, point, px, rgb};
 
 pub use crate::theme::neutral;
 
-fn hex(v: u32) -> Hsla { rgb(v).into() }
+pub(crate) fn hex(v: u32) -> Hsla { rgb(v).into() }
 /// `light` in the light look, `dark` in the dark one.
 fn pick(light: u32, dark_v: u32) -> Hsla { hex(if dark() { dark_v } else { light }) }
 /// `c / a` in Tailwind: the colour at an opacity.
@@ -497,10 +499,10 @@ pub const T: Geo = Geo {
 };
 
 /// How far a page's own surface sits in from the pane under the header, on the sides and at the
-/// foot: the header's margin round its buttons, so the surface lines up with them. At the top it
-/// starts at the header's foot (that margin is already above it). The 数据库's sheet and the board's
+/// foot: the header's right inset, so the surface lines up with its buttons. At the top it
+/// starts at the header's foot. The 数据库's sheet and the board's
 /// floating controls (menu, tool bar, styles panel, zoom, help) both keep to it.
-pub const PAGE_INSET: f32 = (crate::design::HEADER_H - crate::design::HEADER_ACTIONS_H) / 2.;
+pub const PAGE_INSET: f32 = if touch() { 2. } else { 8. };
 
 /// The geometry (a function, so a later density or step-up can choose): `T` on touch.
 pub fn geo() -> &'static Geo { if touch() { &T } else { &G } }
@@ -529,6 +531,9 @@ pub mod shadow {
     /// faintest lift, cast from a box inset as the folder card's shadow is; the sheet draws its own
     /// squircle hairline, so no ring.
     pub fn sheet() -> Vec<BoxShadow> { vec![drop(0.035, 8., 22., -2.)] }
+    /// Level 1, a document's card on a folder page: near and soft, so the white page between two cards
+    /// stays white (the maintainer, 2026-12-28). Cast from the card's own box.
+    pub fn paper() -> Vec<BoxShadow> { vec![drop(0.05, 3., 10., -2.)] }
     /// Level 0: the note plane's left edge over the sidebar, a faint shade cast leftward so the two
     /// read as layers (the plane meets the window's other edges, where nothing shows).
     pub fn plane() -> Vec<BoxShadow> {
@@ -581,8 +586,9 @@ pub mod shadow {
 
 // ---- the window header (app.rs draws it; the features line up with it)
 
-/// Header and action group share an 8px top/right inset.
-pub const HEADER_H: f32 = 48.;
+/// The page header's height, and the tab strip's: 40, its 32pt buttons 4 clear above and below (48 until
+/// 2026-12-29, too tall with the two stacked); 48 on touch, whose buttons are 44.
+pub const HEADER_H: f32 = if touch() { 48. } else { 40. };
 /// The narrowest the main pane (document, folder page, settings) gets and the
 /// window's minimum width: a narrower window hides the sidebar.
 pub const DOC_MIN_W: f32 = 480.;

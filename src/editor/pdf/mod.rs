@@ -1,19 +1,31 @@
 //! A PDF opened from a folder (`Editor::pdf_file`), read in place: its pages one under another over
 //! the whole pane, text to select and copy, 查找, the outline, links, a password asked for when it
-//! has one. The file is only ever read. A `PdfView` is the editor's, takes its focus and its keys;
+//! has one; annotated and changed (`edit`), and saved as it is. A `PdfView` is the editor's, takes its focus and its keys;
 //! the file itself is read in a process of its own (`quiet_pdf::worker`; the app's binary is it,
 //! main.rs), so whatever is in it can't take the app down, and nothing here waits for it.
 //!
 //! `layout` is where the pages lie, `pages` what is drawn and when, `select` the text under the
-//! pointer, `find`, `outline` and `chrome` what their names say.
+//! pointer, `edit` changes and what makes them, `tools` how that looks, `find`, `outline` and `chrome`
+//! what their names say.
 //!
 //! The idea of a PDF as a page of the library, with its pages over the pane, turned by the wheel and
 //! the page's keys, is from #890 by vinhnt21.
 
+mod blackout;
 mod chrome;
+mod clip;
+mod content;
+mod edit;
+mod tools;
+pub(crate) use edit::flush_all;
 mod find;
+mod forms;
 mod layout;
+mod lift;
+mod notes;
+mod dialogs;
 mod outline;
+mod side;
 mod pages;
 mod select;
 #[cfg(test)]
@@ -29,7 +41,7 @@ use layout::{Sheets, Zoom};
 use outline::Shows;
 use pages::{Cache, pixels};
 use quiet_pdf::worker::{Client, WorkerLimits};
-use quiet_pdf::{Document, Error, Limits, Options, Reader, Target};
+use quiet_pdf::{Error, Limits, Options, Reader, Target};
 use select::{By, Pos, Sel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -118,8 +130,13 @@ pub(super) struct PdfView {
     bare: std::collections::HashMap<usize, Instant>,
     _patience: Option<Task<()>>,
 
+    /// What has been taken off its page to be dragged.
+    lifts: lift::Lifts,
+    notes: notes::Notes,
     sel: Option<Sel>,
     drag: Option<Drag>,
+    /// Something dragged is held at the pane's edge: where, and with ⇧; scrolling on.
+    edge: Option<(Point<Pixels>, bool, Task<()>)>,
     /// The selection's bar was put away (Esc, a hit left selected).
     bar_hidden: bool,
     hover: Hover,
@@ -134,6 +151,16 @@ pub(super) struct PdfView {
     page_field: Option<(Entity<TextField>, Subscription)>,
     zoom_menu: bool,
     zoom_at: Rc<Cell<Bounds<Pixels>>>,
+    edit: edit::Editing,
+    /// Where the tools' menus hang from.
+    spots: tools::Spots,
+    /// 图章's own words, being typed.
+    stamp_words: Option<(Entity<TextField>, Subscription)>,
+    side: side::Side,
+    asking: Option<dialogs::Asking>,
+    forms: forms::Forms,
+    content: content::Content,
+    black: blackout::Black,
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -148,7 +175,7 @@ fn read(path: &Path, password: Option<&str>) -> Opened {
     let was = stamp(path);
     match was { None => return Err(Err(Failure::Gone)), Some((n, _)) if n > MOST_BYTES => return Err(Err(Failure::TooBig)), _ => {} }
     let data = std::fs::read(path).map_err(|_| Err(Failure::Other))?;
-    let here = |data: Vec<u8>| Document::open(data, password, &Options::default()).map(|d| (Arc::new(d) as Arc<dyn Reader>, was)).map_err(Ok);
+    let here = |data: Vec<u8>| quiet_pdf::worker::Local::open(data, password, Options::default()).map(|d| (Arc::new(d) as Arc<dyn Reader>, was)).map_err(Ok);
     // the test binary is not a worker
     if cfg!(test) { return here(data) }
     let Ok(exe) = std::env::current_exe().and_then(|e| e.canonicalize()) else { return here(data) };
@@ -159,7 +186,25 @@ fn read(path: &Path, password: Option<&str>) -> Opened {
     }
 }
 
+/// The first page of the file at `path`, `size.0` pixels across and cut at `size.1` down; `Err(true)`: it asks for a password, `Err(false)`: it can't be read.
+pub(crate) fn first_page(path: &Path, size: (f32, f32)) -> Result<quiet_pdf::Bitmap, bool> {
+    let (doc, _) = read(path, None).map_err(|e| matches!(e, Ok(Error::Password)))?;
+    let p = *doc.pages().first().filter(|p| p.width > 0. && p.height > 0.).ok_or(false)?;
+    let scale = size.0 / p.width;
+    let h = (p.height * scale).round().max(1.);
+    let mut req = quiet_pdf::RenderRequest::page(0, scale);
+    if h > size.1 { req = req.region(quiet_pdf::Region { x: 0, y: 0, width: size.0 as u32, height: size.1 as u32 }) }
+    doc.render(&req, None).map_err(|_| false)
+}
+
 impl Editor {
+    /// For the release self-test: the open PDF's first page is drawn sharp, by a worker process (not in this one); why not, if it can't be read.
+    pub(crate) fn pdf_drawn(&self, cx: &App) -> Result<Option<bool>, String> {
+        let Some(v) = self.pdf.as_ref().map(|v| v.read(cx)) else { return Ok(None) };
+        if let State::Failed(f) = &v.state { return Err(format!("{f:?}")) }
+        Ok(v.doc.as_ref().filter(|_| v.cache.sharp.keys().any(|k| k.page == 0) && v.cache.texts.contains_key(&0)).map(|d| d.isolated()))
+    }
+
     /// A PDF from a folder: its pages over the whole pane, in place of the document that stands for it.
     pub(super) fn pdf_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let path = self.pdf_file.clone().filter(|_| !self.preview)?;
@@ -193,14 +238,15 @@ impl PdfView {
             crate::input::TextFieldEvent::Changed => { if let State::Locked { wrong, .. } = &mut v.state { *wrong = false } cx.notify(); }
             _ => cx.notify(),
         });
-        cx.on_release(|v: &mut Self, cx| v.drop_cache(cx)).detach();
+        edit::opened(cx.entity().downgrade());
+        cx.on_release(|v: &mut Self, cx| { v.save_leaving(cx); v.drop_cache(cx) }).detach();
         let mut v = PdfView {
             zoom: SIZES.with_borrow(|s| s.get(&path).copied()).unwrap_or_default(),
             start: place.get(), path, stamp: None, owner, focus, state: State::Opening, doc: None, _open: None, late_open: false, password, asked: false, _password,
             sheets: Default::default(), laid: None, hold: None, scroll: ScrollHandle::new(), bar: Default::default(), area: Default::default(), whole: Default::default(),
             sf: window.scale_factor(), place, back: None, shown: 0..0, moving: Moving::Still, moved: None, _settle: None, tick: 0, cache: Cache::default(),
-            late: Default::default(), bare: Default::default(), _patience: None, sel: None, drag: None, bar_hidden: false, hover: Hover::None, menu: None, find: None,
-            outline: Default::default(), outline_on, outline_over: false, jumped: None, page_field: None, zoom_menu: false, zoom_at: Default::default(),
+            late: Default::default(), bare: Default::default(), _patience: None, lifts: Default::default(), edge: None, sel: None, drag: None, bar_hidden: false, hover: Hover::None, menu: None, find: None,
+            outline: Default::default(), outline_on, outline_over: false, jumped: None, page_field: None, zoom_menu: false, zoom_at: Default::default(), edit: Default::default(), notes: Default::default(), spots: Default::default(), stamp_words: None, side: Default::default(), asking: None, forms: Default::default(), content: Default::default(), black: Default::default(),
         };
         v.open(None, cx);
         v
@@ -250,21 +296,34 @@ impl PdfView {
     /// The file may have changed on disk: read again, at the same place.
     pub(super) fn file_changed(&mut self, cx: &mut Context<Self>) {
         let (path, was) = (self.path.clone(), self.stamp);
-        if matches!(self.state, State::Opening | State::Locked { .. }) { return }
+        // its own changes, on their way to the file or just there; another program's in the meantime
+        // are found when these are saved (`edit::keep`)
+        if matches!(self.state, State::Opening | State::Locked { .. }) || self.unsaved() { return }
         let now = cx.background_executor().spawn(async move { stamp(&path) });
         cx.spawn(async move |this, cx| {
             let now = now.await;
             let _ = this.update(cx, |v, cx| {
                 // one that went away stays up as it was read
-                if now.is_none() || now == was || v.stamp != was { return }
-                v.start = v.place.get();
-                v.doc = None;
-                v.drop_cache(cx);
-                (v.sel, v.drag, v.menu, v.back, v.jumped, v.page_field, v.find) = (None, None, None, None, None, None, None);
-                v.outline = Default::default();
-                v.open(None, cx);
+                if now.is_none() || now == was || v.stamp != was || v.unsaved() { return }
+                v.reopen(cx);
             });
         }).detach();
+    }
+
+    /// Read from the disk again, at the same place.
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        self.start = self.place.get();
+        self.doc = None;
+        self.drop_cache(cx);
+        (self.sel, self.drag, self.menu, self.back, self.jumped, self.page_field, self.find) = (None, None, None, None, None, None, None);
+        self.outline = Default::default();
+        self.side = side::Side::anew(self.side.tab, self.side.opened);
+        self.asking = None;
+        self.edit = Default::default();
+        self.forms = forms::Forms::anew(self.forms.on);
+        self.content = content::Content::anew(self.content.on);
+        self.drop_lifts();
+        self.open(None, cx);
     }
 
     // ---- where things are
@@ -279,7 +338,7 @@ impl PdfView {
     fn scroll_to(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         let (_, _, w, h) = self.window_on();
         let x = x.clamp(0., (self.sheets.width - w).max(0.));
-        let y = y.clamp(0., (self.sheets.height - h).max(0.));
+        let y = y.clamp(0., (self.sheets.height + self.notes.room - h).max(0.));
         self.scroll.set_offset(point(px(-x), px(-y)));
         cx.notify();
     }
@@ -416,7 +475,7 @@ impl PdfView {
         let (x, y, ..) = self.window_on();
         let first = self.laid.is_none();
         let old = self.sheets.clone();
-        self.sheets = Rc::new(Sheets::new(doc.pages(), view, self.zoom, self.sf));
+        self.sheets = Rc::new(Sheets::new(&doc.pages(), view, self.zoom, self.sf));
         self.laid = Some((view, self.zoom, self.sf));
         let new = &self.sheets;
         let (nx, ny) = if first {
@@ -498,10 +557,12 @@ impl PdfView {
         window.prevent_default();
         cx.stop_propagation();
         self.menu = None;
+        self.side.keys = false;
         self.page_field = None;
         self.bar_hidden = false;
         if self.outline_over { self.outline_over = false }
-        let link = (ev.click_count == 1 && !ev.modifiers.shift).then(|| self.target_at(ev.position)).flatten();
+        if self.black_press(ev, cx) || self.content_press(ev, cx) || self.form_press(ev, window, cx) || self.edit_press(ev, window, cx) { return }
+        let link = (ev.click_count == 1 && !ev.modifiers.shift).then(|| self.target_at(ev.position)).flatten().filter(|_| self.edit.tool.is_none());
         self.drag = Some(Drag { from: ev.position, now: ev.position, moved: false, link, _scroll: None });
         cx.notify();
         let by = match ev.click_count { 0 | 1 => By::Char, 2 => By::Word, _ => By::Line };
@@ -513,7 +574,33 @@ impl PdfView {
         }
     }
 
-    fn drag_to(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+    fn act_drag(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) -> bool { self.black_drag(p, cx) || self.content_drag(p, shift, cx) || self.form_drag(p, shift, cx) || self.edit_drag(p, shift, cx) }
+
+    /// Something dragged to the pane's top or bottom has its page scroll on, as far as the page goes.
+    fn edge_scroll(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) {
+        let past = |v: &Self, p: Point<Pixels>| -> f32 {
+            let Some(s) = v.dragged_on().and_then(|n| v.sheets.all.get(n)) else { return 0. };
+            let (a, (_, vy, _, vh)) = (v.area.get(), v.window_on());
+            let (up, down) = (f32::from(a.top() - p.y) + 24., f32::from(p.y - a.bottom()) + 24.);
+            if up > 0. && s.y < vy { -up } else if down > 0. && s.y + s.h > vy + vh { down } else { 0. }
+        };
+        if past(self, p) == 0. { self.edge = None; return }
+        let running = self.edge.take();
+        self.edge = Some((p, shift, match running { Some((.., t)) => t, None => cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+            let on = this.update(cx, |v, cx| {
+                let Some((p, shift)) = v.edge.as_ref().map(|e| (e.0, e.1)) else { return false };
+                let by = past(v, p);
+                if by == 0. { return true }
+                v.scroll_by((by * 0.3).clamp(-24., 24.), cx);
+                v.act_drag(p, shift, cx)
+            });
+            if !matches!(on, Ok(true)) { return }
+        }) }));
+    }
+
+    fn drag_to(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) {
+        if self.act_drag(p, shift, cx) { return self.edge_scroll(p, shift, cx) }
         let Some(d) = &mut self.drag else { return };
         if !d.moved && f32::from((p.x - d.from.x).abs() + (p.y - d.from.y).abs()) < 3. { return }
         (d.moved, d.now) = (true, p);
@@ -546,16 +633,28 @@ impl PdfView {
         cx.notify();
     }
 
-    fn release(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn release(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.edge = None;
+        if self.black_release(ev, cx) || self.content_release(window, cx) || self.form_release(cx) || self.edit_release(window, cx) { return }
         let Some(d) = self.drag.take() else { return };
         if self.sel.is_some_and(|s| s.is_empty()) { self.sel = None }
-        if !d.moved && let Some(t) = d.link { self.sel = None; self.follow_as(&t, crate::shell::OpenIn::click(&ev.modifiers, cx), cx) }
+        if let Some(edit::Tool::Mark(k)) = self.edit.tool { self.mark_selection(k, None, cx) }
+        else if !d.moved && let Some(t) = d.link { self.sel = None; self.follow_as(&t, crate::shell::OpenIn::click(&ev.modifiers, cx), cx) }
+        // a click on words marked picks what marks them
+        else if !d.moved && self.sel.is_none() && let Some(m) = self.mark_at(ev.position).filter(|m| edit::is_markup(m)) {
+            let (at, said) = ((m.page, m.index), m.text.is_some());
+            self.edit.picked = Some(at);
+            if said { self.open_card(edit::Of::Mark(at), window, cx) }
+        }
         cx.notify();
     }
 
     fn right_press(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
+        // the words selected, when it is on them; else what is under it that can be picked
+        let on_sel = self.on_page(ev.position).and_then(|(n, x, y)| { let t = self.cache.texts.get(&n).filter(|t| select::on_text(t, x, y))?; let at = select::nearest(t, x, y)?; self.sel.filter(|s| !s.is_empty())?.on(n, t.text.len()).map(|r| r.start <= at && at <= r.end) }).unwrap_or(false);
+        if !on_sel && self.thing_press(ev.position, cx) { self.menu = Some((ev.position, None)); return cx.notify() }
         // on words not selected yet: the word, as macOS's own
         if let Some((n, x, y)) = self.on_page(ev.position) && let Some(t) = self.cache.texts.get(&n) && select::on_text(t, x, y) {
             let at = select::nearest(t, x, y).unwrap_or(0);
@@ -604,7 +703,16 @@ impl PdfView {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() || std::mem::take(&mut self.zoom_menu) || std::mem::take(&mut self.outline_over) || self.sel.take().is_some() {}
+        self.edge = None;
+        // the menu first, what it is about staying picked
+        if self.menu.take().is_some() { return cx.notify() }
+        // what is being dragged goes back, and stays picked
+        if self.edit.act.take().is_some() || self.drop_field(cx) { return cx.notify() }
+        if self.close_side(cx) || self.close_black(window, cx) || self.close_content(cx) { return }
+        if self.edit.menu.is_none() && self.edit.tool.is_none() && self.close_form(cx) { return }
+        if self.edit.menu.take().is_some() || self.edit.card.take().is_some() || self.edit.picked.take().is_some() { return cx.notify() }
+        if self.edit.tool.is_some() { return self.take_tool(None, cx) }
+        if std::mem::take(&mut self.zoom_menu) || std::mem::take(&mut self.outline_over) || self.sel.take().is_some() {}
         else if self.find.is_some() { return self.close_find(window, cx) }
         else { return self.tell(cx, |_, cx| cx.emit(EditorEvent::FocusEscape)) }
         cx.notify();
@@ -653,7 +761,7 @@ impl PdfView {
             let s = *self.sheets.all.get(n)?;
             let w = pixels(s.w, s.h, sf).0;
             let mut pictures = vec![];
-            if let Some(p) = self.cache.previews.get_mut(&n) { p.used = tick; pictures.push(((0., 0., s.w, s.h), p.im.clone())); }
+            if let Some(p) = self.cache.previews.get_mut(&n).or_else(|| self.cache.thumbs.get_mut(&n)) { p.used = tick; pictures.push(((0., 0., s.w, s.h), p.im.clone())); }
             // those of the size before, stretched, then those of this one
             let mut keys: Vec<pages::Key> = self.cache.sharp.keys().filter(|k| k.page == n).copied().collect();
             keys.sort_by_key(|k| (k.w == w, k.w, k.tile));
@@ -673,15 +781,15 @@ impl PdfView {
                 }
                 if let Some(r) = self.sel.and_then(|s| s.on(n, t.text.len())) { mark(r, Theme::selection()) }
             }
-            Some(Painted { sheet: (s.x, s.y, s.w, s.h), pictures, marks })
+            Some(Painted { sheet: (s.x, s.y, s.w, s.h), k: s.k, pictures, marks, over: self.overlay(n), frame: self.content_frame(n).or_else(|| self.field_frame(n)).or_else(|| self.picked_frame(n)), fields: if self.black.on { self.black_boxes(n) } else if self.content.on { self.content_boxes(n) } else { let mut f = self.field_boxes(n); f.extend(self.picked_words(n)); f.extend(self.band(n)); f } })
         }).collect()
     }
 }
 
 type Box4 = (f32, f32, f32, f32);
-struct Painted { sheet: Box4, pictures: Vec<(Box4, Arc<RenderImage>)>, marks: Vec<(Box4, Hsla)> }
+struct Painted { sheet: Box4, k: f32, pictures: Vec<(Box4, Arc<RenderImage>)>, marks: Vec<(Box4, Hsla)>, over: Vec<edit::Seen>, frame: Option<tools::Frame>, fields: Vec<(quiet_pdf::Rect, Option<Hsla>, Option<Hsla>)> }
 
-fn paint(list: Vec<Painted>, area: Bounds<Pixels>, scroll: Point<Pixels>, window: &mut Window) {
+fn paint(list: Vec<Painted>, area: Bounds<Pixels>, scroll: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let sf = window.scale_factor();
     // a sheet starts on a device pixel wherever the scroll stands, so its picture isn't resampled
     let snap = |v: Pixels| px((f32::from(v) * sf).round() / sf);
@@ -694,15 +802,25 @@ fn paint(list: Vec<Painted>, area: Bounds<Pixels>, scroll: Point<Pixels>, window
         // paper is white in the dark as well
         window.paint_quad(fill(sheet, gpui::white()));
         window.with_content_mask(Some(ContentMask { bounds: sheet }), |window| {
-            for (b, im) in p.pictures { let _ = window.paint_image(on(b), on(b), Corners::default(), im, 0, false); }
+            for (b, im) in &p.pictures { let _ = window.paint_image(on(*b), on(*b), Corners::default(), im.clone(), 0, false); }
+            for s in &p.over { tools::paint_seen(s, at, p.k, &p.pictures, window, cx) }
+            for (r, ground, edge) in &p.fields {
+                let b = on((r.x0 * p.k, r.y0 * p.k, r.width() * p.k, r.height() * p.k));
+                if let Some(c) = ground { window.paint_quad(fill(b, *c)) }
+                if let Some(c) = edge { window.paint_quad(outline(b, *c, BorderStyle::Solid)) }
+            }
             for (b, c) in p.marks { window.paint_quad(fill(on(b), c)); }
         });
+        // over the sheet's edge too: a handle there is whole
+        if let Some(f) = &p.frame { tools::paint_frame(f, at, p.k, window) }
     });
 }
 
 impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sf = window.scale_factor();
+        // the others are picked only as long as the first is
+        if self.edit.picked.is_none_or(|p| self.edit.more.with(&p).is_empty()) { self.edit.more = Default::default() }
         let (whole, me) = (self.whole.clone(), cx.entity().downgrade());
         let seen = canvas(move |b, _, cx| {
             let now = (f32::from(b.size.width), f32::from(b.size.height));
@@ -719,8 +837,11 @@ impl Render for PdfView {
             if matches!(self.state, State::Locked { busy: false, .. }) && (first || self.focus.is_focused(window)) { let f = self.password.read(cx).focus_handle(cx); window.focus(&f, cx); }
             return root.child(self.instead(window, cx)).into_any_element()
         }
+        self.sweep_lifts(cx);
+        self.make_room();
         self.lay_out();
         self.follow_scroll(cx);
+        let notes = if self.laid.is_some() { self.notes_view(window, cx) } else { None };
         let (pane_w, pane_h) = self.whole.get();
         let shows = self.outline_shows(pane_w);
         let right = crate::prefs::prefs().outline_right;
@@ -730,13 +851,13 @@ impl Render for PdfView {
         let (dragging, held) = (self.drag.is_some(), cx.entity().downgrade());
         let sheets = canvas(move |b, _, cx| {
             if area.replace(b) != b { cx.spawn(async move |cx| { let _ = me.update(cx, |_, cx| cx.notify()); }).detach(); }
-        }, move |b, _, window, _| {
-            paint(list, b, scroll.offset(), window);
+        }, move |b, _, window, cx| {
+            paint(list, b, scroll.offset(), window, cx);
             // held: followed out of the pane and the window too. Always listening, as a press and its
             // release can come within one frame
             let (up, two) = (held.clone(), held.clone());
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| if phase == DispatchPhase::Capture { let _ = held.update(cx, |v, cx| v.drag_to(ev.position, cx)); });
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| if phase == DispatchPhase::Capture && ev.button == MouseButton::Left { let _ = up.update(cx, |v, cx| v.release(ev, cx)); });
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| if phase == DispatchPhase::Capture { let _ = held.update(cx, |v, cx| if !v.dialog_drag(ev.position, cx) && !v.side_drag(ev.position, cx) { v.drag_to(ev.position, ev.modifiers.shift, cx) }); });
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| if phase == DispatchPhase::Capture && ev.button == MouseButton::Left { let _ = up.update(cx, |v, cx| if !v.dialog_release() && !v.side_release(cx) { v.release(ev, window, cx) }); });
             // not `on_pinch`, deaf after a key until the pointer moves; not left to the window either,
             // which sizes the app's text by it
             window.on_mouse_event(move |ev: &PinchEvent, phase, _, cx| if phase == DispatchPhase::Capture && b.contains(&ev.position) {
@@ -744,11 +865,11 @@ impl Render for PdfView {
                 let _ = two.update(cx, |v, cx| v.pinch(ev.delta, ev.position, cx));
             });
         }).absolute().inset_0();
-        let cursor = match self.hover { _ if dragging => CursorStyle::IBeam, Hover::None => CursorStyle::Arrow, Hover::Text => CursorStyle::IBeam, Hover::Link(..) => CursorStyle::PointingHand };
+        let cursor = self.black_cursor().or_else(|| self.content_cursor()).or_else(|| self.form_cursor()).filter(|_| self.edit.tool.is_none()).or_else(|| self.edit_cursor()).unwrap_or(match self.hover { _ if dragging => CursorStyle::IBeam, Hover::None => CursorStyle::Arrow, Hover::Text => CursorStyle::IBeam, Hover::Link(..) => CursorStyle::PointingHand });
         let over = div().id("pdf-over").absolute().inset_0().cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_press))
-            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| v.point_at(ev.position, cx)))
+            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| { if v.black_hover(ev.position, cx) || v.content_hover(ev.position, cx) { return } v.form_hover(ev.position, cx); v.edit_hover(ev.position, cx); v.point_at(ev.position, cx) }))
             // ⌘ and the wheel, Ctrl on a PC: the size, as in a browser
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, _, cx| {
                 if !ev.modifiers.secondary(cx) { return }
@@ -756,43 +877,55 @@ impl Render for PdfView {
                 v.pinch(f32::from(ev.delta.pixel_delta(px(20.)).y) * 0.005, ev.position, cx);
             }));
         let hovered = match &self.hover { Hover::Link(n, i) if !dragging => self.link_tip(*n, *i), _ => None };
-        let content = div().id("pdf-pages").size_full().overflow_scroll().track_scroll(&self.scroll).child(div().w(px(self.sheets.width)).h(px(self.sheets.height)));
+        let content = div().id("pdf-pages").size_full().overflow_scroll().track_scroll(&self.scroll).child(div().w(px(self.sheets.width)).h(px(self.sheets.height + self.notes.room)));
         let mut pages = div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(content).child(sheets).child(over).children(hovered);
         if laid {
             pages = pages.children(self.page_notes(cx)).child(self.bar.render(&self.scroll))
                 .when(shows == Shows::Button, |d| d.child(self.outline_corner(right, cx)))
-                .children(self.selection_bar(cx)).child(self.bar(cx)).children(self.find_bar(cx));
+                .children(self.form_view(cx)).children(self.content_view(cx)).children(self.worded(cx)).children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx)).children(self.notes_tab(cx));
         }
-        let panel = matches!(shows, Shows::Docked | Shows::Floating).then(|| self.outline_panel(shows, if shows == Shows::Floating { pane_h - 16. } else { pane_h }, window, cx));
+        let panel = matches!(shows, Shows::Docked | Shows::Floating).then(|| self.side_panel(shows, if shows == Shows::Floating { pane_h - 16. } else { pane_h }, window, cx));
         let row = div().absolute().inset_0().flex().map(|d| match (shows, panel) {
-            (Shows::Floating, Some(p)) => d.child(pages).child(div().absolute().top(px(8.)).map(|d| if right { d.right(px(8.)) } else { d.left(px(8.)) }).child(p)),
-            (_, p) if right => d.child(pages).children(p),
-            (_, p) => d.children(p).child(pages),
+            (Shows::Floating, Some(p)) => d.child(pages).children(notes).child(div().absolute().top(px(8.)).map(|d| if right { d.right(px(8.)) } else { d.left(px(8.)) }).child(p)),
+            (_, p) if right => d.child(pages).children(notes).children(p),
+            (_, p) => d.children(p).child(pages).children(notes),
         });
         let page = |v: &Self| (v.window_on().3 - LINE).max(LINE);
         root
-            .on_action(cx.listener(|v, _: &k::MoveUp, _, cx| v.scroll_by(-LINE, cx)))
-            .on_action(cx.listener(|v, _: &k::MoveDown, _, cx| v.scroll_by(LINE, cx)))
-            .on_action(cx.listener(|v, _: &k::MoveLeft, _, cx| v.turn(-1, cx)))
-            .on_action(cx.listener(|v, _: &k::MoveRight, _, cx| v.turn(1, cx)))
+            .on_action(cx.listener(|v, _: &k::MoveUp, _, cx| if !v.nudge_content((0., -1.), cx) && !v.nudge_field((0., -1.), cx) && !v.turn_choice(-1, cx) && !v.nudge(0., -1., cx) { v.scroll_by(-LINE, cx) }))
+            .on_action(cx.listener(|v, _: &k::MoveDown, _, cx| if !v.nudge_content((0., 1.), cx) && !v.nudge_field((0., 1.), cx) && !v.turn_choice(1, cx) && !v.nudge(0., 1., cx) { v.scroll_by(LINE, cx) }))
+            .on_action(cx.listener(|v, _: &k::MoveLeft, _, cx| if !v.nudge_content((-1., 0.), cx) && !v.nudge_field((-1., 0.), cx) && !v.nudge(-1., 0., cx) { v.turn(-1, cx) }))
+            .on_action(cx.listener(|v, _: &k::MoveRight, _, cx| if !v.nudge_content((1., 0.), cx) && !v.nudge_field((1., 0.), cx) && !v.nudge(1., 0., cx) { v.turn(1, cx) }))
             .on_action(cx.listener(move |v, _: &k::PageUp, _, cx| { let h = page(v); v.scroll_by(-h, cx) }))
             .on_action(cx.listener(move |v, _: &k::PageDown, _, cx| { let h = page(v); v.scroll_by(h, cx) }))
             .on_action(cx.listener(|v, _: &k::LineStart, _, cx| { let x = v.window_on().0; v.scroll_to(x, 0., cx) }))
             .on_action(cx.listener(|v, _: &k::LineEnd, _, cx| { let x = v.window_on().0; v.scroll_to(x, f32::MAX, cx) }))
             .on_action(cx.listener(|v, _: &k::DocStart, _, cx| { let x = v.window_on().0; v.scroll_to(x, 0., cx) }))
             .on_action(cx.listener(|v, _: &k::DocEnd, _, cx| { let x = v.window_on().0; v.scroll_to(x, f32::MAX, cx) }))
-            .on_action(cx.listener(|v, _: &k::SelectAll, _, cx| v.select_all(cx)))
-            .on_action(cx.listener(|v, _: &k::Copy, _, cx| v.copy(cx)))
+            .on_action(cx.listener(|v, _: &k::SelectAll, _, cx| if !v.side_all(cx) && !v.pick_all(cx) { v.select_all(cx) }))
+            .on_action(cx.listener(|v, _: &k::Undo, _, cx| v.step_edit(true, cx)))
+            .on_action(cx.listener(|v, _: &k::Redo, _, cx| v.step_edit(false, cx)))
+            .on_action(cx.listener(|v, _: &k::Copy, window, cx| if !v.copy_picked(clip::To::Clipboard, window, cx) { v.copy(cx) }))
+            .on_action(cx.listener(|v, _: &k::Cut, window, cx| { v.copy_picked(clip::To::Cut, window, cx); }))
+            .on_action(cx.listener(|v, _: &k::AddComment, window, cx| if v.can_edit() { v.comment_selection(window, cx) }))
+            .on_action(cx.listener(|v, _: &k::Paste, window, cx| { v.paste(None, window, cx); }))
             .on_action(cx.listener(|v, _: &k::Escape, window, cx| v.escape(window, cx)))
             // space, as a browser's page
             .on_key_down(cx.listener(move |v, ev: &KeyDownEvent, window, cx| {
                 let m = ev.keystroke.modifiers;
+                if m.secondary(cx) && !m.shift && !m.alt && v.focus.is_focused(window) && match ev.keystroke.key.as_str() { "x" => v.copy_picked(clip::To::Cut, window, cx), "d" => v.copy_picked(clip::To::Twice, window, cx), "v" => v.paste(None, window, cx), _ => false } { return cx.stop_propagation() }
+                // a document's own keys for its lines
+                let line = match (ev.keystroke.key.as_str(), m.shift) { ("u", false) => Some(quiet_pdf::edit::Markup::Underline), ("x", true) => Some(quiet_pdf::edit::Markup::StrikeOut), _ => None };
+                if let Some(k) = line && m.secondary(cx) && !m.alt && v.can_edit() && v.focus.is_focused(window) && v.sel.is_some() { v.mark_selection(k, None, cx); return cx.stop_propagation() }
+                if matches!(ev.keystroke.key.as_str(), "backspace" | "delete") && v.focus.is_focused(window) && (v.side_key(&ev.keystroke.key, cx) || v.remove_content(cx) || v.remove_field(cx) || v.remove_picked(cx)) { return cx.stop_propagation() }
+                if ev.keystroke.key == "enter" && v.content.on && v.focus.is_focused(window) { if let Some(c) = v.content.crop { v.alter(quiet_pdf::edit::Alter::Crop(c), vec![], cx) } else { v.type_content(None, window, cx) } return cx.stop_propagation() }
+                if !m.platform && !m.control && !m.alt && v.focus.is_focused(window) && v.field_key(&ev.keystroke.key, m.shift, window, cx) { return cx.stop_propagation() }
                 if ev.keystroke.key != "space" || m.platform || m.control || m.alt || !v.focus.is_focused(window) { return }
                 let h = page(v);
                 v.scroll_by(if m.shift { -h } else { h }, cx);
                 cx.stop_propagation();
             }))
-            .child(row).children(self.zoom_list(cx)).children(self.right_click_menu(cx)).into_any_element()
+            .child(row).children(self.zoom_list(cx)).children(self.right_click_menu(cx)).children(self.tool_menu(window, cx)).children(self.tool_submenu(cx)).children(self.side_menu(cx)).children(self.signing_dialog(window, cx)).children(self.dialog(window, cx)).children(self.black_dialog(window, cx)).children(self.field_menu(cx)).children(self.field_dialog(window, cx)).into_any_element()
     }
 }
 

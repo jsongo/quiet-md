@@ -102,7 +102,7 @@ END
 /// What the web build loads after its first screen (prefixes ending in `/`, or whole paths).
 /// Boards' own icons come with boards' fonts (an icon not here yet draws once it is: GPUI's atlas keeps
 /// no misses); 设置 › 更新日志 reads the notes at each frame, so it fills in as they come.
-const LATE: &[&str] = &["fonts/excalidraw/", "fonts/katex/", "covers/", "branding/app-icon-352.png", "icons/excalidraw/", "releases/", "icons/LICENSE-lucide", "editor-icons/LICENSE-lucide"];
+const LATE: &[&str] = &["fonts/excalidraw/", "fonts/katex/", "covers/", "folder-covers/", "branding/app-icon-352.png", "icons/excalidraw/", "releases/", "icons/LICENSE-lucide", "editor-icons/LICENSE-lucide"];
 
 const SKIP: &[&str] = &["branding/hamster-source.png", "branding/quiet-q/", "branding/app-icon-dev.png", "branding/app-icon.png", "branding/app-icon.ico", "themes/"];
 

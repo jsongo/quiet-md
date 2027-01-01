@@ -17,6 +17,8 @@ impl SortDir {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title, Kind }
+/// The order a 卡片笔记夹 starts with: the card written last heads it.
+pub(crate) const NEWEST: SortSpec = SortSpec { field: PageSort::Created, dir: SortDir::Desc };
 /// The orders as every 排序 menu lists them (显示, the sidebar's, 仅此文件夹 without 手动排序).
 pub(crate) const SORTS: [PageSort; 6] = [PageSort::Manual, PageSort::Title, PageSort::Created, PageSort::Modified, PageSort::Visited, PageSort::Kind];
 impl PageSort {
@@ -91,8 +93,16 @@ pub(crate) struct Order {
     pub folders_first: bool,
 }
 
+/// `archived` 目录沉底：同级所有目录和文件的最后面，不受排序字段、升降序、文件夹优先或内置顶影响。
+pub(crate) fn archived_last(a: &Entry, b: &Entry) -> std::cmp::Ordering {
+    fn is_archived(e: &Entry) -> bool { e.meta.folder.is_some() && e.title.eq_ignore_ascii_case("archived") }
+    is_archived(a).cmp(&is_archived(b))
+}
+
 impl Order {
     pub(crate) fn cmp(&self, a: &Entry, b: &Entry) -> std::cmp::Ordering {
+        let archived = archived_last(a, b);
+        if archived != std::cmp::Ordering::Equal { return archived }
         // 在文件夹内置顶 (#735): first in their folder whatever the order, in it among themselves.
         let pin = b.meta.folder_pinned.cmp(&a.meta.folder_pinned);
         if pin != std::cmp::Ordering::Equal { return pin }

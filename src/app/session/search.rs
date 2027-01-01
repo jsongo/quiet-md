@@ -28,12 +28,10 @@ impl Workspace {
                 if opened || self.opening.as_ref() == Some(&target) || self.downloading.as_ref() == Some(&target) {
                     self.reveal_sidebar_row(self.row_of(&target), window, cx);
                 }
-                if let Some(ed) = &self.editor {
-                    if let Some((term, line, nth)) = anchor && self.current.as_deref() == Some(id.as_str()) {
-                        ed.update(cx, |e, cx| e.reveal_body_hit(term, Some((line, *nth)), window, cx));
-                    }
-                    { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+                if let Some(ed) = &self.editor && let Some((term, line, nth)) = anchor && self.current.as_deref() == Some(id.as_str()) {
+                    ed.update(cx, |e, cx| e.reveal_body_hit(term, Some((line, *nth)), window, cx));
                 }
+                self.focus_page(window, cx);
             }
         }
     }
@@ -55,9 +53,7 @@ impl Workspace {
         }
         self.search_open = false;
         self.search_dlg.update(cx, |d, _| d.closed());
-        if let Some(ed) = &self.editor {
-            { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
-        }
+        self.focus_page(window, cx);
         cx.notify();
     }
 

@@ -131,6 +131,7 @@ pub struct TextField {
     /// Draw no caret even when focused (a field that takes keys before it
     /// looks focused, like the emoji search).
     pub hide_caret: bool,
+    pub caret_color: Option<Hsla>,
     /// 平滑光标 (#806): the caret on its way, as the page's (caret_glide.rs).
     glide: crate::rich_text::caret_glide::CaretGlide,
     selecting: bool,
@@ -230,6 +231,7 @@ impl TextField {
             tab_events: false,
             shift_newline: false,
             hide_caret: false,
+            caret_color: None,
             glide: Default::default(),
             selecting: false,
             pointer_hidden: false,
@@ -311,6 +313,19 @@ impl TextField {
 
     /// The caret (the selection's moving end).
     pub fn caret(&self) -> usize { self.cursor() }
+
+    /// After a multiline field lays out, follow the caret in its scroll viewport.
+    pub(crate) fn reveal_caret_in(&self, scroll: &ScrollHandle) -> bool {
+        let cache = self.cache.borrow();
+        let Some(layout) = cache.get(&self.id) else { return false };
+        let y = layout.position_for(self.cursor()).y;
+        let bounds = scroll.bounds();
+        let dy = (bounds.top() - y).max(px(0.)) - (y + layout.line_height - bounds.bottom()).max(px(0.));
+        if dy == px(0.) { return false }
+        let offset = scroll.offset();
+        scroll.set_offset(point(offset.x, offset.y + dy));
+        true
+    }
 
     /// The selection (byte offsets; empty: the caret).
     pub fn selection(&self) -> Range<usize> { self.sel.clone() }
@@ -622,6 +637,12 @@ impl TextField {
         cx.emit(TextFieldEvent::Down);
     }
 
+    /// The caret where the window's `p` is, once the field has been laid out: it was opened by a click there.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub fn caret_to(&mut self, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, move |f, _, cx| { let i = f.index_for(p); f.select_range(i..i, cx) });
+    }
+
     fn index_for(&self, p: Point<Pixels>) -> usize {
         self.cache.borrow().get(&self.id).map(|l| l.index_for(p)).map(|i| if self.masked { i / 3 } else { i }).unwrap_or(0).min(self.text.len())
     }
@@ -902,6 +923,7 @@ impl Render for TextField {
             cache: self.cache.clone(),
             secondary: Vec::new(),
             secondary_ends: Vec::new(),
+            caret_color: self.caret_color,
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
             block_caret: false,
             line_select: false,

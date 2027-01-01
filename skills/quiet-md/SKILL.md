@@ -31,13 +31,17 @@ Run `quiet version`. If it is not found, it ships inside the Quiet app:
 
 Then `quiet ls` lists the folders the app has open: you are set.
 
-## Then: `quiet skill`
+## Choose the guide for the task
 
-Run `quiet skill` and follow it. It prints the full guide (commands,
-addressing, 数据库, comments, the script API, pitfalls) for the `quiet` that is
-installed, so it always matches what that `quiet` can do; `quiet help
-COMMAND` shows one command. This needs quiet 0.2.13 or newer: if `quiet
-version` is older, or `quiet skill` is unknown, ask the user to update Quiet
+For routine reads and edits on Quiet 0.2.18 or newer, start with
+`quiet skill --compact` and follow its safety rules. Use `quiet help COMMAND`
+for details on a command. For example, `quiet help insert` explains where
+to insert blocks. Use `--md-file PATH` to pass a UTF-8 file to `new`,
+`insert` or `replace` when quoting or shell encoding would change the text.
+
+For databases, comments, scripts, or older versions, run `quiet skill` and
+follow the full guide that ships with the installed version. If `quiet version`
+is older than 0.2.13 or `quiet skill` is unknown, ask the user to update Quiet
 from https://quiet.md (`quiet` updates with the app) and read
 `references/guide.md` next to this file meanwhile.
 

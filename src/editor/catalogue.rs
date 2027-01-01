@@ -179,6 +179,11 @@ fn label(text: &RichText) -> (String, Option<RichText>) {
     (plain, math.then_some(rich))
 }
 
+/// Each heading's number as the page, the outline and an export show it (外观 › 标题编号).
+pub fn heading_orders(blocks: &[Block]) -> rustc_hash::FxHashMap<BlockId, String> {
+    super::core::heading_orders_shown(blocks, crate::themes::number_headings()).into_iter().collect()
+}
+
 /// The title plus every heading outside tables and callouts, in page order.
 /// Levels are ranks among the heading levels present, so a document of h2
 /// and h4 indents only once.
@@ -188,7 +193,7 @@ pub fn entries(doc: &Document) -> Vec<CatEntry> {
         return vec![];
     }
     // Numbered headings read "1.2 Title".
-    let orders = super::core::heading_orders(&doc.blocks);
+    let orders = heading_orders(&doc.blocks);
     let mut levels: Vec<u8> = raw.iter().map(|r| r.2).collect();
     levels.sort();
     levels.dedup();
@@ -254,7 +259,7 @@ fn relabel(entries: &mut [CatEntry], doc: &Document, blocks: &[Block], ids: &[Bl
         let Some(e) = entries.iter_mut().find(|e| e.id == *id) else { continue };
         let (text, rich) = if *id == TITLE { title_label(doc) } else {
             let Some(t) = heading(*id) else { continue };
-            let orders = orders.get_or_insert_with(|| super::core::heading_orders(blocks));
+            let orders = orders.get_or_insert_with(|| heading_orders(blocks));
             lead(orders.get(id).map(|o| o.to_string()), label(&t))
         };
         if e.text.as_ref() != text || e.rich != rich { (e.text, e.rich, e.w) = (text.into(), rich, (0., 0.)) }
@@ -294,11 +299,16 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> crate:
     spec.caption_math = true;
     spec.color = color;
     spec.weight = if strong { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+    crate::rich_text::text::RichTextElement { fit_content: true, ..still_text(id, text, spec, Align::Left) }
+}
+
+/// Text as the editor sets it, drawn only: no caret, nothing to hover or press.
+pub(crate) fn still_text(id: BlockId, text: &RichText, spec: crate::rich_text::text::TextSpec, align: Align) -> crate::rich_text::text::RichTextElement {
     crate::rich_text::text::RichTextElement {
         id,
         text: text.clone(),
         spec,
-        align: Align::Left,
+        align,
         placeholder: None,
         placeholder_color: None,
         placeholder_dx: 0.,
@@ -309,6 +319,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> crate:
         cache: Default::default(),
         secondary: Vec::new(),
         secondary_ends: Vec::new(),
+        caret_color: None,
         show_caret: false,
         block_caret: false,
         line_select: false,
@@ -320,7 +331,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> crate:
         eq_counter: 0,
         button_edit: None,
         scroll: None,
-        fit_content: true,
+        fit_content: false,
         inert: true,
         glide: None,
     }
@@ -437,6 +448,8 @@ impl Editor {
 
     /// Recomputes the outline and the page margins for this frame.
     pub(super) fn update_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 标题编号 turned on or off: every label anew
+        if std::mem::replace(&mut self.cat_numbered, crate::themes::number_headings()) != crate::themes::number_headings() { self.cat_generation = None }
         if self.cat_generation != Some(self.core.generation) {
             match self.cat_generation.and_then(|g| self.core.changes_since(g)) {
                 // Typed in: the same headings, those typed in relabelled (`relabel`). Enter, a paste, blocks
@@ -476,11 +489,13 @@ impl Editor {
         let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
         let p = crate::prefs::prefs();
-        let shown = !p.hide_outline && !self.focus_mode && !self.embedded && !self.cat_entries.is_empty();
+        let shown = !p.hide_outline && !self.focus_mode && !self.embedded && self.card.is_none() && !self.cat_entries.is_empty();
         let pinned = if crate::theme::compact(o) { self.cat_float } else { self.cat_pinned };
         self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right && column == 0.);
         self.layout.mr += column;
         self.layout.column = column;
+        // a card's text keeps the card's own margins
+        if let Some(c) = &self.card { let m = c.pad_x; self.layout = PageLayout { ml: m, mr: m + column, content: (o - 2. * m).max(0.), ..self.layout }; return }
         // a 嵌入's preview: the text near the frame's sides, as a card's
         if self.embedded { let m = EMBED_PAD + column; self.layout = PageLayout { ml: EMBED_PAD, mr: m, content: (o + column - EMBED_PAD - m).max(0.), ..self.layout } }
     }

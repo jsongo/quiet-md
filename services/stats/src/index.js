@@ -13,9 +13,12 @@
 //                            flags (src/update.rs active_ping; no id, the Brave way)  {platform}
 //     active.weekly          the same with w: first that ISO week; summed over a week, weekly active  {platform}
 //     active.monthly         the same with m: first that month; summed over a month, monthly active  {platform}
+//     daily.sampled          share of the day's requests Cloudflare answered from a sample (site.sampled: the home page's)  {}
 //   site        quiet.md's home page (same analytics, same 31 days)
 //     site.visitors          distinct IPs that loaded the page, crawlers left out  {country}
 //     site.pageviews         page loads, crawlers left out  {}
+//   own         counted as the requests arrive, never sampled: count.js (active copies, downloads) and
+//               site/src/index.js (the home page) add to the day themselves; nothing here collects them
 //   github      the repository (GitHub keeps only running totals)
 //     github.downloads_total release asset counters at collection time  {platform, version, asset}
 //     github.downloads       their increase since the previous snapshot  {platform, version}
@@ -43,14 +46,19 @@
 //     app.retained           of the installs new that day, those opened again 1, 7 or 30
 //                            days later, filed under the day they were new; after 0 is the
 //                            new installs themselves (app.new, recounted with the returns)  {after}
+//   off         a switch turned off in the app, POST telemetry.quiet.md/v1/off (src/usage.rs switched_off):
+//               once per copy and switch, no install id, added straight to the day's count in switch_off
+//     app.switch_off         copies that turned it off that day  {switch: usage | updates, age: new | old | unknown}
 //
 // channel: "update" is the in-app updater (curl fetching a versioned v<x.y.z>/ package,
 // the URL its manifest names); "cdn" is everything else on download.quiet.md, i.e. the
 // site, the README and release-note links opened in a browser. The free plan's analytics
 // have no query string or referer, so the site and the README are not told apart here.
 
+import { CRAWLER, key } from './own.js';
+export { key };
+
 const HOST = 'download.quiet.md', SITE = 'quiet.md';
-const CRAWLER = /bot|crawl|spider|slurp|curl|wget|python|go-http|java\/|headless|preview|monitor|scan/i;
 const PLATFORMS = { 'macos-arm64.dmg': 'macos-arm64', 'macos-arm64.zip': 'macos-arm64', 'windows-x64-setup.exe': 'windows-x64', 'macos-x86_64.dmg': 'macos-x86_64', 'macos-x86_64.zip': 'macos-x86_64', 'x86_64.AppImage': 'linux-x86_64' };
 const PAGE = 5000; // Bound each analytics response; split full windows below.
 
@@ -62,7 +70,7 @@ export default {
   // and of the app (src/usage.rs).
   async fetch(req, env) {
     const url = new URL(req.url);
-    const kind = { '/v1/cli': 'cli', '/v1/app': 'app', '/v1/crash': 'crash' }[url.pathname];
+    const kind = { '/v1/cli': 'cli', '/v1/app': 'app', '/v1/crash': 'crash', '/v1/off': 'off' }[url.pathname];
     if (!kind) return new Response('Not found', { status: 404 });
     if (req.method !== 'POST') return new Response('POST only', { status: 405 });
     const text = await req.text();
@@ -70,6 +78,7 @@ export default {
     let body;
     try { body = JSON.parse(text); } catch { return new Response('Not JSON', { status: 400 }); }
     if (kind === 'crash') return crashReport(env, body, new Date());
+    if (kind === 'off') return offReport(env, body, new Date());
     const rows = kind === 'cli' ? cliRows(body, new Date()) : appRows(body, new Date());
     if (!rows) return new Response('Bad report', { status: 400 });
     const at = new Date().toISOString();
@@ -210,6 +219,22 @@ export function appRows(b, now) {
   return reportDays(b, now, (d) => count(d.opens, 100000) && d.opens > 0 ? { opens: d.opens } : null);
 }
 
+/// A switch turned off (src/usage.rs switched_off): exactly these fields, so an id can't come along. Null when anything is off.
+export function offRow(b) {
+  if (!b || b.v !== 1 || Object.keys(b).sort().join() !== 'age,os,switch,v,version') return null;
+  if (!['usage', 'updates'].includes(b.switch) || !['new', 'old', 'unknown'].includes(b.age) || !CLI_OS.has(b.os)) return null;
+  if (!short(b.version, /^\d+\.\d+\.\d+[\w.+-]{0,24}$/)) return null;
+  return { switch: b.switch, age: b.age, version: b.version, os: b.os };
+}
+
+async function offReport(env, body, now) {
+  const r = offRow(body);
+  if (!r) return new Response('Bad report', { status: 400 });
+  await env.DB.prepare(`INSERT INTO switch_off (day, switch, age, version, os, n) VALUES (?, ?, ?, ?, ?, 1)
+    ON CONFLICT (day, switch, age, version, os) DO UPDATE SET n = n + 1`).bind(dayOf(now), r.switch, r.age, r.version, r.os).run();
+  return new Response(null, { status: 204 });
+}
+
 export async function collect(env, now = new Date(), { github: withGithub = true } = {}) {
   const yesterday = dayOf(new Date(now.getTime() - 86400e3));
   // Cloudflare: every day since the last good run, oldest first, at most MAX_DAYS per run
@@ -236,6 +261,7 @@ export async function collect(env, now = new Date(), { github: withGithub = true
   for (let day = dayOf(new Date(now.getTime() - 7 * 86400e3)); day <= yesterday; day = next(day)) {
     await run(env, 'cli', day, () => cli(env, day));
     await run(env, 'app', day, () => app(env, day));
+    await run(env, 'off', day, () => off(env, day));
     for (const n of [0, ...AFTER]) cohorts.add(back(day, n));
   }
   // Retention: the days whose installs or returns those reports could have changed.
@@ -294,6 +320,12 @@ async function app(env, day) {
   return replace(env, day, 'app', rows);
 }
 
+/// The day's switch_off as app.switch_off.
+async function off(env, day) {
+  const { results } = await env.DB.prepare('SELECT switch, age, SUM(n) AS n FROM switch_off WHERE day = ? GROUP BY switch, age').bind(day).all();
+  return replace(env, day, 'off', results.map((r) => ['app.switch_off', key({ switch: r.switch, age: r.age }), r.n]));
+}
+
 /// Distinct installs in the 7 and 30 days ending `day`: weekly and monthly active.
 /// Reports arrive days late, so the cron recomputes the last week of these too.
 function rolling(env, table, day) {
@@ -329,7 +361,7 @@ export function classify(path, userAgent) {
 
 const QUERY = (filter) => `query($zone: String!, $from: Time!, $to: Time!, $limit: Int!) { viewer { zones(filter: {zoneTag: $zone}) {
   httpRequestsAdaptiveGroups(limit: $limit, filter: {datetime_geq: $from, datetime_lt: $to, clientRequestHTTPMethodName: "GET", ${filter}}) {
-    count dimensions { clientIP clientRequestPath userAgent clientCountryName edgeResponseStatus } } } } }`;
+    count dimensions { clientIP clientRequestPath userAgent clientCountryName edgeResponseStatus sampleInterval } } } } }`;
 const DOWNLOADS = `clientRequestHTTPHost: "${HOST}"`;
 const HOME = `clientRequestHTTPHost: "${SITE}", clientRequestPath: "/", edgeResponseStatus: 200`;
 
@@ -351,9 +383,25 @@ async function groups(env, from, to, filter = DOWNLOADS) {
   return [...(await groups(env, from, mid, filter)), ...(await groups(env, mid, to, filter))];
 }
 
+/// The share of requests Cloudflare answered from a sample. Counts scale up from one, distinct IPs don't:
+/// 2026-12-26 came in at a quarter of its devices.
+export function sampled(list) {
+  let all = 0, part = 0;
+  for (const { count, dimensions: d } of list) { all += count; if (d.sampleInterval > 1) part += count; }
+  return all ? Math.round(part / all * 1000) / 1000 : 0;
+}
+
+/// A day is collected again on later nights; an answer more sampled than the one kept must not replace it.
+async function worse(env, day, metric, share) {
+  const kept = await env.DB.prepare('SELECT value FROM metrics WHERE day = ? AND metric = ?').bind(day, metric).first('value');
+  return kept !== null && share > kept + 0.01;
+}
+
 async function cloudflare(env, day) {
   const from = new Date(`${day}T00:00:00Z`);
   const list = await groups(env, from, new Date(from.getTime() + 86400e3));
+  const share = sampled(list);
+  if (await worse(env, day, 'daily.sampled', share)) return 0;
   const add = (map, key, n) => map.set(key, (map.get(key) || 0) + n);
   const ips = new Map(), downloadReq = new Map(), checkIps = new Map(), checkReq = new Map(), active = new Map();
   const dailyDownloads = new Map(), dailyChecks = new Map(['all', 'Mac', 'Windows', 'Linux', 'Other'].map((p) => [p, new Set()]));
@@ -387,7 +435,7 @@ async function cloudflare(env, day) {
       checkIps.get(k).add(d.clientIP);
     }
   }
-  const rows = [['daily.coverage', '{}', 1]];
+  const rows = [['daily.coverage', '{}', 1], ['daily.sampled', '{}', share]];
   const daily = new Map();
   for (const [k, set] of dailyDownloads) { const { platform, channel } = JSON.parse(k); add(daily, key({ platform, channel }), set.size); }
   for (const platform of ['Mac', 'Windows', 'Linux', 'Other']) for (const channel of ['cdn', 'update']) {
@@ -405,6 +453,8 @@ async function cloudflare(env, day) {
 async function site(env, day) {
   const from = new Date(`${day}T00:00:00Z`);
   const list = await groups(env, from, new Date(from.getTime() + 86400e3), HOME);
+  const share = sampled(list);
+  if (await worse(env, day, 'site.sampled', share)) return 0;
   const ips = new Map();
   let views = 0;
   for (const { count, dimensions: d } of list) {
@@ -414,7 +464,7 @@ async function site(env, day) {
     if (!ips.has(k)) ips.set(k, new Set());
     ips.get(k).add(d.clientIP);
   }
-  const rows = [['site.pageviews', '{}', views]];
+  const rows = [['site.pageviews', '{}', views], ['site.sampled', '{}', share]];
   for (const [k, s] of ips) rows.push(['site.visitors', k, s.size]);
   return replace(env, day, 'site', rows);
 }
@@ -470,11 +520,6 @@ async function replace(env, day, source, rows) {
   for (const [metric, dims, value] of rows) stmts.push(insert.bind(day, metric, dims, value, source, at));
   for (let i = 0; i < stmts.length; i += 500) await env.DB.batch(stmts.slice(i, i + 500));
   return rows.length;
-}
-
-/// Dimensions as JSON with sorted keys, so one breakdown always has one key.
-export function key(o) {
-  return JSON.stringify(Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]])));
 }
 
 function dayOf(d) { return d.toISOString().slice(0, 10); }

@@ -9,7 +9,7 @@
 //! (the trusted comment must be the package's own file name, so an old signed
 //! package cannot pose as a newer version), and on macOS the unpacked app must
 //! also carry this copy's code signature team. Only then does the sidebar's
-//! update button appear, with a toast once per version (立即重启 / 稍后); one click quits through the usual save path and a detached
+//! update button appear; one click quits through the usual save path and a detached
 //! helper waits for this process to exit, then swaps the bundle (macOS), moves in
 //! the files the installer unpacked ahead (Windows; the installer itself, silently,
 //! when that cannot be done), or replaces the AppImage (Linux), then restarts.
@@ -187,8 +187,8 @@ fn woke(wall: Option<Duration>) -> bool { wall.is_some_and(|d| d > LOOK_EVERY + 
 /// A window coming forward looks again: only once the last look is `STALE`.
 fn stale(since_last: Option<Duration>) -> bool { since_last.is_some_and(|d| d >= scaled(STALE)) }
 
-/// The ready toast (`offer`): once per version, never over a required update's banner.
-fn toast_due(offered: &str, version: &str, forced: bool) -> bool { offered != version && !forced }
+/// The tray's ready notice (`offer`): once per version, never for a required update.
+fn notice_due(offered: &str, version: &str, forced: bool) -> bool { offered != version && !forced }
 
 /// One of Quiet's windows is the one in front. Not `cx.active_window()` on Windows: that is the
 /// thread's active window (`GetActiveWindow`), still ours with Quiet minimized or behind another
@@ -356,23 +356,17 @@ pub fn install(cx: &mut App) {
 /// Where a copy that cannot update itself gets the new version.
 const WEBSITE: &str = if FORK { FORK_WEBSITE } else { "https://quiet.md" };
 
-/// A package is ready: a toast says so once per version (立即重启 / 稍后), in the window in front.
-/// Not over a required update's banner, which already asks.
+/// A package is ready with every window closed and Quiet in the tray: a notice from there, once per
+/// version, and its menu offers 重启以更新. A window says so with the header's update button alone
+/// (no toast: the user, 2026-12-27).
 fn offer(m: &Manifest, cx: &mut App) {
     use crate::l10n::tr;
     let mut p = crate::prefs::prefs();
-    if !toast_due(&p.update_offered, &m.version, cx.global::<Updater>().forced.is_some()) { return }
-    let w = HOST.get().and_then(|h| (h.main_window)(cx));
-    // Every window closed, Quiet in the tray: a notice from there, and its menu offers 重启以更新.
-    if w.is_none() && !crate::tray::keeps_running() { return }
+    if !notice_due(&p.update_offered, &m.version, cx.global::<Updater>().forced.is_some()) { return }
+    if HOST.get().and_then(|h| (h.main_window)(cx)).is_some() || !crate::tray::keeps_running() { return }
     p.update_offered = m.version.clone();
     if let Err(e) = crate::prefs::save(&p) { crate::logging::write(&format!("update offer: {e}")); }
-    let Some(w) = w else {
-        return crate::tray::notify(&crate::localized_format!("Quiet {} 已准备好", "Quiet {} is ready", m.version), tr("重启即可更新：在托盘菜单中选「重启以更新」。", "Choose Restart to Update in the tray menu."), cx);
-    };
-    let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已准备好，重启即可更新", "Quiet {} is ready. Restart to update", m.version))
-        .action(tr("立即重启", "Restart now"), |_, cx| install(cx)).cancel(tr("稍后", "Later"), |_, _| {}).lasting();
-    crate::design::toast::show(w, t, cx);
+    crate::tray::notify(&crate::localized_format!("Quiet {} 已准备好", "Quiet {} is ready", m.version), tr("重启即可更新：在托盘菜单中选「重启以更新」。", "Choose Restart to Update in the tray menu."), cx);
 }
 
 // ---- 回滚 (设置 › 更新日志)
@@ -585,16 +579,20 @@ fn active_ping(base: &str, platform: &str) {
     let url = format!("{}/a/{platform}/{flags}/policy.json", base.trim_end_matches('/'));
     let testing = override_url().is_some() || cfg!(test);
     let proxy = curl_proxy();
-    let run = |p: Option<&CurlProxy>| curl_via(testing, p).args(["--max-time", "20", "-o"]).arg(if cfg!(windows) { "NUL" } else { "/dev/null" }).arg(&url)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok().and_then(|s| s.code());
-    let mut code = run(proxy.as_ref());
-    if matches!(code, Some(5 | 7 | 97)) && proxy.as_ref().is_some_and(|p| p.direct) { code = run(None) }
-    // 0, or 22: the server answered (with an error status: counted all the same).
-    if matches!(code, Some(0 | 22)) {
+    let run = |p: Option<&CurlProxy>| curl_via(testing, p).args(["--max-time", "20", "-w", "%{http_code}", "-o"]).arg(if cfg!(windows) { "NUL" } else { "/dev/null" }).arg(&url)
+        .stdin(Stdio::null()).stderr(Stdio::null()).output().ok();
+    let mut out = run(proxy.as_ref());
+    if matches!(out.as_ref().and_then(|o| o.status.code()), Some(5 | 7 | 97)) && proxy.as_ref().is_some_and(|p| p.direct) { out = run(None) }
+    // Any status: the server answered, an error counted all the same. The status, not curl's exit code: macOS's
+    // 8.7.1 leaves a 404 over HTTP/2 with 56, not 22, and Macs pinged again every hour.
+    if out.is_some_and(|o| answered(&o.stdout)) {
         if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
         let _ = std::fs::write(&file, today.to_string());
     }
 }
+
+/// curl's `%{http_code}`: 000 when no answer came.
+fn answered(code: &[u8]) -> bool { std::str::from_utf8(code).ok().and_then(|s| s.trim().parse::<u16>().ok()).is_some_and(|c| c >= 100) }
 
 fn active_file() -> PathBuf { updates_dir().with_file_name("active-day") }
 
@@ -1474,6 +1472,13 @@ mod tests {
     }
 
     #[test]
+    fn a_ping_counts_once_the_server_answers() {
+        use super::answered;
+        assert!(answered(b"200") && answered(b"404"));
+        assert!(!answered(b"000") && !answered(b""));
+    }
+
+    #[test]
     fn active_flags_mark_the_first_look_of_a_day_week_and_month() {
         use super::{active_flags, civil};
 
@@ -1492,7 +1497,7 @@ mod tests {
         assert_eq!(active_flags(Some(wed + 5), wed), "dwm");
     }
 
-    use super::{backoff, drop_newer, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, validate_with, verified, verify_policy, Manifest, Policy};
+    use super::{backoff, drop_newer, every, stale, notice_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, validate_with, verified, verify_policy, Manifest, Policy};
     use std::time::Duration;
 
     #[test]
@@ -1714,11 +1719,11 @@ pbCA33eviKLj4swhs0FLaCDe5E8sisWYn2Iq96eYE/icEdb/Z44aiCT/nDYyrvxN2ERGz1Z9qvLU2OjQ
     }
 
     #[test]
-    fn the_ready_toast_comes_once_per_version() {
-        assert!(toast_due("", "0.2.7", false));
-        assert!(!toast_due("0.2.7", "0.2.7", false));
-        assert!(toast_due("0.2.7", "0.2.8", false));
-        assert!(!toast_due("", "0.2.7", true));
+    fn the_tray_notice_comes_once_per_version() {
+        assert!(notice_due("", "0.2.7", false));
+        assert!(!notice_due("0.2.7", "0.2.7", false));
+        assert!(notice_due("0.2.7", "0.2.8", false));
+        assert!(!notice_due("", "0.2.7", true));
     }
 
     #[test]

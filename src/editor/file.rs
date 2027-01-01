@@ -764,6 +764,8 @@ impl Editor {
         self.img.generation += 1;
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         if let Some(v) = &self.pdf { v.update(cx, |v, cx| v.file_changed(cx)) }
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        if let Some(v) = &self.code { v.update(cx, |v, cx| v.file_changed(cx)) }
         cx.notify();
     }
 

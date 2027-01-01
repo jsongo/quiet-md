@@ -4,9 +4,11 @@
   check.py --dev [FILTER]  while working: clippy when Rust changed (FILTER: also the tests whose names
                            contain it). Seconds to a minute once warm.
   check.py [--base REV]    before pushing to main (the pre-push hook runs this): what the files changed since
-                           REV (default: where HEAD left origin/main) need: clippy and the workspace's tests in
-                           the `quick` profile, the guide round trips, the web build's clippy, the web and cloud
-                           scripts' tests. One to two minutes once warm; the nightly full CI covers the rest.
+                           REV (default: where HEAD left origin/main) need: the layering, clippy (which compiles
+                           everything, tests included) here and for the web, iOS and Windows, the web and cloud
+                           scripts' tests. No Rust tests: they took longer than all the rest, and the nightly
+                           full CI runs them, as a release does.
+  check.py --tests         the same, with the workspace's tests and the guide round trips, for a risky change.
   check.py --full          before a release and on CI: everything, release profile, both feature sets,
                            the web build; locally also FDL_FUZZ_SEEDS=2000 random_edits.
 """
@@ -26,6 +28,7 @@ os.environ.setdefault("QUIET_CLOUD_HOME", str(Path("target/test-cloud-home").res
 ap = argparse.ArgumentParser()
 ap.add_argument("--full", action="store_true")
 ap.add_argument("--dev", nargs="?", const="", metavar="FILTER")
+ap.add_argument("--tests", action="store_true")
 ap.add_argument("--base")
 args = ap.parse_args()
 
@@ -130,6 +133,7 @@ for f in changed:
     elif f.startswith("crates/core/"): crates |= set(ALL); guides = wasm = True
     elif f.startswith("crates/cli/"): crates.add("quiet_cli")
     elif f.startswith("crates/pdf/"): crates.add("quiet_pdf")  # depends on nothing else in the workspace
+    elif f.startswith("crates/highlight/"): crates.add("quiet_highlight")  # nor does this
     elif f.startswith("crates/web-sync/"): crates.add("quiet_web_sync"); wasm = True
     elif top in ("src", "tests", "assets") or f == "build.rs": crates.add("quiet_md"); wasm = True
     elif f.startswith("tools/vendor-sync/"): vendor_sync = True
@@ -145,7 +149,7 @@ print(f"check: {len(changed)} files changed since {base[:8]} → {', '.join(sort
 
 # The `quick` profile (Cargo.toml): the workspace at opt-level 1 and incremental, dependencies optimised.
 profile = ["--profile", "quick"]
-# Any Rust change builds and tests the whole workspace: a subset (-p) resolves other features, and each subset
+# Any Rust change checks the whole workspace: a subset (-p) resolves other features, and each subset
 # keeps its own builds of core and the shared dependencies, rebuilt when it next runs after a change to core
 # (a minute each time); the tests themselves take under a minute.
 pkgs = ["--workspace"]
@@ -158,8 +162,9 @@ if args.dev is not None:
     # The tests asked for run even when no Rust changed: skipping them would still end in "All checks passed".
     if args.dev: cargo("test", *profile, "--locked", "--no-fail-fast", *pkgs, args.dev)
     report()
-if crates: cargo("test", *profile, "--locked", "--no-fail-fast", *pkgs)
-if guides: round_trips(profile, pkgs)
+if args.tests:
+    if crates: cargo("test", *profile, "--locked", "--no-fail-fast", *pkgs)
+    if guides: round_trips(profile, pkgs)
 guide_assets()
 # The web build's clippy (see --full); a push to main lints it on CI too, a few minutes later.
 if wasm and wasm_installed():

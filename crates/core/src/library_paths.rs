@@ -49,6 +49,14 @@ pub fn asset_path(name: &str) -> String {
 /// Where images and attachments are in library `root`.
 pub fn assets_in(root: &Path) -> PathBuf { root.join(if flat_at(root) { "assets" } else { ASSETS }) }
 
+/// A Markdown path of the form ../…/../.assets/<suffix>. Parent steps
+/// describe the page's depth and must never be applied to the library root.
+pub(crate) fn page_asset_suffix(src: &str) -> Option<&str> {
+    let mut path = src.strip_prefix("..")?.strip_prefix(['/', '\\'])?;
+    while let Some(rest) = path.strip_prefix("..").and_then(|s| s.strip_prefix(['/', '\\'])) { path = rest; }
+    path.strip_prefix(ASSETS)?.strip_prefix(['/', '\\'])
+}
+
 /// The file an image block's source names in library `root`.
 pub fn image_path_in(root: &Path, src: &str) -> Option<PathBuf> {
     // `file://` decoded, without the `?lastModify=…` Obsidian adds (`markdown::file_url`).
@@ -58,6 +66,7 @@ pub fn image_path_in(root: &Path, src: &str) -> Option<PathBuf> {
     }
     // Another system's absolute path: the same file in this library's images folder.
     if crate::paths::is_absolute_anywhere(src) { return in_assets(root, src) }
+    if page_asset_suffix(src).is_some() { return None }
     // Relative to the library (`.assets/…`, either separator); not a URI or a cloud token.
     (!src.is_empty() && !src.contains(':') && src.contains(['/', '\\'])).then(|| crate::paths::resolve(src, root))
 }

@@ -33,7 +33,7 @@ def run(look):
              "clickat doc-more", "wait 500", "shot menu", "row 锁定", "wait 700", "move 1100 700", "wait 300", "shot locked",
              "wait 5500", "click 700 300", "type x", "wait 500", "shot typed",
              "wait 5500", "rrow 合同", "wait 500", "shot rowmenu", "row 删除", "wait 600", "shot delete",
-             "wait 5500", "clickat doc-lock", "wait 700", "rrow 工作", "wait 500", "shot foldermenu", "row 锁定", "wait 700",
+             "wait 5500", "clickat doc-lock", "wait 700", "rrow 工作", "wait 500", "shot foldermenu", "row 更多", "wait 500", "row 锁定", "wait 700",
              "row 周报", "wait 600", "clickat doc-more", "wait 500", "shot held", "key escape", "quit"]
     (work / f"{look}.txt").write_text("\n".join(steps) + "\n")
     r = subprocess.run([sys.executable, str(here / "run.py"), str(work / f"{look}.txt"), str(library(work / f"src-{look}", look)), str(out)],

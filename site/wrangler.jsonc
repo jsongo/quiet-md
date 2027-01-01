@@ -4,7 +4,9 @@
   "name": "quiet-md-site",
   "main": "src/index.js",
   "compatibility_date": "2026-10-01",
-  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*", "/"] },
+  // The home page's visits (src/index.js visit), into the statistics database.
+  "d1_databases": [{ "binding": "DB", "database_name": "quiet-md-stats", "database_id": "4b58cbda-8485-4861-8962-593e202803ea" }],
   "workers_dev": false,
   "routes": [{ "pattern": "quiet.md", "custom_domain": true }]
 }

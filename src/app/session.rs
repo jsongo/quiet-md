@@ -31,7 +31,7 @@ mod tree_writes;
 pub(crate) mod three_pane;
 pub(crate) use entries::share_with_all;
 pub(crate) use tree_writes::TreeWrites;
-pub(crate) use folder_menus::row_sort_sub;
+pub(crate) use folder_menus::{row_more_sub, row_sort_sub};
 
 use crate::app::Workspace;
 use crate::shell::{Changed, Then};
@@ -42,6 +42,13 @@ impl Workspace {
     pub(crate) fn page_now(&mut self, id: &str, cx: &mut Context<Self>) -> Option<(crate::model::Document, Vec<String>)> {
         let doc = self.doc_of(id, cx)?;
         Some((doc, crate::tree::Tree::new(&self.entries).children(Some(id)).iter().map(|e| e.title.clone()).collect()))
+    }
+
+    /// The sidebar can export a document from a different library than the one in front.
+    pub(crate) fn print_page_now(&mut self, id: &str, cx: &mut Context<Self>) -> Option<crate::export::PrintPage> {
+        let (doc, subs) = self.page_now(id, cx)?;
+        let root = self.store.top_of(id).and_then(|key| self.store.top_path(&key)).unwrap_or_else(crate::store::Store::active_dir);
+        Some((doc, subs, root))
     }
 
     /// `then` once the open page is written (and the library loaded, when `loaded`): now, or when

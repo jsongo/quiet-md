@@ -2,7 +2,7 @@
 
 What Quiet counts, what it never counts, and the plan for more: [docs/design/TELEMETRY.md](../../docs/design/TELEMETRY.md).
 
-A Cloudflare Worker that runs once a day (00:30 UTC) and stores Quiet.md's statistics in the D1 database `quiet-md-stats`. Downloads and update checks never pass through it. Two routes take anonymous daily usage counts: `POST telemetry.quiet.md/v1/cli`, the `quiet` command line tool's (`crates/cli/src/usage.rs`), into `cli_reports` (its reply names the newest release for the reporting platform, read from `download.quiet.md/latest/update-<platform>.json` and cached an hour, so `quiet` can say a newer one is out without asking anything more), and `POST telemetry.quiet.md/v1/app`, the app's (`src/usage.rs`), into `app_reports`. Both are switched off in the app's Settings › General › Anonymous usage statistics. It reads what Cloudflare and GitHub already count and keeps daily aggregates, which those services don't keep for long (Cloudflare's per-path analytics: 31 days; GitHub: a running total only). No IP addresses are stored.
+A Cloudflare Worker that runs once a day (00:30 UTC) and stores Quiet.md's statistics in the D1 database `quiet-md-stats`. Update checks never pass through it; downloads and the home page are counted on the way by two others (Own counts). Two routes take anonymous daily usage counts: `POST telemetry.quiet.md/v1/cli`, the `quiet` command line tool's (`crates/cli/src/usage.rs`), into `cli_reports` (its reply names the newest release for the reporting platform, read from `download.quiet.md/latest/update-<platform>.json` and cached an hour, so `quiet` can say a newer one is out without asking anything more), and `POST telemetry.quiet.md/v1/app`, the app's (`src/usage.rs`), into `app_reports`. Both are switched off in the app's Settings › General › Anonymous usage statistics. It reads what Cloudflare and GitHub already count and keeps daily aggregates, which those services don't keep for long (Cloudflare's per-path analytics: 31 days; GitHub: a running total only). No IP addresses are stored.
 
 ## What it records
 
@@ -25,6 +25,12 @@ Every number is a row of `metrics`: `(day, metric, dims, value, source)`, `day` 
 | `active.monthly` | the same, first in that month; summed over a month: monthly active | platform |
 | `site.visitors` | distinct IPs that loaded quiet.md's home page, crawlers left out | country |
 | `site.pageviews` | home page loads, crawlers left out | none |
+| `daily.sampled`, `site.sampled` | share of the day's requests Cloudflare answered from a sample (distinct IPs come out low then); a later collection that is more sampled than the kept one is dropped | none |
+| `own.active_daily`, `own.active_weekly`, `own.active_monthly` | the `active.*` pings, counted as they arrive | platform |
+| `own.downloads` | downloads begun, once a day per address, browser and package | platform, version, channel, country |
+| `own.download_starts` | every download begun; later pieces of a resumed or segmented one don't count | platform, version, channel |
+| `own.site_visitors` | home page visitors, once a day per address and browser, crawlers left out | country |
+| `own.site_pageviews` | home page loads, crawlers left out | none |
 | `cli.users` | installs of `quiet` that reported using it that day (random install id) | os |
 | `cli.new` | installs whose first reported day it is | none |
 | `cli.runs` | `quiet` commands run (MCP tool calls included; a script is one) | os |
@@ -38,6 +44,7 @@ Every number is a row of `metrics`: `(day, metric, dims, value, source)`, `day` 
 | `app.versions` | app installs per version | version |
 | `app.wau`, `app.mau` | distinct app installs opened in the 7 / 30 days ending that day: weekly and monthly active by install id (0.2.0 and later, with 匿名使用统计 on) | none |
 | `app.retained` | of the app installs first seen that day, those opened again `after` days later (1, 7, 30), filed under the first day; `after: 0` is those installs themselves, the rate's denominator | after |
+| `app.switch_off` | copies whose user turned a switch off that day (`usage`: Anonymous usage statistics, `updates`: Check for updates automatically), once per copy and switch, no install id | switch, age (`new`: set up less than 7 days ago, `old`, `unknown`) |
 
 `channel` is `update` for the in-app updater (curl fetching the versioned `v<x.y.z>/` package its manifest names) and `cdn` for everything else on download.quiet.md: the site, the README and release-note links opened in a browser. The free plan's analytics have no query string or referer, so those links are not told apart.
 
@@ -54,9 +61,28 @@ npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT * FROM downl
 npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT * FROM runs ORDER BY id DESC LIMIT 10"
 ```
 
+`POST telemetry.quiet.md/v1/off` takes the one count the app sends when Anonymous usage statistics or Check for updates automatically is turned off (`src/usage.rs` `switched_off`; docs/design/TELEMETRY.md, section 12). It is added straight to the day's total in `switch_off`: no id, no row per copy; a body with any other field is a 400. Apply migration 0006 before deploying the worker that serves it.
+
+## Own counts
+
+Cloudflare's analytics answer busy days from a sample and forget them after a month, so since 2026-12-30 what matters is counted as it arrives, straight into `metrics` (source `own`, `src/own.js`): never sampled, current to the second, kept as long as we like.
+
+- `quiet-md-count` (`src/count.js`, `wrangler.count.jsonc`) has routes on `download.quiet.md` for the active pings and the packages only. It answers a ping itself, and passes a download on untouched and counts it after. A failure in it, or the plan's daily requests used up, leaves downloads as they were without it: `passThroughOnException`, and routes set to fail open. Deploy it with `./deploy-count.sh`, never with `wrangler deploy` alone, which may put the routes back to an error page. To take it out, delete its routes.
+- `quiet.md`'s own worker (`site/src/index.js`) counts the home page.
+
+No IP is stored: to count a device once a day, a hash of day, address and browser stays in the edge cache until midnight UTC, per data centre.
+
+The analytics-based `active.*`, `daily.downloads` and `site.*` go on beside them; the dashboard still shows those. Compare a week or two before switching over:
+
+```sh
+npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT day, metric, SUM(value) AS n FROM metrics WHERE metric IN ('own.active_daily','active.daily','own.downloads','cdn.downloads','own.site_pageviews','site.pageviews') GROUP BY day, metric ORDER BY day DESC, metric LIMIT 60"
+```
+
+`node --test test.mjs` runs the tests.
+
 ## Active users
 
-Counted the way Brave counts its browsers, with no id at all. From 0.2.13 the app (`src/update.rs` `active_ping`) remembers only the UTC day of its last ping. When it reads the update policy (at launch and hourly, whether or not automatic updates are on) on a new day, it first asks for `download.quiet.md/latest/a/<platform>/<flags>/policy.json`, where `flags` holds `d` (first today), `w` (first this ISO week) and `m` (first this month). A URL Rewrite Rule on the quiet.md zone (Rules › URL Rewrite Rules, "active ping") serves `/latest/a/*/*/*` as `/latest/${3}`, so the answer is the plain file's; Cloudflare's analytics keep the path as requested, flags included (paths are used because the free plan's analytics have no query string). Any answer below 500 counts, 404 included (`latest/policy.json` only exists while an update is required); a ping that got no answer is sent again an hour later, never twice for the same day.
+Counted the way Brave counts its browsers, with no id at all. From 0.2.13 the app (`src/update.rs` `active_ping`) remembers only the UTC day of its last ping. When it reads the update policy (at launch and hourly, whether or not automatic updates are on) on a new day, it first asks for `download.quiet.md/latest/a/<platform>/<flags>/policy.json`, where `flags` holds `d` (first today), `w` (first this ISO week) and `m` (first this month). `quiet-md-count` answers it with a 200 (Own counts). Until 2026-12-30 a URL Rewrite Rule ("active ping", now disabled: it runs before the worker and hides the path from it) served the plain `/latest/policy.json`, a 404, which the curl of macOS reports as a broken transfer, so Macs pinged every hour and `active.*` is far too high for them before that day. Cloudflare's analytics keep the path as requested, flags included (paths are used because the free plan's analytics have no query string). Any answer below 500 counts, 404 included (`latest/policy.json` only exists while an update is required); a ping that got no answer is sent again an hour later, never twice for the same day.
 
 Each collection counts those requests (raw, not distinct IPs: many copies share an address) into `active.daily`, `active.weekly` and `active.monthly` per platform. Daily active is `active.daily` of a day; weekly active is `active.weekly` summed over Monday to Sunday; monthly active is `active.monthly` summed over the month. `active_daily` (migration 0005) gives all three per day, the week and month so far:
 
@@ -85,7 +111,7 @@ fetches the symbols into `~/Library/Caches/quiet-md-symbols`, resolves the frame
 From this directory:
 
 ```sh
-npx wrangler@4 d1 migrations apply quiet-md-stats --remote   # schema changes: add a file to migrations/ (0002: cli_reports, 0003: app_reports, 0004: crash reports, 0005: the active_daily view)
+npx wrangler@4 d1 migrations apply quiet-md-stats --remote   # schema changes: add a file to migrations/ (0002: cli_reports, 0003: app_reports, 0004: crash reports, 0005: the active_daily view, 0006: switch_off)
 npx wrangler@4 secret put CF_API_TOKEN                       # API token: Zone › Analytics › Read on quiet.md
 npx wrangler@4 secret put GITHUB_TOKEN                       # optional: any token, for GitHub's higher rate limit
 npx wrangler@4 deploy                                        # also attaches telemetry.quiet.md

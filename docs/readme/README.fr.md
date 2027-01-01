@@ -48,7 +48,7 @@
 
 ## Pourquoi Quiet
 
-**📁 Vos notes sont de simples fichiers.** Aucun compte requis : tant que vous n’activez pas la synchronisation, rien ne part sur le réseau par défaut (hors vérification facultative des mises à jour, comptes d'utilisation anonymes envoyés une fois par jour par l'app et l'outil en ligne de commande `quiet` — seulement des comptes, comme le nombre d'ouvertures de l'app, envoyés avec la version, le système d'exploitation, l'architecture du processeur et un identifiant aléatoire ; à désactiver dans Réglages › Réseau et confidentialité › Statistiques d'utilisation anonymes —, rapport de plantage à l'ouverture suivante quand Quiet s'est fermé sur une erreur — seulement l'endroit de l'erreur, la version et le système, jamais vos documents ; à désactiver dans Réglages › Réseau et confidentialité › Envoyer les rapports de plantage — et polices que vous déclenchez : la police manuscrite pour le chinois, le japonais et le coréen la première fois qu'un tableau blanc en a besoin, et une police de document téléchargeable quand vous la choisissez). Chaque dossier de la barre latérale est un vrai dossier sur votre disque, et chaque note est un fichier nommé d'après son titre : `.md` pour le Markdown, `.xml` pour les documents enrichis. Synchronisez-les avec iCloud, Git ou l'outil de votre choix. Si vous arrêtez un jour d'utiliser Quiet, vos fichiers restent exactement où ils sont.
+**📁 Vos notes sont de simples fichiers.** Aucun compte requis : tant que vous n’activez pas la synchronisation, rien ne part sur le réseau par défaut (hors vérification facultative des mises à jour, comptes d'utilisation anonymes envoyés une fois par jour par l'app et l'outil en ligne de commande `quiet` — seulement des comptes, comme le nombre d'ouvertures de l'app, envoyés avec la version, le système d'exploitation, l'architecture du processeur et un identifiant aléatoire ; à désactiver dans Réglages › Réseau et confidentialité › Statistiques d'utilisation anonymes ; leur désactivation, ou celle de la vérification des mises à jour, envoie un dernier décompte sans l'identifiant —, rapport de plantage à l'ouverture suivante quand Quiet s'est fermé sur une erreur — seulement l'endroit de l'erreur, la version et le système, jamais vos documents ; à désactiver dans Réglages › Réseau et confidentialité › Envoyer les rapports de plantage — et polices que vous déclenchez : la police manuscrite pour le chinois, le japonais et le coréen la première fois qu'un tableau blanc en a besoin, et une police de document téléchargeable quand vous la choisissez). Chaque dossier de la barre latérale est un vrai dossier sur votre disque, et chaque note est un fichier nommé d'après son titre : `.md` pour le Markdown, `.xml` pour les documents enrichis. Synchronisez-les avec iCloud, Git ou l'outil de votre choix. Si vous arrêtez un jour d'utiliser Quiet, vos fichiers restent exactement où ils sont.
 
 **⚡ Native, et rapide.** Toute l'interface est dessinée sur le GPU par Rust et [GPUI](https://www.gpui.rs/). Ni Electron, ni WebView. Dans une note d'un million de caractères, la frappe prend environ 5 ms par image, quand un écran à 120 Hz en accorde 8,3.
 
@@ -74,7 +74,7 @@ Les tableaux sont un tableau blanc porté d'Excalidraw : formes, flèches qui re
 
 ### Ranger dans de vrais dossiers
 
-La barre latérale regroupe vos dossiers de premier niveau ; ouvrez-en un, et sa page montre les sous-dossiers en piles de leurs pages, et la vue en liste se trie par n'importe quelle colonne. Ajoutez n'importe quel dossier de votre ordinateur avec **Ajouter un dossier** : il s'utilise sur place. Maintenez une note au-dessus d'un dossier et il s'ouvre tout seul ; les dossiers s'imbriquent, pages et dossiers passent d'un dossier de premier niveau à un autre, et chaque déplacement s'annule. Épinglez des notes en haut de la barre latérale, cherchez dans tous les titres et toutes les lignes depuis l'icône de recherche ou avec `⌘ J`, et faites des rechercher-remplacer dans une note, expressions régulières comprises. Les notes supprimées attendent dans la corbeille le nombre de jours que vous choisissez. Un fichier Markdown ouvert seul s’ouvre dans un nouvel onglet et se modifie sur place.
+La barre latérale regroupe vos dossiers de premier niveau ; ouvrez-en un, et sa page montre les sous-dossiers en piles de leurs pages, et la vue en liste se trie par n'importe quelle colonne. Ajoutez n'importe quel dossier de votre ordinateur avec **Ajouter un dossier** : il s'utilise sur place. Maintenez une note au-dessus d'un dossier et il s'ouvre tout seul ; les dossiers s'imbriquent, pages et dossiers passent d'un dossier de premier niveau à un autre, et chaque déplacement s'annule. Épinglez des notes en haut de la barre latérale, cherchez dans tous les titres et toutes les lignes depuis l'icône de recherche ou avec `⌘ J`, et faites des rechercher-remplacer dans une note, expressions régulières comprises. Les notes supprimées attendent dans la corbeille le nombre de jours que vous choisissez. Quiet ouvre aussi les PDF, le code et le texte (plus de 200 extensions) : choisissez **Ouvrir avec › Quiet**, et ils se modifient sur place, comme un fichier Markdown.
 
 ### Apporter vos notes
 
@@ -121,16 +121,14 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 
 | Plateforme | Paquet | Prérequis |
 |---|---|---|
-| **macOS** (Apple Silicon) | [quiet-md-macos-arm64.dmg](https://download.quiet.md/latest/quiet-md-macos-arm64.dmg) | macOS 13 ou ultérieur |
-| **Windows** (x64) | [quiet-md-windows-x64-setup.exe](https://download.quiet.md/latest/quiet-md-windows-x64-setup.exe) | Windows 10 version 1809 ou ultérieure |
-| **Windows** (x64, portable) | [quiet-md-windows-x64-portable.zip](https://download.quiet.md/latest/quiet-md-windows-x64-portable.zip) | Windows 10 version 1809 ou ultérieure |
+| **macOS** (Apple Silicon) | [quiet-md-macos-arm64.dmg](https://download.quiet.md/latest/quiet-md-macos-arm64.dmg) **Recommandé** | macOS 13 ou ultérieur |
+| **Windows** (x64) | [quiet-md-windows-x64-setup.exe](https://download.quiet.md/latest/quiet-md-windows-x64-setup.exe) **Recommandé** | Windows 10 version 1809 ou ultérieure |
 | **Linux** (x86_64, expérimental) | [quiet-md-x86_64.AppImage](https://download.quiet.md/latest/quiet-md-x86_64.AppImage) | glibc 2.35 ou ultérieure (Ubuntu 22.04 et plus récent) |
 | **Linux** (x86_64, expérimental) | [quiet-md_amd64.deb](https://download.quiet.md/latest/quiet-md_amd64.deb) | Debian/Ubuntu x86_64 |
 | **macOS** (Intel) | [quiet-md-macos-x86_64.dmg](https://download.quiet.md/latest/quiet-md-macos-x86_64.dmg) | macOS 13 ou ultérieur |
 
 - **macOS** : ouvrez le `.dmg`, glissez Quiet sur le raccourci Applications à côté, puis ouvrez-la depuis Applications. L'app et l'image disque sont signées et notariées par Apple. Le `.zip` de la page Releases contient la même app ; c'est lui que télécharge la mise à jour intégrée. Vous pouvez aussi l'installer avec Homebrew : `brew install --cask quiet-md` (cela met aussi `quiet` dans votre PATH).
 - **Windows** : lancez l'installateur. Par défaut, l'installation est limitée à l'utilisateur courant, et la désinstallation ne supprime jamais vos notes. Si SmartScreen apparaît au premier lancement, cliquez sur **Plus d'infos → Exécuter quand même**.
-- **Windows portable** : décompressez le ZIP et lancez-le, sans installation. Les réglages, journaux, caches et votre connexion à la synchronisation restent dans un dossier `data` à côté du programme : le dossier entier se transporte sur une clé USB ou vers un autre ordinateur (votre connexion le suit, déconnectez-vous avant de le confier à quelqu'un). Votre bibliothèque reste dans le dossier choisi. Pas de mise à jour automatique : décompressez un ZIP plus récent par-dessus.
 - **Linux** (expérimental) : `chmod +x quiet-md-*.AppImage` puis lancez-le. Sans FUSE, ajoutez `--appimage-extract-and-run`. Les AppImage 0.1.10 et plus récentes prennent en charge la mise à jour depuis l'app. Les versions Linux plus anciennes nécessitent une installation manuelle unique. Les tests interactifs ont jusqu'ici porté sur Omarchy sous Wayland (voir les [notes Linux](../../CONTRIBUTING.md#linux-experimental)).
 - **Linux .deb** (Debian, Ubuntu) : `sudo apt install ./quiet-md_*_amd64.deb` ; l'outil en ligne de commande `quiet` est inclus. Le .deb ne se met pas à jour depuis l'app : installez un .deb plus récent par-dessus, ou prenez l'AppImage pour les mises à jour intégrées.
 - **Arch Linux** : téléchargez `quiet-md-bin-*-x86_64.pkg.tar.zst` depuis la [dernière version](https://github.com/s1dashu/quiet-md/releases/latest) puis lancez `sudo pacman -U ./quiet-md-bin-*-x86_64.pkg.tar.zst` ; l'outil en ligne de commande `quiet` est inclus. Il ne se met pas à jour depuis l'app : installez le paquet de la version suivante de la même façon. Le paquet `quiet-md-bin` de l'AUR reste périmé tant que nous ne pouvons pas le reprendre (les inscriptions à l'AUR sont suspendues).
@@ -138,6 +136,17 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 Vous pouvez aussi télécharger depuis [quiet.md](https://quiet.md/?lang=fr). Chaque version et ses sommes de contrôle SHA-256 sont sur [GitHub Releases](https://github.com/s1dashu/quiet-md/releases).
 
 Au premier lancement, Quiet ouvre directement un dossier **Quiet Notes** dans vos Documents (ou le dossier `Quiet.md` qu'une version précédente y a créé), avec le guide **Getting started** : une visite de dix minutes des principales fonctionnalités. Les notes existantes ne sont jamais écrasées. Ajoutez d'autres dossiers ou importez les notes d'autres apps quand vous voulez, depuis le menu Fichier.
+
+<details>
+<summary>Autres téléchargements</summary>
+
+**Windows** (x64, portable) · Windows 10 version 1809 ou ultérieure · **Mise à jour manuelle**
+
+[quiet-md-windows-x64-portable.zip](https://download.quiet.md/latest/quiet-md-windows-x64-portable.zip)
+
+**Windows portable** : décompressez le ZIP et lancez-le, sans installation. Les réglages, journaux, caches et votre connexion à la synchronisation restent dans un dossier `data` à côté du programme : le dossier entier se transporte sur une clé USB ou vers un autre ordinateur (votre connexion le suit, déconnectez-vous avant de le confier à quelqu'un). Votre bibliothèque reste dans le dossier choisi. Pas de mise à jour automatique : décompressez un ZIP plus récent par-dessus.
+
+</details>
 
 ## Synchroniser via votre propre serveur
 
@@ -176,7 +185,10 @@ Merci à toutes les personnes qui ont contribué à construire Quiet. Les issues
 
 ## Dernières mises à jour
 
-- **0.2.17** (25 déc.) Sur ordinateur, choisissez Trois colonnes dans Réglages → Apparence → Disposition de la fenêtre pour afficher les dossiers, la liste des notes et le texte côte à côte. Améliorations du collage des images web, des GIF, des images des tableaux blancs, des tableaux Markdown, des liens et de l’ordre des sous-documents importés de SiYuan et des liens PDF sous Linux.
+- **0.2.20** (1er janv.) Sur Mac avec puce Apple et Windows x64, tapez `[[` pour créer un lien vers une page, l’un de ses titres ou une nouvelle page créée sur-le-champ. En Markdown, le lien reste écrit `[[page]]` et figure parmi les rétroliens. Sur Mac, appuyez sur Espace dans le Finder pour voir le Markdown, les pages Quiet, les tableaux blancs et le code mis en forme. La saisie n’attend plus l’enregistrement sur un disque lent ou un espace cloud, modifier une ligne de Markdown laisse le reste intact et les images restent visibles après le renommage d’un dossier parent. Autres nouveautés : numérotation facultative des titres, style des tableaux dans les thèmes de document et ouverture directe des pages HTML et des tableaux Excalidraw.
+- **0.2.19** (28 déc.) Images de la bibliothèque retrouvées après le déplacement d’une note Markdown, dossiers de pièces jointes toujours visibles et corrections des onglets épinglés, de la corbeille et du collage dans des cellules fusionnées.
+- **0.2.18** (28 déc.) Annotation et signature de PDF, édition directe de code et de texte et dossiers de cartes pour les notes Markdown.
+- **0.2.17** (25 déc.) Vue à trois colonnes en option et améliorations du collage d’images, des tableaux Markdown et de l’importation depuis SiYuan.
 - **0.2.16** (22 déc.) Ouverture plus rapide des gros fichiers, saisie plus fluide et nouvel onglet par défaut.
 - **0.2.15** (21 déc) : une image copiée seule se colle comme image dans d'autres applications, grandes photos et images du web comprises ; les comptes à rebours avec rappel envoient une notification système à la fin ; un saut de ligne dans une cellule ne se superpose plus ; le chinois dans le texte des tableaux blancs sous Windows ; l'animation au survol des cartes de dossiers revient.
 - **0.2.14** (20 déc) : aperçu des fichiers .html ; intégrer une autre page et la modifier sur place ; une reproduction de mise en forme ; les images à côté de leur page, dans un dossier « nom.assets » ; plusieurs curseurs ; envoi d'images par PicGo ; la saisie reste rapide dans une page d'un million de caractères ; PDF et impression sous Linux ; la synchronisation passe du chiffrement de bout en bout à l'authentification par compte, sans effet sur les anciennes versions.

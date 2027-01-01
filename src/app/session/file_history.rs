@@ -41,9 +41,7 @@ impl Workspace {
     /// this one wrote replaces what the rows recorded for the same pages; the rest stands.
     pub(crate) fn join_tree_history(&mut self, token: u64, changes: Vec<FileDelta>) {
         let Some(mut merged) = self.file_history.undo.iter().chain(self.file_history.redo.iter()).find(|r| r.token == token).map(|r| r.changes.clone()) else { return };
-        for delta in changes {
-            match merged.iter_mut().find(|c| c.id == delta.id) { Some(c) => c.after = delta.after, None => merged.push(delta) }
-        }
+        crate::file_history::merge_changes(&mut merged, changes);
         let entries = self.file_record_entries(&merged);
         if let Some(record) = self.file_history.undo.iter_mut().chain(self.file_history.redo.iter_mut()).find(|r| r.token == token) { record.changes = merged; record.entries = entries; }
     }
@@ -100,7 +98,7 @@ impl Workspace {
         if changes.is_empty() { return 0; }
         self.file_history.next += 1;
         let token = self.file_history.next;
-        self.file_history.undo.push(Record { token, label, changes, entries, across: vec![], tops: vec![], places: Places::default() });
+        self.file_history.undo.push(Record { token, label, changes, entries, across: vec![], tops: vec![], places: Places::default(), picture_folder: None, gallery_ids: vec![], pics: vec![] });
         if self.file_history.undo.len() > 100 { self.file_history.undo.remove(0); }
         self.file_history.redo.clear();
         token
@@ -111,9 +109,56 @@ impl Workspace {
         if places.pins.is_empty() && places.tops.is_none() { return; }
         self.file_history.next += 1;
         let token = self.file_history.next;
-        self.file_history.undo.push(Record { token, label, changes: vec![], entries: vec![], across: vec![], tops: vec![], places });
+        self.file_history.undo.push(Record { token, label, changes: vec![], entries: vec![], across: vec![], tops: vec![], places, picture_folder: None, gallery_ids: vec![], pics: vec![] });
         if self.file_history.undo.len() > 100 { self.file_history.undo.remove(0); }
         self.file_history.redo.clear();
+    }
+
+    /// Pictures put elsewhere, a step of its own; `token`: with the step that made the folder they went to.
+    pub(crate) fn remember_pictures(&mut self, token: u64, picture_folder: Option<crate::file_history::PictureFolder>, pics: crate::masonry::files::Moves, gallery_ids: Vec<fdl_core::file_ids::FileId>, label: &'static str) -> u64 {
+        if let Some(r) = self.file_history.undo.iter_mut().find(|r| r.token == token) {
+            r.gallery_ids = gallery_ids;
+            r.pics = pics;
+            return token
+        }
+        if pics.is_empty() { return 0 }
+        self.file_history.next += 1;
+        let token = self.file_history.next;
+        self.file_history.undo.push(Record { token, label, changes: vec![], entries: vec![], across: vec![], tops: vec![], places: Places::default(), picture_folder, gallery_ids, pics });
+        if self.file_history.undo.len() > 100 { self.file_history.undo.remove(0); }
+        self.file_history.redo.clear();
+        token
+    }
+
+    /// A toast's 撤销: step `token`, while it is still the last.
+    pub(crate) fn undo_step(&mut self, token: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_history.busy || self.file_history.undo.last().is_none_or(|r| r.token != token) { return }
+        self.file_history.requests.push_back(false);
+        self.run_file_history(window, cx);
+    }
+
+    /// `Record::pics` back (undo) or again (redo), where they are now kept in `record`.
+    fn shift_pictures(&mut self, record: &mut Record, redo: bool, cx: &mut Context<Self>) -> bool {
+        if record.pics.is_empty() { return true }
+        let (pics, failed) = if record.changes.is_empty() {
+            if let Some(folder) = &record.picture_folder && !folder.resolve(&mut record.pics, |id| self.store.folder_dir(Some(id))) {
+                self.show_toast_kind(crate::ui::ToastKind::Error, crate::l10n::tr("无法还原图库，请检查图片和文件夹", "Could not restore gallery. Check the pictures and folder."), cx);
+                return false
+            }
+            crate::masonry::files::shift_checked(&record.pics, &record.gallery_ids, redo)
+        } else {
+            crate::masonry::files::rollback_gallery(&record.pics, &record.gallery_ids)
+        };
+        record.pics = pics;
+        self.folder_page.read(cx).masonry.recheck();
+        if failed > 0 { self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_count!(failed, "{} 张图片没能放回去", "{} picture could not be put back", "{} pictures could not be put back", failed), cx); }
+        // A rollback may itself have picked a numbered destination. Retry
+        // from the actual paths, leaving the step on its original stack.
+        if failed > 0 || !record.changes.is_empty() {
+            let stack = if redo && record.changes.is_empty() { &mut self.file_history.redo } else { &mut self.file_history.undo };
+            if let Some(step) = stack.iter_mut().find(|r| r.token == record.token) { step.pics.clone_from(&record.pics); }
+        }
+        failed == 0
     }
 
     /// `Places` back (undo) or again (redo): a pin no longer pinned stays as it is.
@@ -219,9 +264,14 @@ impl Workspace {
         }
         let redo = self.file_history.requests.pop_front().unwrap();
         let record = if redo { self.file_history.redo.last() } else { self.file_history.undo.last() }.cloned();
-        let Some(record) = record else { self.file_history.requests.clear(); return; };
+        let Some(mut record) = record else { self.file_history.requests.clear(); return; };
         if record.changes.is_empty() && record.across.is_empty() && record.tops.is_empty() {
             let done = self.apply_places(&record.places, redo, cx);
+            if !record.pics.is_empty() {
+                let moved = self.shift_pictures(&mut record, redo, cx);
+                self.entries.set(self.store.list());
+                if !moved { self.file_history.requests.clear(); self.sort(cx); cx.notify(); return; }
+            }
             if redo { self.file_history.redo.pop(); self.file_history.undo.push(record.clone()); }
             else { self.file_history.undo.pop(); self.file_history.redo.push(record.clone()); }
             match done {
@@ -239,6 +289,25 @@ impl Workspace {
                 self.show_toast_kind(crate::ui::ToastKind::Error, crate::l10n::tr("请先关闭正在编辑这些文档的其他窗口", "Close other windows editing these documents first"), cx);
                 self.file_history.requests.clear(); return;
             }
+        }
+        // Check the entire batch before recreating the gallery and advancing history.
+        if !record.pics.is_empty() && !crate::masonry::files::gallery_ready(&record.pics, &record.gallery_ids, redo) {
+            self.file_history.requests.clear();
+            self.show_toast_kind(crate::ui::ToastKind::Error, crate::l10n::tr("无法还原图库，请检查图片和文件夹", "Could not restore gallery. Check the pictures and folder."), cx);
+            return;
+        }
+        // Take pictures out before removing the gallery. A failed batch must not
+        // advance history or feed untouched source paths into the reverse move.
+        let gallery = record.changes.iter().find(|c| c.before.is_none() && c.after.as_ref().is_some_and(|m| m.folder));
+        if !redo && !record.pics.is_empty() {
+            let dir = gallery.and_then(|c| self.store.folder_dir(Some(&c.id)));
+            let Some(pics) = dir.and_then(|d| crate::masonry::files::undo_gallery(&record.pics, &record.gallery_ids, &d)) else {
+                self.file_history.requests.clear();
+                self.show_toast_kind(crate::ui::ToastKind::Error, crate::l10n::tr("无法还原图库，请检查图片和文件夹", "Could not restore gallery. Check the pictures and folder."), cx);
+                return;
+            };
+            record.pics = pics;
+            self.folder_page.read(cx).masonry.recheck();
         }
         self.file_history.busy = true;
         let previous = self.entries.shared();
@@ -270,7 +339,12 @@ impl Workspace {
         keys.dedup();
         let keys: Vec<String> = keys.iter().enumerate().filter(|(i, k)| !keys[..*i].contains(k)).map(|(_, k)| k.clone()).collect();
         let writers = self.store.writers(&keys);
-        if writers.is_empty() || writers.len() != keys.len() { self.file_history.busy = false; self.entries.set(previous); self.file_history.requests.clear(); return; }
+        if writers.is_empty() || writers.len() != keys.len() {
+            if !redo { self.shift_pictures(&mut record, true, cx); }
+            self.file_history.busy = false; self.entries.set(previous); self.file_history.requests.clear(); return;
+        }
+        let gallery_undo = gallery.filter(|_| !redo && !record.pics.is_empty()).map(|c| c.id.clone());
+        let gallery_redo = (redo && !record.pics.is_empty()).then(|| (gallery.map(|c| c.id.clone()), record.pics.clone(), record.gallery_ids.clone()));
         let task = cx.background_executor().spawn(async move {
             let mut ws = writers;
             let at = |ws: &[(String, u64, crate::store::Store)], k: &str| ws.iter().position(|w| w.0 == k).unwrap();
@@ -283,8 +357,29 @@ impl Workspace {
             };
             let mut result = Ok(());
             if redo { for a in &across { result = result.and_then(|_| cross(&mut ws, a)); } }
-            for (k, changes) in &groups { let i = at(&ws, k); result = result.and_then(|_| ws[i].2.apply_file_history(changes, redo)); }
+            for (k, changes) in &groups {
+                let i = at(&ws, k);
+                result = result.and_then(|_| match gallery_undo.as_deref().filter(|id| changes.iter().any(|c| c.id == *id)) {
+                    Some(id) => ws[i].2.undo_empty_gallery(changes, id),
+                    None => ws[i].2.apply_file_history(changes, redo),
+                });
+            }
             if !redo { for a in across.iter().rev() { result = result.and_then(|_| cross(&mut ws, a)); } }
+            // Resolve the destination by ID after untrash chose its actual name.
+            let result = result.and_then(|()| {
+                let Some((id, pics, ids)) = gallery_redo else { return Ok(None) };
+                let error = || anyhow::anyhow!(crate::l10n::tr("无法还原图库，请检查图片和文件夹", "Could not restore gallery. Check the pictures and folder."));
+                let id = id.ok_or_else(error)?;
+                let (key, changes) = groups.iter().find(|(_, changes)| changes.iter().any(|c| c.id == id)).ok_or_else(error)?;
+                let i = at(&ws, key);
+                let store = &mut ws[i].2;
+                let dir = store.folder_dir(Some(&id)).ok_or_else(error)?;
+                if crate::masonry::files::gallery_ready(&pics, &ids, true)
+                    && let Some(done) = crate::masonry::files::redo_gallery(&pics, &ids, &dir) { return Ok(Some(done)) }
+                // Only remove the restored folder if the rollback left it empty.
+                if std::fs::read_dir(&dir).is_ok_and(|mut items| items.next().is_none()) { store.undo_empty_gallery(changes, &id)?; }
+                Err(error())
+            });
             let lists: Vec<(String, u64, crate::store::Store, Vec<Entry>)> = ws.into_iter().map(|(k, n, mut w)| { let e = w.list(); (k, n, w, e) }).collect();
             (result, lists)
         });
@@ -300,7 +395,8 @@ impl Workspace {
                 }
                 w.file_history.busy = false;
                 match result {
-                    Ok(()) => {
+                    Ok(pics) => {
+                        if let Some(pics) = pics { record.pics = pics; w.folder_page.read(cx).masonry.recheck(); }
                         // Top-level folders deleted with a folder of another: back with it, or off again.
                         if !record.tops.is_empty() {
                             if redo { let dirs: Vec<std::path::PathBuf> = record.tops.iter().map(|t| t.path.clone()).collect(); let _ = w.store.take_tops_within(&dirs); }
@@ -323,6 +419,7 @@ impl Workspace {
                         w.show_toast(&format!("{}{}", if redo { crate::l10n::tr("已重做：", "Redone: ") } else { crate::l10n::tr("已撤销：", "Undone: ") }, record.label), cx);
                     }
                     Err(e) => {
+                        if !redo { w.shift_pictures(&mut record, true, cx); }
                         w.entries.set(if entries.is_empty() && !previous.is_empty() { previous } else { entries });
                         w.file_history.requests.clear();
                         w.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx);

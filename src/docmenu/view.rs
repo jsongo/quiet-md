@@ -30,6 +30,8 @@ pub(crate) struct Shown {
     pub(crate) takes_children: bool,
     /// an `.html`, a `.base` or a `.pdf` is read, never written: no versions of it to keep or look back on
     pub(crate) read_only_file: bool,
+    /// a card of a 卡片笔记夹: no comments
+    pub(crate) no_comments: bool,
     pub(crate) store: crate::shared_store::SharedStore,
     pub(crate) window: AnyWindowHandle,
 }
@@ -65,7 +67,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
     let sub_bounds = m.sub_bounds.clone();
     let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && m.takes_children;
     let read_only_file = m.read_only_file;
-    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && (matches!(i, Item::History) || matches!(page, Page::Doc) && matches!(i, Item::View))) && !((read_only_file || reading) && matches!(i, Item::UploadPictures))).collect();
+    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && (matches!(i, Item::History) || matches!(page, Page::Doc) && matches!(i, Item::View))) && !((read_only_file || reading) && matches!(i, Item::UploadPictures)) && !(m.no_comments && matches!(i, Item::PageComment | Item::Comments))).collect();
     // → opens a row's submenu from the keyboard, as the pointer resting on it does
     let open_sub = |s: DocSub| { let to = to.clone(); move |window: &mut Window, cx: &mut App| to(Act::Sub(Some(s)), window, cx) };
     let mut menu = Popover::new("doc-menu")
